@@ -53,6 +53,11 @@ CREATE TABLE IF NOT EXISTS bars(
 CREATE TABLE IF NOT EXISTS bar_meta(
   code TEXT PRIMARY KEY, basis TEXT, source TEXT, updated TEXT,
   last_date TEXT, start TEXT, rows INTEGER);
+-- 指数日线单独一张表：bars 是「个股横截面」的唯一来源，universe/snapshot/因子
+-- 都按它取代码。把 sh.000300 混进 bars 会让选股、快照、行业统计把指数当成一只股票。
+CREATE TABLE IF NOT EXISTS index_bars(
+  code TEXT NOT NULL, date TEXT NOT NULL, close REAL,
+  PRIMARY KEY(code, date)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS picks(
   as_of TEXT NOT NULL, recorded_at TEXT NOT NULL, code TEXT NOT NULL,
   name TEXT, industry TEXT, rank INTEGER, score REAL, close REAL,
@@ -449,6 +454,37 @@ def bars_append(code: str, bar: dict, meta: dict) -> None:
             pass
         raise
     _drop_chart_cache()
+
+
+# ---------- 指数日线（基准专用，不进个股横截面） ----------
+def index_write(code: str, rows: list[tuple[str, float]]) -> int:
+    """写入指数日线，rows 为 [(date, close)]，重复日期覆盖。"""
+    if not rows:
+        return 0
+    conn().executemany(
+        "INSERT INTO index_bars(code,date,close) VALUES(?,?,?) "
+        "ON CONFLICT(code,date) DO UPDATE SET close=excluded.close",
+        [(str(code), str(d)[:10], float(v)) for d, v in rows])
+    conn().commit()
+    return len(rows)
+
+
+def index_series(code: str, start: str = "", end: str = "") -> list[tuple[str, float]]:
+    q = "SELECT date,close FROM index_bars WHERE code=? AND close IS NOT NULL"
+    args: list = [str(code)]
+    if start:
+        q += " AND date>=?"
+        args.append(str(start)[:10])
+    if end:
+        q += " AND date<=?"
+        args.append(str(end)[:10])
+    q += " ORDER BY date"
+    return [(r[0], float(r[1])) for r in conn().execute(q, args)]
+
+
+def index_last(code: str) -> str:
+    r = conn().execute("SELECT max(date) FROM index_bars WHERE code=?", (str(code),)).fetchone()
+    return (r[0] or "") if r else ""
 
 
 def meta_of(code: str) -> dict:

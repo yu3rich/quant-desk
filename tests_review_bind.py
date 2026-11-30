@@ -172,6 +172,19 @@ def test_journal_checks():
     check("计划外成交" in t, "明日检查包含计划外成交复盘")
 
 
+def test_health_advice():
+    print("\n[体检应对策略]")
+    items = emtai._clean_items([
+        {"level": "risk", "title": "单票集中", "evidence": "占比 45%，高于 40% 押注线",
+         "check": "核对单票占比是否仍高于 40%",
+         "advice": "把单票上限设为 35%，分 2-3 次调整"},
+        {"level": "warn", "title": "缺资金流水", "evidence": "流水缺失", "advice": ""},
+    ])
+    check(items[0]["advice"] == "把单票上限设为 35%，分 2-3 次调整", "保留应对策略")
+    check(items[1]["advice"] == "", "没有建议时留空")
+    check("advice" in items[0], "字段固定存在，前端不用判 undefined")
+
+
 if __name__ == "__main__":
     test_risk_daily()
     test_risk_summary()
@@ -179,5 +192,6 @@ if __name__ == "__main__":
     test_cost_vs_peers()
     test_kelly_rolling()
     test_journal_checks()
+    test_health_advice()
     print("\n" + ("全部通过" if not FAILED else "失败 %d 项：%s" % (len(FAILED), FAILED)))
     raise SystemExit(1 if FAILED else 0)

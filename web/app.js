@@ -1607,7 +1607,10 @@ function rtChart(b) {
   const c = chart("rtEquity");
   c.setOption({
     animation: pts.length > 60 ? false : true,
-    grid: { left: 58, right: 50, top: 16, bottom: 24 },
+    // 两条线一蓝一绿，不标图例看不出哪条是回撤（右轴）
+    legend: { data: ["总资产", "回撤（右轴）"], top: 0, itemWidth: 14, itemHeight: 8,
+      textStyle: { color: "#525c6b", fontSize: 11 } },
+    grid: { left: 58, right: 50, top: 30, bottom: 24 },
     tooltip: {
       trigger: "axis",
       axisPointer: { type: "cross", label: { backgroundColor: "#525c6b" } },
@@ -1649,7 +1652,7 @@ function rtChart(b) {
         }
       },
       {
-        name: "回撤", type: "line", yAxisIndex: 1, data: pts.map((p) => p.dd || 0),
+        name: "回撤（右轴）", type: "line", yAxisIndex: 1, data: pts.map((p) => p.dd || 0),
         symbol: "none", lineStyle: { width: 1, color: "#12996a", type: "dashed", opacity: 0.85 }
       }
     ]
@@ -1927,10 +1930,12 @@ function rtDiagList(list, mode) {
   box.innerHTML = list.map((x) => {
     const ev = x.evidence !== undefined ? x.evidence : x.detail;
     const check = x.check || "";
+    const adv = x.advice || "";
     return '<div class="rt-diag-item ' + (x.level || "ok") + '">' +
       '<span class="lv">' + (mode === "ai" ? "AI·" : "") + (label[x.level] || "提示") + "</span>" +
       '<div class="tx"><b>' + esc(x.title || "") + "</b>" +
       (ev ? "<p>" + esc(ev) + "</p>" : "") +
+      (adv ? '<p class="advice"><i>应对</i>' + esc(adv) + "</p>" : "") +
       (check ? '<p class="todo"><i>检查</i>' + esc(check) + "</p>" : "") +
       "</div></div>";
   }).join("");
@@ -2678,10 +2683,14 @@ function stkDebateHtml(d) {
   const v = d.verdict || {};
   const label = { positive: "偏多", neutral: "中性", negative: "偏空" }[v.stance] || "中性";
   const cls = v.stance === "positive" ? "pos" : v.stance === "negative" ? "neg" : "mid";
+  const STR = { strong: "强", medium: "中", weak: "弱" };
   const li = (arr) => (arr || []).map((x) =>
-    "<li><b>" + esc(x.point || "") + "</b>" +
-    (x.evidence ? "<em>" + esc(x.evidence) + "</em>" : "") + "</li>").join("");
+    "<li>" + (STR[x.strength] ? '<i class="stk-str s-' + x.strength + '">' + STR[x.strength] + "</i>" : "") +
+    "<b>" + esc(x.point || "") + "</b>" +
+    (x.evidence ? "<em>" + esc(x.evidence) + "</em>" : "") +
+    (x.falsifier ? '<span class="stk-fal">失效：' + esc(x.falsifier) + "</span>" : "") + "</li>").join("");
   const gaps = (d.data_gaps || []).filter(Boolean);
+  const asLine = (k, t) => (t ? '<p class="stk-as"><b>' + k + "</b>" + esc(t) + "</p>" : "");
   return '<div class="stk-vd ' + cls + '"><b>' + label + "</b>" +
     "<span>证据一致性 " + (v.confidence == null ? "—" : v.confidence + "%") +
     (v.horizon ? " · " + esc(v.horizon) : "") + "</span>" +
@@ -2690,6 +2699,8 @@ function stkDebateHtml(d) {
       '<div class="stk-dcol bull"><h4>多头</h4><ul>' + li(d.bull) + "</ul></div>" +
       '<div class="stk-dcol bear"><h4>空头</h4><ul>' + li(d.bear) + "</ul></div>" +
     "</div>" +
+    asLine("判断前提", v.key_assumption) +
+    asLine("失效条件", v.invalidation) +
     (gaps.length ? '<p class="stk-gaps">数据缺口：' + gaps.map(esc).join("；") + "</p>" : "");
 }
 function stkRenderHist() {
@@ -3456,7 +3467,17 @@ function renderScrRows() {
       delete S.charts[id];
     }
   });
-  const rows = SCR.llmRows || SCR.candidates;
+  // LLM 重排只应调整顺序、补理由，不能换掉候选集合。存档恢复时可能把上一批的
+  // 重排结果套到这一批上（批次号对不上），那会让工作台和「历史选股记录」出现
+  // 两套不同的股票。这里做一道兜底：代码集合对不上就回退到落盘候选。
+  const baseCodes = new Set((SCR.candidates || []).map((x) => String(x.code)));
+  let rows = SCR.llmRows || SCR.candidates;
+  if (SCR.llmRows && (rows.length !== baseCodes.size ||
+      rows.some((x) => !baseCodes.has(String(x.code))))) {
+    rows = SCR.candidates;
+    SCR.llmRows = null;
+    SCR.llmMode = "";
+  }
   // 辩护结论建一次索引：原来是每行 find() 一遍（O(n²)），
   // 20 只票时无感，但工作台一次渲染会连同展开行一起重跑，能省就省。
   const bmap = new Map();
@@ -3839,11 +3860,23 @@ async function scrLlmRestore(asOf) {
     });
     const sv = s && s.saved;
     if (!sv || !sv.items || !sv.items.length || !SCR.candidates.length) return;
+    // 存档必须属于当前批次：否则会把上一批的排序/理由套到这一批，
+    // 严重时连股票集合都换成上一批的（工作台与历史记录对不上）。
+    const curAsOf = String((SCR.last && SCR.last.as_of) || asOf || "").slice(0, 10);
+    const svAsOf = String(sv.as_of || "").slice(0, 10);
+    if (svAsOf && curAsOf && svAsOf !== curAsOf) return;
+    const curRec = String(((SCR.last || {}).record || {}).recorded_at || "");
+    const svRec = String(sv.recorded_at || "");
+    if (curRec && svRec && svRec !== curRec) return;
     // 数据日不同也不硬拦：只取能对上的代码，对不上的不显示解读。
-    const m = new Map(sv.items.filter((x) => x && x.code).map((x) => [x.code, x]));
-    const hit = SCR.candidates.filter((x) => m.has(x.code));
+    const m = new Map(sv.items.filter((x) => x && x.code).map((x) => [String(x.code), x]));
+    const hit = SCR.candidates.filter((x) => m.has(String(x.code)));
     if (!hit.length) return;                       // 一只都对不上才放弃
-    const rows = SCR.candidates.map((x) => Object.assign({}, x, m.get(x.code) || {}));
+    const rows = SCR.candidates.map((x) => {
+      const merged = Object.assign({}, x, m.get(String(x.code)) || {});
+      merged.code = x.code;                        // 存档里的 code 不得覆盖当前候选
+      return merged;
+    });
     // 只对匹配到的那部分按 rank_llm 排序，没匹配的留在原位（按原 rank）
     rows.sort((a, b) => {
       const ra = (a && a.rank_llm) || 999, rb = (b && b.rank_llm) || 999;
@@ -4330,7 +4363,7 @@ function pkDetail(b) {
       '<td><button class="pk-link" data-tip="展开当日分时">' + esc(x.code) + "</button></td>" +
       "<td>" + esc(x.name) + "</td>" +
       bearCellHtml(merged) +
-      '<td class="pk-r">' + pkPct(x.chg) + "</td>" +
+      '<td class="pk-r">' + (pending ? '<span class="pk-na">—</span>' : pkPct(x.chg)) + "</td>" +
       '<td class="pk-opt3">' + (x.industry ? esc(x.industry) : '<span class="pk-na">未分类</span>') + "</td>" +
       '<td class="pk-r pk-opt">' + (x.score == null ? "—" : Number(x.score).toFixed(3)) + "</td>" +
       '<td class="pk-r pk-opt">' + (x.rec_real == null ? (x.rec_close == null ? "—" : x.rec_close.toFixed(2)) : x.rec_real.toFixed(2)) + "</td>" +
@@ -4360,7 +4393,7 @@ function pkDetail(b) {
         + "</p>"
       : '<div class="pk-bars" aria-hidden="true">' + bars + "</div>") +
     '<div class="pk-tbl"><table><thead><tr>' +
-    '<th class="pk-rk">#</th><th>代码</th><th>名称</th><th>辩护</th><th class="pk-r">涨跌</th><th class="pk-opt3">行业</th>' +
+    '<th class="pk-rk">#</th><th>代码</th><th>名称</th><th>辩护</th><th class="pk-r">至今</th><th class="pk-opt3">行业</th>' +
     '<th class="pk-r pk-opt">分数</th><th class="pk-r pk-opt">记录价</th><th class="pk-r pk-opt2">最新价</th>' +
     '<th class="pk-r">T+5</th><th class="pk-r">T+10</th><th class="pk-r">T+20</th>' +
     "</tr></thead><tbody>" + rows + "</tbody></table></div>" +
@@ -4811,6 +4844,15 @@ function initTerms() {
   document.addEventListener("click", (e) => {
     const el = e.target.closest && e.target.closest(SEL);
     if (el) {
+      // 按钮/链接/输入框上的 data-tip 只是悬停说明，点击要执行它自己的动作。
+      // 以前这里一律 preventDefault + pin，点「设置」后面板一切换、按钮 rect 变 0，
+      // 气泡就被算到左上角并一直钉着。控件点击直接收起气泡，不进入 pin。
+      const ctrl = el.closest("button, a, input, select, textarea, label");
+      if (ctrl) {
+        _termPin = false;
+        hideTerm(true);
+        return;
+      }
       e.preventDefault();
       // 已固定且点的就是它 → 关闭。
       // 注意必须同时把 _termPin 复位：以前只 hideTerm(true) 而没清 pin，
@@ -7079,6 +7121,82 @@ function pkFunnelRender(r) {
     r.pool + " 只。" + esc(r.note || "") + "</p>";
 }
 
+async function pkBenchRun(btn) {
+  const work = async () => {
+    const box = $("#pkBench");
+    if (box) box.innerHTML = "正在回放历史截面…约 20 秒。";
+    let r;
+    try { r = await api("/api/review/bench?days=250&topn=20&hold=10&pool=300&slippage=5"); }
+    catch (e) { r = { ok: false, error: String(e) }; }
+    if (!r || !r.ok) {
+      if (box) box.innerHTML = "计算失败：" + esc((r && r.error) || "未知错误");
+      toast("基准体检失败：" + ((r && r.error) || "未知错误"), "err");
+      return;
+    }
+    pkBenchRender(r);
+  };
+  return btn ? withBusy(btn, work) : work();
+}
+
+/* 回放体检：组合净值（已扣 5bp 滑点）对照同池等权与沪深300。
+   同池等权才是「选股能力」的对照，沪深300 只用来区分风格。 */
+function pkBenchRender(r) {
+  const box = $("#pkBench");
+  if (!box) return;
+  const m = r.metrics_ew || {}, mi = r.metrics || {}, c = r.cost || {};
+  const N = (v, d) => (v == null || !Number.isFinite(Number(v)) ? "—" : numText(v, d));
+  const P = (v, d) => (v == null || !Number.isFinite(Number(v)) ? "—" : signed(v, d));
+  const kpi = (k, v, s, cls) => '<div class="kpi"><div class="k">' + k + '</div><div class="n ' +
+    (cls || "") + '">' + v + '</div><div class="s">' + s + "</div></div>";
+  const be = c.breakeven_bp == null ? "&gt;200bp"
+    : (Number(c.breakeven_bp) <= 0 ? "已无超额" : N(c.breakeven_bp, 1) + "bp");
+  box.className = "";
+  box.innerHTML =
+    '<div class="kpis">' +
+      kpi("年化超额", P(m.excess_ann), "组合 − 同池等权", signCls(m.excess_ann)) +
+      kpi("信息比率", N(m.ir), "超额 / 跟踪误差", signCls(m.ir)) +
+      kpi("超额回撤", N(m.excess_dd) + "%", "超额净值峰值回撤") +
+      kpi("盈亏平衡滑点", be, "再高就没超额") +
+    "</div>" +
+    '<div id="pkBenchChart" class="chart mid"></div>' +
+    '<div class="scroll"><table class="pool-table fc-table"><thead><tr><th>每期换手</th>' +
+      [0, 5, 10, 20, 30].map((s) => '<th class="ta-r">滑点 ' + s + "bp</th>").join("") +
+      "</tr></thead><tbody>" +
+      (c.grid || []).map((row) => "<tr><td>" + Math.round(row.turnover * 100) + "%</td>" +
+        row.cells.map((x) => '<td class="ta-r ' + signCls(x.net) + '">' + P(x.net, 1) + "</td>").join("") +
+        "</tr>").join("") +
+      "</tbody></table></div>" +
+    '<p class="note" style="margin:8px 0 0">' +
+      "回放 " + r.days + " 个交易日 · " + r.periods + " 期 · 池 " + r.pool + " 只 · 引擎 " +
+      esc(r.engine) + " · 日均换手 " + N(c.avg_turnover, 1) + "% · 同池等权年化 " +
+      P(m.bench_ann) + "，沪深300 年化 " + P(mi.bench_ann) + "。" + esc(r.note || "") + "</p>";
+  pkBenchChart(r);
+}
+
+function pkBenchChart(r) {
+  const el = $("#pkBenchChart");
+  if (!el || !r.curve || !r.curve.length) return;
+  chart("pkBenchChart").setOption({
+    tooltip: { trigger: "axis" },
+    legend: { data: ["组合（扣成本）", "同池等权", "沪深300"], top: 0, itemWidth: 14, itemHeight: 8,
+      textStyle: { color: "#525c6b", fontSize: 11 } },
+    grid: { left: 46, right: 16, top: 30, bottom: 24 },
+    xAxis: { type: "category", data: r.curve.map((x) => x.date), boundaryGap: false,
+      axisLabel: { formatter: (v) => String(v).slice(2), color: "#8a939f", fontSize: 10 } },
+    yAxis: { type: "value", scale: true, name: "净值", nameTextStyle: { color: "#8a939f", fontSize: 10 },
+      axisLabel: { color: "#8a939f", fontSize: 10 }, splitLine: { lineStyle: { color: "#eef1f5" } } },
+    dataZoom: [{ type: "inside" }],
+    series: [
+      { name: "组合（扣成本）", type: "line", data: r.curve.map((x) => x.nav), showSymbol: false,
+        lineStyle: { width: 2, color: "#1c5fd8" } },
+      { name: "同池等权", type: "line", data: r.curve.map((x) => x.ew), showSymbol: false,
+        lineStyle: { width: 1.4, color: "#9aa5b4", type: "dashed" } },
+      { name: "沪深300", type: "line", data: r.curve.map((x) => x.bench), showSymbol: false,
+        lineStyle: { width: 1.2, color: "#c6cfdd" } }
+    ]
+  }, true);
+}
+
 async function pkAbRun(btn) {
   const work = async () => {
     const box = $("#pkAb");
@@ -7393,13 +7511,20 @@ async function pkArchiveLoad(batch) {
   const llm = p.llm || null;
   // 档案是「事后查证」用的，不是每次都要读的内容 —— 整个收进 details，
   // 和上面空头辩护保持同一种交互（点击展开），避免两块各自撑高页面。
+  // 档案里是「候选全集」，含被 LLM 否决的票；历史记录只列最终落盘的。
+  // 不把这两个数分开写，用户会以为工作台和历史记录对不上。
+  const dropN = picks.filter((x) => x.verdict === "drop").length;
+  const keptN = picks.length - dropN;
   const html = '<details class="bear-fold pk-arch-fold">' +
-    '<summary>决策档案 · 这一批选了 ' + picks.length + " 只，漏斗淘汰 " + dropped + " 只" +
-    (llm ? "，LLM 否决 " + ((llm.dropped == null) ? "—" : llm.dropped) + " 只" : "") +
+    '<summary>决策档案 · 候选 ' + picks.length + " 只" +
+    (dropN ? "（否决 " + dropN + " 只）" : "") + "，落盘 " + keptN + " 只，漏斗淘汰 " + dropped + " 只" +
+    (llm ? "，LLM 判定 " + ((llm.dropped == null) ? "—" : llm.dropped) + " 只" : "") +
     "</summary>" +
     '<div style="padding:9px">' +
     '<p class="pk-arch-h" style="margin:0 0 6px"><b>决策档案</b>' +
     '<span class="dim">落盘于 ' + esc(it.at || "") + " · 档案 #" + it.id + "</span></p>" +
+    '<p class="note" style="margin:0 0 6px">档案保留被否决的候选，历史记录只列最终落盘的票，' +
+    "两边条数不同是正常的。</p>" +
     (bears.length
       ? '<ul class="bear-list">' + bears.slice(0, 8).map((x) =>
         "<li><b>" + esc(x.code) + " " + esc(x.name) + "</b>：" +
@@ -7419,13 +7544,15 @@ const TAB_TITLES = {
   terms: "术语表", about: "关于"
 };
 const TAB_GROUPS = {
-  screen: "研究", stock: "研究", picks: "研究", target: "研究",
-  overview: "验证", kline: "验证", factors: "验证", scan: "验证",
-  hub: "数据", ind: "数据", pool: "数据", real: "实盘", journal: "实盘",
+  screen: "选股", stock: "选股", picks: "选股", target: "选股",
+  overview: "验证", factors: "验证", scan: "验证",
+  kline: "行情与数据", pool: "行情与数据", ind: "行情与数据", hub: "行情与数据",
+  real: "实盘", journal: "实盘",
   terms: "其他", about: "其他"
 };
 /* 分组键：决定顶栏状态标签与回测参数条是否出现。
-   行情走势归在「验证」组里方便就近查看，但它不依赖回测参数，所以单独给 market 键，不弹参数条。
+   行情走势归在「行情与数据」组（原来挂在「验证」下，但它只是看盘，不依赖回测参数），
+   所以单独给 market 键，不弹参数条。
    目标持仓复用 picks 键：它读的就是选股结果，顶栏该显示同一份状态。 */
 const TAB_GROUP_KEY = {
   screen: "screen", stock: "screen", picks: "picks", target: "picks",
@@ -8043,6 +8170,7 @@ function bind() {
   if ($("#btnPkAttr")) $("#btnPkAttr").addEventListener("click", (e) => pkAttrLoad(e.currentTarget));
   if ($("#btnPkSurv")) $("#btnPkSurv").addEventListener("click", (e) => pkAttrLoad(e.currentTarget));
   if ($("#btnPkFunnel")) $("#btnPkFunnel").addEventListener("click", (e) => pkFunnelRun(e.currentTarget));
+  if ($("#btnPkBench")) $("#btnPkBench").addEventListener("click", (e) => pkBenchRun(e.currentTarget));
   if ($("#btnPkAb")) $("#btnPkAb").addEventListener("click", (e) => pkAbRun(e.currentTarget));
   // 选股页的空头辩护
   if ($("#btnBearRun")) $("#btnBearRun").addEventListener("click", (e) => bearRun(e.currentTarget));

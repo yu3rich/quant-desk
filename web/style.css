@@ -1782,6 +1782,10 @@ tr.rowlink:hover td{background:var(--inset)}
 .rt-diag-item .tx p.todo{margin-top:4px;color:var(--ink);font-size:var(--fs-1)}
 .rt-diag-item .tx p.todo i{font-style:normal;font-size:var(--fs-1);font-weight:700;color:var(--blue);
   margin-right:4px;padding:0 4px;border-radius:3px;background:var(--blue-soft)}
+/* 应对策略：与「检查」区分——检查是明天核对什么，应对是接下来怎么改 */
+.rt-diag-item .tx p.advice{margin-top:4px;padding-left:8px;border-left:2px solid var(--blue);
+  font-size:var(--fs-1);line-height:1.6;color:var(--ink)}
+.rt-diag-item .tx p.advice i{font-style:normal;font-weight:700;color:var(--blue);margin-right:4px}
 .rt-diag-item.risk{border-color:#f2cfce;background:var(--up-soft)}
 .rt-diag-item.risk .lv{background:var(--up);color:var(--surface)}
 .rt-diag-item.warn{border-color:#f0e1c5;background:var(--amber-soft)}
@@ -2010,6 +2014,14 @@ input[type=date]:focus::-webkit-calendar-picker-indicator{opacity:1}
 .stk-dcol li b{display:block;color:var(--ink);font-weight:600}
 .stk-dcol li em{display:block;font-style:normal;font-size:var(--fs-1);color:var(--ink3)}
 .stk-gaps{margin:8px 0 0;font-size:var(--fs-1);color:var(--amber)}
+/* 论据强度与失效条件：让「哪条更硬、什么情况下不成立」一眼可见 */
+.stk-str{display:inline-block;font-style:normal;font-size:var(--fs-1);line-height:1.5;
+  padding:0 4px;margin-right:4px;border-radius:4px;background:var(--inset);color:var(--ink3)}
+.stk-str.s-strong{background:var(--blue-soft);color:var(--blue)}
+.stk-fal{display:block;margin-top:2px;font-size:var(--fs-1);color:var(--ink3);line-height:1.55}
+.stk-as{margin:8px 0 0;padding-left:8px;border-left:2px solid var(--line2);
+  font-size:var(--fs-2);color:var(--ink2);line-height:1.6}
+.stk-as b{color:var(--ink3);font-weight:500;margin-right:4px}
 @media(max-width:700px){.stk-dcols{grid-template-columns:minmax(0,1fr)}}
 .stk-hrow{display:flex;align-items:stretch;gap:4px;border-radius:8px;padding:2px}
 .stk-hrow:hover{background:var(--inset)}

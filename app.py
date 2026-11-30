@@ -193,6 +193,9 @@ def _local_spot_qmap() -> tuple[dict, str]:
             out[str(code).zfill(6)] = {
                 "prev_close": pc if pc > 0 else None,
                 "price": px if px > 0 else None,
+                # 当日涨跌幅：候选榜「当日」列直接用它，避免拿「记录日→最新」
+                # 当当日涨跌（数据日=最新日时恒为 0）。
+                "pct": pct if px > 0 else None,
                 "qdate": tm[:8],
                 "stale": hour < 15,
             }
@@ -1450,6 +1453,7 @@ def screen_resume():
         batch_codes = [str(r[2]).zfill(6) for r in rows
                        if str(r[0])[:10] == as_of and str(r[1]) == rec_at]
         last_close: dict[str, float] = {}
+        day_pct: dict[str, float] = {}
         if batch_codes:
             qs = ",".join("?" * len(batch_codes))
             for bcode, bclose in store.conn().execute(
@@ -1457,6 +1461,15 @@ def screen_resume():
                     "ORDER BY code, date" % qs, (*batch_codes, as_of)):
                 if bclose is not None:
                     last_close[str(bcode).zfill(6)] = float(bclose)
+            # 数据日当天的涨跌幅：resume 的「当日」必须和 run 同口径。
+            # 原来用「记录日→最新」算，最新行情日=数据日时恒为 0，看起来像没数据。
+            for bcode, bpct in store.conn().execute(
+                    "SELECT code, pct FROM bars WHERE code IN (%s) AND date=?" % qs,
+                    (*batch_codes, as_of)):
+                if bpct is not None:
+                    day_pct[str(bcode).zfill(6)] = float(bpct)
+        # 快照要提前取：候选的「当日」优先用实时涨跌，而不是回看记录日
+        qmap, price_at = _local_spot_qmap()
         cands = []
         for r in rows:
             if str(r[0])[:10] != as_of or str(r[1]) != rec_at:
@@ -1472,10 +1485,18 @@ def screen_resume():
             for k in screener.META_KEYS:
                 if k in m and m[k] is not None:
                     item[k] = m[k]
-            # pct 由缓存算：记录日收盘 → 最新收盘（与 picks_log 同口径）
-            bclose = last_close.get(code)
-            if bclose and item.get("close"):
-                item["pct"] = (bclose / float(item["close"]) - 1) * 100
+            # 「当日」= 最新行情日的涨跌幅：实时快照优先，其次数据日当天的 bar。
+            # 两者都没有才留空，前端显示 —，不再拿「记录日→最新」冒充当日。
+            q = qmap.get(code)
+            qd = str((q or {}).get("qdate") or "")
+            spot_pct = (q.get("pct") if (q and q.get("pct") is not None
+                                        and qd >= as_of.replace("-", "")) else None)
+            if spot_pct is not None:
+                item["pct"], item["pct_src"] = float(spot_pct), "spot"
+            elif code in day_pct:
+                item["pct"], item["pct_src"] = day_pct[code], "bars"
+            else:
+                item["pct"], item["pct_src"] = None, ""
             cands.append(item)
 
         cands.sort(key=lambda x: (x.get("rank") if isinstance(x.get("rank"), int) else 999))
@@ -1494,10 +1515,7 @@ def screen_resume():
                 if bclose is not None:
                     last_bars[str(bcode).zfill(6)] = {
                         "date": str(bdate), "close": float(bclose)}
-        price_at = ""
         try:
-            # 本地快照优先：不再在首屏请求里同步等腾讯接口（被墙时最多 10 秒）
-            qmap, price_at = _local_spot_qmap()
             for c in cands:
                 lb = last_bars.get(c["code"])
                 hfq_last = c.get("close")
@@ -1795,6 +1813,14 @@ def screen_run():
                             "date": str(bdate), "close": float(bclose)}
             for c in r["candidates"]:
                 q = qmap.get(c["code"])
+                # 「当日」统一取最新行情日的涨跌：有实时快照就用它，
+                # 否则保留快照当天的 pct。resume 走同一套优先级，两处不再打架。
+                qd = str((q or {}).get("qdate") or "")
+                if q and q.get("pct") is not None and qd >= str(r.get("as_of") or "").replace("-", ""):
+                    c["pct"] = float(q["pct"])
+                    c["pct_src"] = "spot"
+                else:
+                    c["pct_src"] = "bars" if c.get("pct") is not None else ""
                 hfq_last, last_date = c.get("close"), str(c.get("date") or "")[:10]
                 lb = last_bars.get(c["code"])
                 if lb:
@@ -2046,6 +2072,23 @@ def review_funnel():
         return jsonify(review.funnel_check(days=int(a.get("days", 60)),
                                            step=int(a.get("step", 5)),
                                            limit=int(a.get("limit", 300))))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/review/bench", methods=["GET"])
+def review_bench():
+    """基准与成本体检：当前模型回放 TopN 组合，对照沪深300 与同池等权。
+
+    in-sample 回放（模型见过这些日期），只能当乐观上限；真正结论要看
+    逐年滚动重训后的样本外表现。
+    """
+    try:
+        a = request.args
+        return jsonify(review.replay_curve(
+            days=int(a.get("days", 250)), step=int(a.get("step", 1)),
+            topn=int(a.get("topn", 20)), hold=int(a.get("hold", 10)),
+            pool=int(a.get("pool", 300)), slippage_bp=float(a.get("slippage", 5))))
     except Exception as e:
         return fail(e)
 

@@ -28,6 +28,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+import bench
 import listing
 import screener
 import store
@@ -440,6 +441,245 @@ def funnel_check(days: int = 60, step: int = 5, horizons=(5, 10), limit: int = 3
             "bench_n": int(bench_n),
             "note": "按「被哪一层淘汰」分组看事后 T+N 收益；若某层淘汰组长期跑赢保留组，"
                     "说明该层阈值可能在误杀，应放宽。淘汰归属按层序优先（先被淘汰的归先那层）。"}
+
+
+def replay_curve(days: int = 120, step: int = 1, topn: int = 20, hold: int = 10,
+                 pool: int = 300, slippage_bp: float = 5.0,
+                 cfg: dict | None = None) -> dict:
+    """用当前模型在历史截面上回放 TopN 等权组合，对照宽基指数。
+
+    这是 **in-sample 回放**：模型训练时见过这些日期，结果只能当「乐观上限」，
+    用来回答「连乐观上限都跑不赢，就别做了」，不能当样本外证据。
+    真正的样本外要按年滚动重训（P0-2）。
+
+    口径与 track_record 一致：T 日收盘打分 → T+1 收盘建仓 → 持有 hold 个交易日；
+    每天把「仍在持有期内的各期持仓」等权合并，权重变动计换手并扣成本。
+    """
+    days = max(20, min(int(days), 250))
+    step = max(1, min(int(step), 20))
+    topn = max(1, min(int(topn), 50))
+    hold = max(1, min(int(hold), 40))
+    pool = max(50, min(int(pool), 800))
+    slip = max(0.0, float(slippage_bp))
+
+    codes = _replay_pool(pool)
+    panel = _panel(codes)
+    if len(panel) < 30:
+        return {"ok": False, "error": "本地行情覆盖不足（有效个股 %d 只），先更新行情" % len(panel)}
+    # 日历来自基准面板的日期并集；先建一次，否则 _calendar() 是空列表
+    bpanel, _bn = _bench_panel()
+    cal = _calendar(bpanel)
+    if len(cal) < hold + 30:
+        return {"ok": False, "error": "交易日历太短，无法回放"}
+
+    usable = cal[:-(hold + 2)]
+    marks = usable[-days:] if len(usable) > days else usable
+    marks = marks[::step]
+
+    # 1) 逐期选股：漏斗保留 → 当前模型/基准分排序 → TopN
+    picks_by_day: dict[str, list[str]] = {}
+    engine = "baseline"
+    relaxed = 0
+    fcfg = {**screener.FUNNEL_DEFAULT, **(cfg or {})}
+    for date in marks:
+        recs = []
+        for code, f in panel.items():
+            if not listing.alive(code, date):
+                continue
+            dn = _dates_np(f)
+            i = int(np.searchsorted(dn, date))
+            if i >= len(dn) or dn[i] != date:
+                continue
+            rec = f.iloc[i].to_dict()
+            rec["code"] = code
+            recs.append(rec)
+        if len(recs) < max(30, topn * 2):
+            continue
+        df = pd.DataFrame(recs)
+        df["code"] = df["code"].astype(str)
+        try:
+            kept, _ = screener.funnel(df, fcfg)
+            survivors = set(kept["code"].astype(str))
+        except Exception:
+            survivors = set(df["code"])
+        sub = df[df["code"].isin(survivors)]
+        if len(sub) < topn:
+            # 漏斗当天太严（如极端风险层全灭）时退回打分全集，避免组合空仓失真
+            sub = df
+            relaxed += 1
+        scores, eng = _score_rows(sub)
+        engine = eng or engine
+        arr = np.asarray(scores, dtype=float)
+        order = np.argsort(-np.nan_to_num(arr, nan=-1e9))
+        top = sub["code"].to_numpy()[order[:topn]].tolist()
+        if top:
+            picks_by_day[date] = top
+
+    if len(picks_by_day) < 10:
+        return {"ok": False, "error": "可回放的截面太少（%d 期），拉长区间或减小步长"
+                % len(picks_by_day)}
+
+    # 2) 每期持仓铺到持有期内的每一天（等权合并，权重和归一）
+    pos_of = {d: i for i, d in enumerate(cal)}
+    weight_by_day: dict[str, dict[str, float]] = {}
+    for date, cs in picks_by_day.items():
+        p = pos_of.get(date)
+        if p is None:
+            continue
+        per = 1.0 / float(hold) / float(len(cs))
+        for k in range(1, hold + 1):
+            if p + k >= len(cal):
+                break
+            w = weight_by_day.setdefault(cal[p + k], {})
+            for c in cs:
+                w[c] = w.get(c, 0.0) + per
+    for w in weight_by_day.values():
+        s = sum(w.values())
+        if s > 0:
+            for c in list(w):
+                w[c] /= s
+
+    # 3) 日频收益：持仓票 close 日变动加权；换手 = 权重变动绝对值 / 2
+    close_map = {}
+    for code, f in panel.items():
+        close_map[code] = (f["date"].astype(str).str.slice(0, 10).to_numpy(dtype="U10"),
+                           pd.to_numeric(f["close"], errors="coerce").to_numpy(dtype=float))
+    _px_cache: dict[tuple[str, str], float | None] = {}
+
+    def _px(code: str, day: str):
+        key = (code, day)
+        if key in _px_cache:
+            return _px_cache[key]
+        a = close_map.get(code)
+        val = None
+        if a is not None:
+            dn, cl = a
+            i = int(np.searchsorted(dn, day))
+            if i < len(dn) and dn[i] == day and cl[i] > 0:
+                val = float(cl[i])
+        _px_cache[key] = val
+        return val
+
+    bcode, bname = bench.INDEXES[0]
+    bret = bench.daily_returns(bcode)
+    if not bret:
+        bench.ensure()
+        bret = bench.daily_returns(bcode)
+    if not bret:
+        return {"ok": False, "error": "指数基准缺失，且自动同步失败（检查网络或 baostock）"}
+
+    ds: list[str] = []
+    rs: list[float] = []
+    bs: list[float] = []
+    ts: list[float] = []
+    ew: list[float] = []          # 同池等权：把「风格」从「选股」里剥出来
+    prev: dict[str, float] = {}
+    for d in sorted(weight_by_day):
+        i = pos_of.get(d)
+        if i is None or i <= 0:
+            continue
+        b = bret.get(d)
+        if b is None:
+            continue
+        dprev = cal[i - 1]
+        w = weight_by_day[d]
+        num = den = 0.0
+        for c, wc in w.items():
+            p1, p0 = _px(c, d), _px(c, dprev)
+            if p1 is None or p0 is None:
+                continue
+            num += wc * (p1 / p0 - 1.0)
+            den += wc
+        if den <= 0:
+            continue
+        pool_rets = []
+        for c in panel:
+            p1, p0 = _px(c, d), _px(c, dprev)
+            if p1 is not None and p0 is not None:
+                pool_rets.append(p1 / p0 - 1.0)
+        allc = set(w) | set(prev)
+        turn = 0.5 * sum(abs(w.get(c, 0.0) - prev.get(c, 0.0)) for c in allc)
+        ds.append(d)
+        rs.append(num / den)
+        bs.append(float(b))
+        ts.append(turn)
+        ew.append(float(np.mean(pool_rets)) if pool_rets else 0.0)
+        prev = w
+
+    if len(ds) < 20:
+        return {"ok": False, "error": "有效交易日不足（%d 天），无法计算年化指标" % len(ds)}
+
+    # 逐期事件超额（与 track_record 同口径）：核对「组合净值」是不是被 10 期重叠
+    # 平滑、换手成本吃掉了 TopN 本身的超额。两套口径符号不一致时，先查构造再下结论。
+    events = []
+    for d, cs in picks_by_day.items():
+        p = pos_of.get(d)
+        if p is None or p + 1 + hold >= len(cal):
+            continue
+        d0, d1 = cal[p + 1], cal[p + 1 + hold]
+        vals = []
+        for c in cs:
+            a0, a1 = _px(c, d0), _px(c, d1)
+            if a0 and a1:
+                vals.append(a1 / a0 - 1.0)
+        pool_vals = []
+        for c in panel:
+            a0, a1 = _px(c, d0), _px(c, d1)
+            if a0 and a1:
+                pool_vals.append(a1 / a0 - 1.0)
+        if vals and pool_vals:
+            events.append({"date": d,
+                           "ret": round(float(np.mean(vals)) * 100, 3),
+                           "ew": round(float(np.mean(pool_vals)) * 100, 3),
+                           "excess": round((float(np.mean(vals)) - float(np.mean(pool_vals))) * 100, 3)})
+
+    net = [r - t * (bench.FIXED_COST + 2.0 * slip / 10000.0)
+           for r, t in zip(rs, ts)]
+    nav = np.cumprod(1.0 + np.asarray(net, dtype=float))
+    bnav = np.cumprod(1.0 + np.asarray(bs, dtype=float))
+    enav = np.cumprod(1.0 + np.asarray(ew, dtype=float))
+    curve = [{"date": d,
+              "nav": round(float(nav[i]) * 100, 2),
+              "bench": round(float(bnav[i]) * 100, 2),
+              "ew": round(float(enav[i]) * 100, 2),
+              "excess": round(float(nav[i] / enav[i]) * 100, 2)}
+             for i, d in enumerate(ds)]
+
+    m = bench.metrics(net, bs)
+    m_ew = bench.metrics(net, ew)
+    gross_ann = bench.annual(rs)
+    bench_ann = (m.get("bench_ann") or 0.0) / 100.0
+    ew_ann = (m_ew.get("bench_ann") or 0.0) / 100.0
+    return {
+        "ok": True,
+        "in_sample": True,
+        "note": "in-sample 回放：模型训练时见过这些日期，结果只能当乐观上限，不是样本外证据。",
+        "engine": engine,
+        "periods": len(picks_by_day),
+        "days": len(ds),
+        "pool": len(panel),
+        "relaxed": relaxed,
+        "bench": {"code": bcode, "name": bname, "source": "index"},
+        "metrics": m,
+        "metrics_ew": m_ew,
+        "curve": curve,
+        "cost": {
+            "slippage_bp": slip,
+            "gross_ann": round(gross_ann * 100, 2) if gross_ann is not None else None,
+            "avg_turnover": round(float(np.mean(ts)) * 100, 1),
+            "grid": bench.cost_grid(gross_ann if gross_ann is not None else 0.0, hold),
+            "breakeven_bp": bench.breakeven_slippage(rs, ts, ew_ann),
+            "breakeven_bp_index": bench.breakeven_slippage(rs, ts, bench_ann),
+            "hold": hold,
+        },
+        "events": events[-30:],
+        "event_avg_excess": (round(float(np.mean([x["excess"] for x in events])), 3)
+                             if events else None),
+        "event_win_rate": (round(float(np.mean([1 if x["excess"] > 0 else 0 for x in events])) * 100, 1)
+                           if events else None),
+        "picks": [{"date": d, "n": len(cs), "codes": cs[:5]}
+                  for d, cs in sorted(picks_by_day.items())[-10:]],
+    }
 
 
 def _replay_pool(limit: int = 200, include_delisted: bool = True) -> list[str]:

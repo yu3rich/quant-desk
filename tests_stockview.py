@@ -159,6 +159,18 @@ def test_debate_clean():
     check(d["verdict"]["confidence"] == 100, "置信度夹到 0~100")
     check(len(d["data_gaps"]) == 3, "数据缺口最多 3 条")
 
+    d2 = stockview._clean_debate({
+        "bull": [{"point": "动量强", "evidence": "分位 82%", "strength": "high",
+                  "falsifier": "跌破 60% 分位"}],
+        "bear": [{"point": "估值高", "strength": "medium", "falsifier": "PE 分位回落"}],
+        "verdict": {"key_assumption": "行业景气维持", "invalidation": "跌破 20 日低点"},
+    })
+    check(d2["bull"][0]["strength"] == "", "非法强度降级为空串")
+    check(d2["bull"][0]["falsifier"] == "跌破 60% 分位", "保留论据失效条件")
+    check(d2["bear"][0]["strength"] == "medium", "合法强度保留")
+    check(d2["verdict"]["key_assumption"] == "行业景气维持", "保留判断前提")
+    check(d2["verdict"]["invalidation"] == "跌破 20 日低点", "保留结论失效条件")
+
 
 def test_debate_flow():
     print("\n[两轮：先辩论后报告]")

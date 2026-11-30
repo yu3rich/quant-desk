@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """复盘日记格式回归：旧稿补 ##、生成端输出标准 Markdown。"""
 import journal
-from emtai import SYSTEM_JOURNAL, local_journal
+from emtai import SYSTEM_HEALTH, SYSTEM_JOURNAL, local_journal
 
 FAILED = []
 
@@ -36,6 +36,13 @@ def test_prompt_and_template():
     check("## 今日事实" in SYSTEM_JOURNAL, "AI 提示词要求 ## 二级标题")
     check("**加粗**" in SYSTEM_JOURNAL, "AI 提示词要求关键数字加粗")
     check("`- ` 无序列表" in SYSTEM_JOURNAL, "AI 提示词要求并列用列表")
+    check("盈亏归因" in SYSTEM_JOURNAL, "复盘要求把收益拆成市场/个股/时机")
+    check("触发阈值" in SYSTEM_JOURNAL, "需要警惕要带可验证阈值")
+    check("风险等级" in SYSTEM_HEALTH, "体检 summary 先给整体风险等级")
+    check("对照基准" in SYSTEM_HEALTH, "证据必须写成数字 + 对照基准")
+    check("禁止点名个股买入" in SYSTEM_HEALTH, "体检仍不点名个股买卖")
+    check('"advice"' in SYSTEM_HEALTH, "体检要求输出应对策略字段")
+    check("行为层面" in SYSTEM_HEALTH, "应对策略限定在行为层面，不点名个股")
 
     board = {
         "date": "2026-11-25",

@@ -66,7 +66,7 @@
 
     <nav class="nav" id="nav" aria-label="主导航">
       <div class="nav-group">
-        <div class="nav-lbl">研究</div>
+        <div class="nav-lbl">选股</div>
         <button class="tab nav-item on" data-tab="screen" aria-selected="true">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12M4.5 8h7M7 13h2"/></svg>
           <span>选股工作台</span>
@@ -90,10 +90,6 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 13V3M2 13h12M5 10l3-4 3 2 3-5"/></svg>
           <span>回测总览</span>
         </button>
-        <button class="tab nav-item" data-tab="kline">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2v3M4 11v3M4 5h0M8 1v4M8 9v3M12 3v3M12 10v3"/><rect x="2.6" y="5" width="2.8" height="6" rx=".6"/><rect x="6.6" y="5" width="2.8" height="4" rx=".6"/><rect x="10.6" y="6" width="2.8" height="4" rx=".6"/></svg>
-          <span>行情走势</span>
-        </button>
         <button class="tab nav-item" data-tab="scan">
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
           <span>参数扫描</span>
@@ -104,18 +100,22 @@
         </button>
       </div>
       <div class="nav-group">
-        <div class="nav-lbl">数据</div>
-        <button class="tab nav-item" data-tab="hub">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8v3M8 11.2v3M1.8 8h3M11.2 8h3"/><circle cx="8" cy="8" r="2.6"/><path d="M3.6 3.6l1.8 1.8M10.6 10.6l1.8 1.8M12.4 3.6l-1.8 1.8M5.4 10.6l-1.8 1.8"/></svg>
-          <span>数据中枢</span>
+        <div class="nav-lbl">行情与数据</div>
+        <button class="tab nav-item" data-tab="kline">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2v3M4 11v3M4 5h0M8 1v4M8 9v3M12 3v3M12 10v3"/><rect x="2.6" y="5" width="2.8" height="6" rx=".6"/><rect x="6.6" y="5" width="2.8" height="4" rx=".6"/><rect x="10.6" y="6" width="2.8" height="4" rx=".6"/></svg>
+          <span>行情走势</span>
+        </button>
+        <button class="tab nav-item" data-tab="pool">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="4" rx="5.4" ry="2.2"/><path d="M2.6 4v8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V4M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
+          <span>股票池与行情</span>
         </button>
         <button class="tab nav-item" data-tab="ind">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 2 5l6 3 6-3-6-3ZM2 8l6 3 6-3M2 11l6 3 6-3"/></svg>
           <span>行业与强度</span>
         </button>
-        <button class="tab nav-item" data-tab="pool">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="4" rx="5.4" ry="2.2"/><path d="M2.6 4v8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V4M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
-          <span>股票池与行情</span>
+        <button class="tab nav-item" data-tab="hub">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8v3M8 11.2v3M1.8 8h3M11.2 8h3"/><circle cx="8" cy="8" r="2.6"/><path d="M3.6 3.6l1.8 1.8M10.6 10.6l1.8 1.8M12.4 3.6l-1.8 1.8M5.4 10.6l-1.8 1.8"/></svg>
+          <span>数据中枢</span>
         </button>
       </div>
       <div class="nav-group">
@@ -547,6 +547,18 @@
           <button class="btn sec sm" id="btnPkFunnel">计算</button>
         </div>
         <div id="pkFunnel" class="hint">未计算（只读缓存，约 10~20 秒）。</div>
+      </div>
+
+      <div class="card">
+        <div class="scr-table-head">
+          <div><h3>基准与成本体检<i class="q" tabindex="0" role="button"
+            data-tip-name="这两个数怎么用"
+            data-tip="用当前模型在历史截面上回放 TopN 等权组合，对照沪深300 和同池等权。看两件事：超额是否稳定为正、盈亏平衡滑点够不够覆盖真实冲击。回放是 in-sample（模型见过这些日期），只能当乐观上限，不是样本外证据。"
+            aria-label="说明">?</i></h3>
+          <p class="caption">回放 TopN 组合 · 看扣成本后还剩多少</p></div>
+          <button class="btn sec sm" id="btnPkBench">计算</button>
+        </div>
+        <div id="pkBench" class="hint">未计算（回放约 20 秒；in-sample，只能当乐观上限）。</div>
       </div>
 
       <div class="card">

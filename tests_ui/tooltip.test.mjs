@@ -60,3 +60,24 @@ test("辩护与状态灯仍走各自的内容渲染，但共用同一个浮层",
   assert.match(js, /pop\.classList\.add\("on", "wide", "led-pop"\)/);
   assert.match(js, /pop\.classList\.remove\("bear-pop", "led-pop"\)/);
 });
+
+test("点击带 data-tip 的按钮：执行动作，不把气泡钉在左上角", () => {
+  const ctx = makePage();
+  try {
+    const { doc, window } = ctx;
+    window.initTerms();   // 只绑气泡事件，不跑整页初始化（避免桩数据缺字段）
+    const btn = doc.getElementById("btnScrSettings");
+    assert.ok(btn && btn.dataset.tip, "选股工作台应有带说明的设置按钮");
+    // jsdom 的 rect 全 0，这里给一个可见位置，才能验证「悬停显示 → 点击收起」
+    btn.getBoundingClientRect = () => ({ width: 60, height: 28, left: 100, top: 100,
+      right: 160, bottom: 128 });
+    btn.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
+    const pop = doc.getElementById("termPop");
+    assert.ok(pop && pop.classList.contains("on"), "悬停时应显示气泡");
+    try { btn.click(); } catch (e) { /* 跳转依赖完整环境，这里只验证气泡 */ }
+    assert.ok(!pop.classList.contains("on"), "点击按钮后气泡应收起，不能 pin 住");
+  } finally {
+    close(ctx);
+  }
+});
+

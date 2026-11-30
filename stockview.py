@@ -342,24 +342,34 @@ SYSTEM_DEBATE = """你是 A 股单股研究的多空辩论主持。只依据输�
 
 【纪律】
 - 每条论据必须引用输入中的具体数字或因子名，不得编造；缺失就写“数据不足”。
+- 每条论据都要能被后续数据检验：写清「看到什么就说明这条不成立」，不要写“市场变化”这类无法验证的话。
+- 论据按强度分级：strong（多项数据同向）、medium（单一维度支持）、weak（仅边际信号）。
 - 不给买卖建议、目标价、仓位比例、止损止盈数字。
 - 不做心理诊断或人格评价；只描述可观察的数据事实。
 
 【输出】只输出严格 JSON，第一个字符必须是 {，最后一个必须是 }：
-{"bull":[{"point":"不超过50字","evidence":"引用具体数字或因子名"}],
- "bear":[{"point":"不超过50字","evidence":"引用具体数字或因子名"}],
- "verdict":{"stance":"positive|neutral|negative","confidence":0,"horizon":"短期|中期|长期","note":"不超过40字"},
+{"bull":[{"point":"不超过50字","evidence":"引用具体数字或因子名",
+          "strength":"strong|medium|weak",
+          "falsifier":"出现什么可观察数据就说明这条不成立"}],
+ "bear":[{"point":"不超过50字","evidence":"引用具体数字或因子名",
+          "strength":"strong|medium|weak",
+          "falsifier":"出现什么可观察数据就说明这条不成立"}],
+ "verdict":{"stance":"positive|neutral|negative","confidence":0,"horizon":"短期|中期|长期",
+            "key_assumption":"这个倾向成立所依赖的最关键假设，不超过40字",
+            "invalidation":"出现什么可观察信号就应推翻当前倾向，不超过40字",
+            "note":"不超过40字"},
  "data_gaps":["..."]}
 约束：
-- bull / bear 各 2-4 条，按证据强度排序，不要凑数。
+- bull / bear 各 2-4 条，按 strength 从强到弱排序，不要凑数。
 - confidence 是 0-100 的「证据一致性」，不是涨跌概率；多空证据势均力敌就给 40-60。
+- key_assumption 与 invalidation 必须落到可观察的指标、价格位置或数据项上，二者不能同义重复。
 - stance 只表示多空证据的相对强弱，不构成投资建议。
 - data_gaps 最多 3 条，没有就空数组。
 - 不要输出 JSON 以外的任何字符。"""
 
 
 SYSTEM_SINGLE = """你是 A 股个人投资者的单股研究助手。输入包含两部分：当日横截面数据，以及一轮已完成的多空辩论结果。
-请把两者整理成一份「个股分析备忘」。
+请把两者整理成一份「个股分析备忘」。目标是让读者看完知道「现在该怎么看、什么情况下要改看法」，而不是复述一遍数据。
 
 【事实纪律】
 - 每个数字都必须来自输入 JSON，不得补全、外推或编造；缺失就写“数据里没有”。
@@ -367,11 +377,17 @@ SYSTEM_SINGLE = """你是 A 股个人投资者的单股研究助手。输入包�
 
 【分析纪律】
 - 只描述可观察的事实：因子在横截面中的位置、模型分与排名、估值、行业归属、数据完整度。
-- 不预测涨跌，不推荐买入卖出，不给目标价、仓位比例、止损止盈数字。
-- 多空对照必须忠实转述辩论内容，不得新增辩论里没出现的数字或结论。
+- 结论摘要必须回答四件事，缺一不可：
+  1) 倾向（偏多/中性/偏空）、证据一致性（高/中/低）与适用期限；
+  2) 支撑这个倾向的两条最强证据，各带一个具体数字；
+  3) 最可能推翻它的 1-2 个可观察条件，写清指标与方向（如“20 日动量转负”“跌破 20 日低点”）；
+  4) 当前价在同行估值区间与自身波动区间中的位置，只说位置，不给目标价。
+- 「风险与观察点」必须给出 2-3 个下次更新时要核对的指标，每条写「看什么、看到什么算变化、变化后怎么调整判断」；不要写“关注市场风险”这类无法验证的话。
+- 区分事实与推断：数字是事实，因果解释是推断；推断句前加「推断：」，不要把两者混在一句里。
+- 多空对照必须忠实转述辩论内容（含每条论据的强度与失效条件），不得新增辩论里没出现的数字或结论。
 - 相对估值区间是同行 PE/PB 分位 × EPS/BPS 的计算结果，不是目标价；只能描述当前价在区间中的位置，不得据此给出买卖建议。
-- 结论摘要要说明证据倾向（偏多/中性/偏空）及其局限，并注明这是研究口径、不是投资建议。
-- 数据不足时直接承认，不要用常识补齐。
+- 不预测涨跌，不推荐买入卖出，不给目标价、仓位比例、止损止盈数字。
+- 数据不足时直接承认，不要用常识补齐；并说明这个缺口会让哪一条结论变弱。
 
 【输出格式】
 只输出正文，用标准 Markdown 组织，五节标题固定（二级标题，`##` 后留一个空格）：
@@ -380,7 +396,7 @@ SYSTEM_SINGLE = """你是 A 股个人投资者的单股研究助手。输入包�
 ## 模型与因子
 ## 基本面与估值
 ## 风险与观察点
-- 多空对照分「多头」和「空头」两小段，各 2-3 条 `- ` 列表，每条附一句证据。
+- 多空对照分「多头」和「空头」两小段，各 2-3 条 `- ` 列表，每条附一句证据，并标注强度（强/中/弱）。
 - 每节 2-4 句；关键数字用 `**加粗**` 突出（每节最多 3 处）。
 - 不要一级标题、不要表格、不要代码块、不要 JSON、不要分隔线。
 全文 500-800 字。不要开头客套。"""
@@ -435,7 +451,11 @@ def _clean_debate(obj) -> dict:
             p = str(x.get("point") or "").strip()[:80]
             e = str(x.get("evidence") or "").strip()[:120]
             if p:
-                out.append({"point": p, "evidence": e})
+                st = str(x.get("strength") or "").strip().lower()
+                if st not in ("strong", "medium", "weak"):
+                    st = ""
+                out.append({"point": p, "evidence": e, "strength": st,
+                            "falsifier": str(x.get("falsifier") or "").strip()[:120]})
         return out
 
     bull, bear = _items("bull"), _items("bear")
@@ -455,6 +475,8 @@ def _clean_debate(obj) -> dict:
             "verdict": {"stance": stance,
                         "confidence": max(0, min(100, conf)),
                         "horizon": str(v.get("horizon") or "").strip()[:8],
+                        "key_assumption": str(v.get("key_assumption") or "").strip()[:100],
+                        "invalidation": str(v.get("invalidation") or "").strip()[:100],
                         "note": str(v.get("note") or "").strip()[:80]},
             "data_gaps": gaps}
 
@@ -469,7 +491,9 @@ def _debate(d: dict) -> tuple[dict, str]:
         return {}, ""
     payload = json.dumps(_digest(d), ensure_ascii=False)
     last = ""
-    for budget in (2600, 4000):
+    # 推理型模型会把预算先花在 reasoning 上：实测 deepseek-flash 出完整 JSON
+    # 需要 ~4k，给到 5.6k 才稳定；预算太小会频繁拿到空正文。
+    for budget in (2800, 4200, 5600):
         try:
             r = llm.chat([
                 {"role": "system", "content": SYSTEM_DEBATE},
@@ -646,7 +670,9 @@ def analyze(code: str, force: bool = False) -> dict:
     debate, dwarn = {}, ""
     if llm.configured():
         debate, dwarn = _debate(d)
-        for budget in (2800, 3800):
+        # 实测推理模型写满五节需要 ~6k；低于这个数经常 finish_reason=length，
+        # 只能回退本地模板，提示词再好也用不上。
+        for budget in (3000, 4800, 6400):
             try:
                 r = llm.chat([
                     {"role": "system", "content": SYSTEM_SINGLE},

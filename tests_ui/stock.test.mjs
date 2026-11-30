@@ -201,3 +201,27 @@ test("历史列表展示全部股票：换股分析后前一只记录仍可见",
     close(ctx);
   }
 });
+
+test("辩论卡片：强度、论据失效条件、判断前提与结论失效条件都渲染", () => {
+  const ctx = makePage();
+  try {
+    const html = ctx.window.stkDebateHtml({
+      bull: [{ point: "中期动量强", evidence: "mom20 分位 93.6", strength: "strong",
+               falsifier: "分位跌破 60%" }],
+      bear: [{ point: "短期动量弱", evidence: "5 日分位 11.0", strength: "medium",
+               falsifier: "5 日分位回到 50% 以上" }],
+      verdict: { stance: "positive", confidence: 62, horizon: "中期",
+                 key_assumption: "行业景气度维持", invalidation: "跌破 20 日低点",
+                 note: "中期证据占优" },
+      data_gaps: []
+    });
+    assert.match(html, /stk-str s-strong/, "强论据要有强度标记");
+    assert.match(html, /失效：分位跌破 60%/, "每条论据要带失效条件");
+    assert.match(html, /判断前提/);
+    assert.match(html, /行业景气度维持/);
+    assert.match(html, /失效条件/);
+    assert.match(html, /跌破 20 日低点/);
+  } finally {
+    close(ctx);
+  }
+});
