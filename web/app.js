@@ -6912,7 +6912,8 @@ function simPaint(d) {
       $("#simSum").innerHTML = "<b>还没有模拟账户。</b>点右上角「新建账户」，从纯现金起步——" +
         "每个账户独立选股、独立持仓、独立净值，互不影响。";
     }
-    ["#simPendBody", "#simPosBody", "#simDecBody", "#simOrdBody"].forEach((s) => {
+    ["#simPendBody", "#simPosBody", "#simDecBody", "#simOrdBody",
+      "#simT0Body", "#simDeepBody"].forEach((s) => {
       const el = $(s); if (el) el.innerHTML = "";
     });
     if ($("#simPendCard")) $("#simPendCard").hidden = true;
@@ -6936,6 +6937,8 @@ function simPaint(d) {
   simPending(d.pending || []);
   simChart(d.nav || []);
   simPositions(cur, d.positions || []);
+  simT0(cur, d.t0 || {}, labels);
+  simDeep(d.deep || {});
   simDecision(d);
   simOrders(d.orders || []);
   simFillForm(cur, labels);
@@ -7050,6 +7053,83 @@ function simPositions(cur, pos) {
     $("#simPosSum").textContent = pos.length
       ? (pos.length + " 只 · 市值 " + simMoney(mv))
       : "";
+  }
+}
+
+function simT0(cur, t0, labels) {
+  const body = $("#simT0Body");
+  const items = (t0 && t0.items) || [];
+  const st = (labels && labels.t0_states) || {};
+  // unpaired 用 bad（琥珀描边）而不是 up：up 在本站是「涨」的红色，
+  // 拿来标「未买回」会被读成「这笔赚了」。
+  const ST_CLS = { open: "todo", closed: "yes", forced: "def", unpaired: "bad" };
+  if (body) {
+    body.innerHTML = items.map((r) => {
+      const closed = r.status === "closed" || r.status === "forced";
+      return "<tr><td>" + esc(String(r.date || "").slice(5)) + "</td>" +
+        "<td><b>" + esc(r.code) + "</b></td><td>" + esc(r.name || "") + "</td>" +
+        '<td class="ta-r">' + numText(r.qty, 0) + "</td>" +
+        '<td class="ta-r">' + simNum(r.sell_px, 3) + "</td>" +
+        '<td class="ta-r">' + (r.buy_px ? simNum(r.buy_px, 3) : "—") + "</td>" +
+        '<td class="ta-r">' + (closed ? simPct(Number(r.pnl) / (Number(r.sell_px) *
+          Number(r.qty) || 1) * 100) + '<br><span class="hint">' +
+          simMoney(r.pnl) + "</span>" : "—") + "</td>" +
+        '<td><span class="pill ' + (ST_CLS[r.status] || "off") + '">' +
+        esc(st[r.status] || r.status) + "</span></td>" +
+        '<td class="sim-why">' + esc(r.note || r.reason || "") + "</td></tr>";
+    }).join("");
+  }
+  if ($("#simT0Empty")) $("#simT0Empty").hidden = !!items.length;
+  // 开关状态要写在标题上：用户翻到这页时最想先知道「它到底会不会自己动我的仓」。
+  const on = !!((cur.params || {}).t0_auto);
+  if ($("#simT0Pill")) {
+    $("#simT0Pill").textContent = on ? "盘中自动" : "未开启";
+    $("#simT0Pill").className = "pill " + (on ? "sim" : "off");
+  }
+  if ($("#simT0Sum")) {
+    const s = t0 || {};
+    if (!s.count) { $("#simT0Sum").textContent = ""; return; }
+    // 盈亏用绝对额，不用「占账户总资产的百分比」：做T 一轮几十块，
+    // 除以百万本金永远是 +0.00%，等于什么都没说。
+    $("#simT0Sum").innerHTML = "今日 <b>" + numText(s.count, 0) + "</b> 轮 · 已买回 <b>" +
+      numText(s.closed, 0) + "</b> · 待买回 <b>" + numText(s.open, 0) + "</b>" +
+      (s.unpaired ? ' · <span class="down">未买回 ' + numText(s.unpaired, 0) + "</span>" : "") +
+      " · 配对盈亏 <b>" + (Number(s.pnl) > 0 ? "+" : "") +
+      numText(s.pnl, 2) + "</b> 元";
+  }
+}
+
+function simDeep(d) {
+  const body = $("#simDeepBody");
+  const items = (d && d.items) || {};
+  const codes = Object.keys(items);
+  const STANCE = { positive: ["偏多", "up"], neutral: ["中性", "def"], negative: ["偏空", "down"] };
+  if (body) {
+    body.innerHTML = codes.map((c) => {
+      const it = items[c] || {};
+      const sc = STANCE[it.stance] || STANCE.neutral;
+      const conf = Number(it.confidence) || 0;
+      // 只有「偏空 + 置信度够」才会补清仓卖单，所以低于阈值要标出来，
+      // 否则用户看到「偏空」以为第二天一定会被卖掉。
+      const sell = it.stance === "negative" && conf >= 60;
+      return "<tr><td><b>" + esc(c) + "</b></td><td>" + esc(it.name || "") + "</td>" +
+        '<td><span class="pill ' + sc[1] + '">' + sc[0] + "</span>" +
+        (sell ? ' <span class="pill todo">次日清仓</span>' : "") + "</td>" +
+        '<td class="ta-r">' + numText(conf, 0) + "</td>" +
+        '<td class="ta-r">' + (it.weight == null ? "—" : simNum(it.weight, 1) + "%") + "</td>" +
+        '<td class="sim-why">' + esc(it.key_assumption || "—") + "</td>" +
+        '<td class="sim-why">' + esc(it.invalidation || "—") + "</td>" +
+        '<td class="ta-r">' + (it.report_id
+          ? '<button class="btn sec sm" data-sim-report="' + esc(it.report_id) +
+            '">查看</button>' : "—") + "</td></tr>";
+    }).join("");
+  }
+  if ($("#simDeepEmpty")) $("#simDeepEmpty").hidden = !!codes.length;
+  if ($("#simDeepAt")) {
+    const t = d && d.at ? String(d.at) : "";
+    const fails = (d && d.failed) || [];
+    $("#simDeepAt").innerHTML = t ? ("体检于 " + esc(t) +
+      (fails.length ? ' · <span class="down">' + fails.length + " 只失败</span>" : "")) : "";
   }
 }
 
@@ -7208,6 +7288,22 @@ function simFillForm(cur, labels) {
   chk("#simLlmCheck", ll.check);
   chk("#simLlmPos", ll.positions);
   chk("#simLlmT0", ll.t0);
+  // deep 默认是开的：老账户的 params 里根本没有这个键，`!!undefined` 会渲染成
+  // 未勾选，但后端合并默认值后实际是开的 —— 页面显示与行为必须一致。
+  chk("#simLlmDeep", ll.deep == null ? true : ll.deep);
+  // 下拉用静态选项，set 进去一个不存在的值会让 selectedIndex 变 -1、
+  // 读回来是空串，保存时就被悄悄改成默认值了。所以先校验再落。
+  const srcEl = $("#simSource");
+  if (srcEl) {
+    const want = String(p.source || "self");
+    srcEl.value = Array.prototype.some.call(srcEl.options, (o) => o.value === want)
+      ? want : "self";
+  }
+  chk("#simT0Auto", p.t0_auto);
+  set("#simT0Ratio", Math.round((p.t0_ratio == null ? 0.34 : p.t0_ratio) * 100));
+  set("#simT0Rounds", p.t0_rounds == null ? 1 : p.t0_rounds);
+  set("#simT0Range", p.t0_min_range == null ? 1.5 : p.t0_min_range);
+  set("#simT0Gain", p.t0_gain == null ? 0.8 : p.t0_gain);
   if ($("#simSum")) {
     $("#simSum").innerHTML = "<b>" + esc(cur.name) + "</b> · 建于 " +
       esc(String(cur.created || "").slice(0, 10)) + " · 初始 " + simMoney(cur.initial_capital) +
@@ -7240,10 +7336,19 @@ function simFormNums() {
       turnover_cap: Math.max(0, num("#simTurn", 60) / 100),
       cash_floor: Math.min(0.5, Math.max(0, num("#simCashFloor", 3) / 100)),
       min_trade: Math.max(0, num("#simMinTrade", 2000)),
-      // 三个开关分开传：后端对 params.llm 做二级合并，只传变动的那个也不会把别的关掉
+      // 候选来源与盘中执行。夹取范围与后端 _clamp_params 保持一致：
+      // 前端只是第一道，后端那道才是防线（页面能被绕过，接口不能）。
+      source: ($("#simSource") || {}).value || "self",
+      t0_auto: !!($("#simT0Auto") || {}).checked,
+      t0_ratio: Math.min(0.5, Math.max(0.1, num("#simT0Ratio", 34) / 100)),
+      t0_rounds: Math.max(0, Math.min(3, Math.round(num("#simT0Rounds", 1)))),
+      t0_min_range: Math.min(10, Math.max(0, num("#simT0Range", 1.5))),
+      t0_gain: Math.min(10, Math.max(0, num("#simT0Gain", 0.8))),
+      // 四个开关分开传：后端对 params.llm 做二级合并，只传变动的那个也不会把别的关掉
       llm: { check: !!($("#simLlmCheck") || {}).checked,
              positions: !!($("#simLlmPos") || {}).checked,
-             t0: !!($("#simLlmT0") || {}).checked }
+             t0: !!($("#simLlmT0") || {}).checked,
+             deep: !!($("#simLlmDeep") || {}).checked }
     },
     guards: {
       max_order_pct: Math.max(0, num("#simGOrder", 0)),
@@ -7312,6 +7417,83 @@ async function simMatch(btn) {
       await simLoad(SIM.aid);
     }
   });
+}
+
+async function simIntraday(btn) {
+  if (!SIM.aid) { toast("先建一个账户", "err"); return; }
+  await withBusy(btn, async () => {
+    sysTaskStart("sim-intraday", "模拟盘盘中执行");
+    try {
+      const r = await api("/api/sim/intraday", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: SIM.aid }), timeout: 180000
+      });
+      if (!r.ok) { toast(r.error || "盘中执行失败", "err"); return; }
+      if (r.skipped) { toast(r.note || "非交易时段，跳过", "warn"); return; }
+      // 三件事分别报：撮合/做T卖出/做T买回。合并成一句「跑了」等于没报，
+      // 用户点这个按钮就是为了知道「刚才有没有动我的仓」。
+      const parts = [];
+      if (r.matched) parts.push("撮合 " + r.matched + " 笔");
+      if ((r.sold || []).length) parts.push("做T卖出 " + r.sold.length + " 笔");
+      if ((r.bought || []).length) parts.push("买回 " + r.bought.length + " 笔");
+      const fails = (r.sell_fail || []).length + (r.buy_fail || []).length;
+      toast(parts.length ? parts.join(" · ") : (r.note || "本轮没有触发交易"),
+        fails ? "warn" : (parts.length ? "ok" : "warn"));
+    } finally {
+      sysTaskEnd("sim-intraday");
+      await simLoad(SIM.aid);
+    }
+  });
+}
+
+async function simDeepRun(btn) {
+  if (!SIM.aid) { toast("先建一个账户", "err"); return; }
+  await withBusy(btn, async () => {
+    sysTaskStart("sim-deep", "AI 深度体检");
+    try {
+      // 后端立刻返回 started，真正跑在后台线程：12 只票 × 一次完整单股分析
+      // 要几分钟，占着一个 HTTP 请求既容易被浏览器掐断，也会把页面锁死。
+      const r = await api("/api/sim/deep", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: SIM.aid }), timeout: 60000
+      });
+      if (!r.ok) { toast(r.error || "启动深度体检失败", "err"); return; }
+      if (r.started) {
+        toast("已开始体检 " + (r.n || 0) + " 只持仓，跑完自动刷新", "ok");
+        simDeepPoll(0);
+      } else {
+        toast(r.note || "没有需要体检的持仓", "warn");
+      }
+    } finally {
+      sysTaskEnd("sim-deep");
+    }
+  });
+}
+
+/* 深度体检是后台跑的，只能轮询。上限 20 次 × 15 秒 = 5 分钟，
+   到点就停，别让一个卡住的后台线程把页面永久挂在「正在刷新」上。 */
+function simDeepPoll(n) {
+  if (n >= 20) return;
+  setTimeout(async () => {
+    try {
+      await simLoad(SIM.aid);
+      const d = (SIM.data && SIM.data.deep) || {};
+      const fresh = d.at && (Date.now() - new Date(String(d.at).replace(" ", "T")).getTime() < 6 * 60 * 1000);
+      if (!fresh) simDeepPoll(n + 1);
+    } catch (e) { simDeepPoll(n + 1); }
+  }, 15000);
+}
+
+/* 从深度体检跳到单股分析看完整报告。
+   先把 STK.loaded 置真：switchTab 里的 stkLoad 会按 STK.code 重新拉一次画像，
+   和下面 stkOpen 抢着 paint，最后画面取决于谁后到 —— 这是「点进去看到的不是
+   点的那一条」的典型来源。这里索性不让它跑，直接打开指定存档。 */
+async function simOpenReport(id, code) {
+  STK.code = String(code || "").trim();
+  STK.loaded = true;
+  switchTab("stock");
+  await stkOpen(Number(id));
+  await stkLoadReports();
 }
 
 async function simDecide(kind, oid, extra) {
@@ -8969,6 +9151,17 @@ function bind() {
   if ($("#simAcc")) $("#simAcc").addEventListener("change", (e) => simLoad(Number(e.currentTarget.value)));
   if ($("#btnSimPlan")) $("#btnSimPlan").addEventListener("click", (e) => simPlan(e.currentTarget));
   if ($("#btnSimMatch")) $("#btnSimMatch").addEventListener("click", (e) => simMatch(e.currentTarget));
+  if ($("#btnSimIntraday")) $("#btnSimIntraday").addEventListener("click", (e) => simIntraday(e.currentTarget));
+  if ($("#btnSimDeep")) $("#btnSimDeep").addEventListener("click", (e) => simDeepRun(e.currentTarget));
+  if ($("#simDeepBody")) {
+    $("#simDeepBody").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-sim-report]");
+      if (!b) return;
+      const tr = b.closest("tr");
+      const code = tr ? (tr.querySelector("td b") || {}).textContent : "";
+      simOpenReport(b.dataset.simReport, code);
+    });
+  }
   if ($("#btnSimAiPos")) $("#btnSimAiPos").addEventListener("click", (e) => simAi("positions", e.currentTarget));
   if ($("#btnSimAiT0")) $("#btnSimAiT0").addEventListener("click", (e) => simAi("t0", e.currentTarget));
   if ($("#btnSimSave")) $("#btnSimSave").addEventListener("click", (e) => simSave(e.currentTarget));

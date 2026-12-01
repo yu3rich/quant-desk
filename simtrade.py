@@ -40,12 +40,26 @@ PARAM_DEFAULT = {"mode": "equal", "max_w": 0.10, "ind_cap": 0.30,
                  "turnover_cap": 0.60, "min_trade": 2000, "lot": 100,
                  "cash_floor": 0.03, "topk": 10, "n_drop": 0,
                  "risk_pct": 0.01, "atr_mult": 2.0, "kelly_scale": 0.25,
-                 # AI 复核：三个开关分开，因为它们的代价和风险完全不同
+                 # 候选来源：self=账户自己跑漏斗（可用行业禁配/市值档等全部风格约束）；
+                 # rank=直接跟随工作台当日「选股排行」，风格只能在榜单上二次过滤。
+                 # 两种口径都保留，是为了能对比「自己的漏斗」和「人工看过的榜单」谁更好。
+                 "source": "self",
+                 # 做T（反T）自动执行。与 llm.t0 分开：那个是「要不要问 AI」，
+                 # 这个是「要不要真的下单」。分开的原因是一次只想改一个。
+                 "t0_auto": False,          # 盘中自动做T（默认关，开了才会动钱）
+                 "t0_ratio": 0.34,          # 每次卖底仓的比例（1/3）
+                 "t0_rounds": 1,            # 每票每日最多做几轮
+                 "t0_min_range": 1.5,       # 当日振幅低于此值（%）不做——没空间覆盖费用
+                 "t0_gain": 0.8,            # 现价距昨收至少涨这么多（%）才算在高位
+                 # AI 复核：四个开关分开，因为它们的代价和风险完全不同
                  #   check    下单复核（每轮都跑，会拖慢一轮 1~2 分钟）
                  #   positions 持仓复查（只在手动点的时候跑）
-                 #   t0       做T建议（盘中，只出建议不下单）
-                 # 全部默认关：未配置 LLM 时它们什么也不做，开了也不该是默认态
-                 "llm": {"check": False, "positions": False, "t0": False}}
+                 #   t0       做T判断（盘中，AI 可否决做T卖出）
+                 #   deep     持仓深度体检（收盘后跑单股分析，结论影响次日下单）
+                 # check/positions/t0 默认关：未配置 LLM 时它们什么也不做，开了也不该是默认态。
+                 # deep 默认开：它是唯一能给出完整论证的一层，且只在收盘后跑一次，
+                 # 未配置 LLM 时 deep_review 会直接返回 skipped，不会阻塞。
+                 "llm": {"check": False, "positions": False, "t0": False, "deep": True}}
 
 # 持股偏向：全部映射到现有漏斗/组合参数，不引入新模型
 STYLE_DEFAULT = {"no_industry": [],          # 禁配行业（如 ["银行","房地产"]）
@@ -178,6 +192,25 @@ def account_defaults() -> dict:
             "initial_capital": 1000000.0}
 
 
+def _clamp_params(pm: dict) -> dict:
+    """新增参数的取值范围收一次口，create / update 共用。
+
+    只在 update 里收口是不够的：建账户时页面同样能提交 params，手输 0.9 会让
+    做T一次卖掉九成底仓，买不回来就等于清仓，而页面上不会报任何错。
+    """
+    if not isinstance(pm, dict):
+        return pm
+    if "t0_ratio" in pm:
+        pm["t0_ratio"] = min(0.5, max(0.1, _f(pm["t0_ratio"], 0.34)))
+    if "t0_rounds" in pm:
+        pm["t0_rounds"] = max(0, min(3, _i(pm["t0_rounds"], 1)))
+    if "t0_min_range" in pm:
+        pm["t0_min_range"] = max(0.0, min(10.0, _f(pm["t0_min_range"], 1.5)))
+    if "t0_gain" in pm:
+        pm["t0_gain"] = max(0.0, min(10.0, _f(pm["t0_gain"], 0.8)))
+    return pm
+
+
 def create(rec: dict) -> dict:
     """建账户：从纯现金起步（用户选的口径）。
 
@@ -192,8 +225,9 @@ def create(rec: dict) -> dict:
             "initial_capital": cap, "cash": cap,
             "auto_mode": str(rec.get("auto_mode") or "auto"),
             "status": "active",
-            "params": {**d["params"], **{k: v for k, v in (rec.get("params") or {}).items()
-                                         if k in PARAM_DEFAULT}},
+            "params": _clamp_params({**d["params"],
+                                     **{k: v for k, v in (rec.get("params") or {}).items()
+                                        if k in PARAM_DEFAULT}}),
             "style": {**d["style"], **{k: v for k, v in (rec.get("style") or {}).items()
                                        if k in STYLE_DEFAULT}},
             "guards": {**d["guards"], **{k: v for k, v in (rec.get("guards") or {}).items()
@@ -201,6 +235,8 @@ def create(rec: dict) -> dict:
             "note": str(rec.get("note") or "")}
     if body["auto_mode"] not in AUTO_MODES:
         return {"ok": False, "error": "未知的自动模式：%s" % body["auto_mode"]}
+    if str(body["params"].get("source")) not in ("self", "rank"):
+        return {"ok": False, "error": "未知的候选来源：%s" % body["params"].get("source")}
     try:
         aid = store.sim_account_put(body)
     except ValueError as e:
@@ -237,6 +273,12 @@ def update(patch: dict) -> dict:
                                      **((old.get("params") or {}).get("llm") or {}),
                                      **{kk: bool(vv) for kk, vv in pl.items()
                                         if kk in PARAM_DEFAULT["llm"]}}
+    # 新增参数的取值范围在这里收一次口：前端是数字框，手输 0.9 会让做T一次卖掉
+    # 九成底仓，买不回来就等于清仓，而页面上不会报任何错。
+    pm = body.get("params") if isinstance(body.get("params"), dict) else {}
+    if "source" in pm and str(pm["source"]) not in ("self", "rank"):
+        return {"ok": False, "error": "未知的候选来源：%s" % pm["source"]}
+    _clamp_params(pm)
     try:
         store.sim_account_put(body)
     except ValueError as e:
@@ -291,6 +333,46 @@ def positions_of(aid: int, date: str = "") -> list[dict]:
     return out
 
 
+def avail_of(aid: int, code: str, date: str) -> int:
+    """T+1 可卖量 = 现持仓 − 当日买入。
+
+    做T卖出只能用这个数。`positions_of()` 里 avail 直接等于 qty 是给日频用的
+    （撮合天然「先卖后买」且信号日早于成交日，当天买入的票不会被卖），
+    盘中做T打破了这个前提：10 点买的 14 点就想卖，那就是 T+0，A 股不允许。
+    """
+    code = _code(code)
+    qty = 0
+    for p in store.sim_positions(_i(aid)):
+        if p["code"] == code:
+            qty = int(p["qty"])
+            break
+    if qty <= 0:
+        return 0
+    return max(0, qty - int(store.sim_bought_on(_i(aid), date).get(code) or 0))
+
+
+def rank_codes(as_of: str = "") -> tuple[list[str], str]:
+    """工作台当日「选股排行」的代码列表。返回 (codes, 实际用的日期)。
+
+    账户的 source=rank 模式靠它把候选池收窄到人工看过的那份榜单上，
+    但仍用自己的参数做权重/行业上限 —— 榜单回答「买什么」，账户回答「买多少」。
+    """
+    try:
+        df = store.picks_frame()
+    except Exception:
+        return [], ""
+    if df is None or df.empty:
+        return [], ""
+    days = sorted({str(x) for x in df["as_of"] if str(x)})
+    if not days:
+        return [], ""
+    day = str(as_of or "")[:10]
+    if day not in days:
+        day = days[-1]
+    sub = df[df["as_of"] == day]
+    return [str(c).zfill(6) for c in sub["code"]], day
+
+
 def _names(codes: list[str]) -> dict[str, str]:
     try:
         import screener
@@ -302,6 +384,26 @@ def _names(codes: list[str]) -> dict[str, str]:
         return out
     except Exception:
         return {}
+
+
+def _llm_cfg(a: dict) -> dict:
+    """生效的 llm 开关（与 PARAM_DEFAULT 合并）。
+
+    老账户的 params 里根本没有 llm 这个键，直接 `a["params"]["llm"]` 会 KeyError，
+    直接 `.get("llm", {})` 会让「默认开」的深度体检在页面上显示成关。
+    """
+    return {**PARAM_DEFAULT["llm"], **((a.get("params") or {}).get("llm") or {})}
+
+
+def _params_of(a: dict) -> dict:
+    """账户的**生效**参数，不是库里存的那份增量。
+
+    页面靠这个渲染设置区：返回增量的话，「默认开」的开关会显示成关，
+    用户以为没开、实际在跑 —— 这类不一致比参数本身错了更难发现。
+    """
+    p = {**PARAM_DEFAULT, **((a or {}).get("params") or {})}
+    p["llm"] = _llm_cfg(a or {})
+    return p
 
 
 def state(aid: int, date: str = "") -> dict:
@@ -320,7 +422,7 @@ def state(aid: int, date: str = "") -> dict:
     last = store.sim_nav_last(aid)
     day_pnl = total - _f(last.get("total")) if last else 0.0
     return {"id": a["id"], "name": a["name"], "auto_mode": a["auto_mode"],
-            "status": a["status"], "params": a["params"], "style": a["style"],
+            "status": a["status"], "params": _params_of(a), "style": a["style"],
             "guards": a["guards"], "initial_capital": round(init, 2),
             "cash": round(cash, 2), "mv": round(mv, 2), "total": round(total, 2),
             "nav": round(total / init, 4), "pnl": round(total - init, 2),
@@ -443,6 +545,25 @@ def pick_for(acct: dict, as_of: str = "", snap=None) -> dict:
     if scored.empty:
         return {"ok": False, "error": "持股偏向过滤后没有剩余样本，请放宽行业禁配/市值档/估值档",
                 "style_dropped": style_dropped, "as_of": as_of}
+    # 跟随「每日选股排行」：把候选池收窄到工作台当日榜单，再走自己的风格/漏斗。
+    # 用交集而不是直接拿榜单那几行，是因为榜单表里只有 code/name/industry/score/close，
+    # 没有总市值和 PE，风格过滤（市值档/估值档）会静默失效。
+    src = str(params.get("source") or "self")
+    rank_note: dict = {}
+    if src == "rank":
+        codes, rday = rank_codes(as_of)
+        if not codes:
+            return {"ok": False,
+                    "error": "工作台还没有选股排行，先在「选股工作台」跑一次，或把候选来源改回「自己跑漏斗」"}
+        cc = scored["code"].astype(str).str.zfill(6) if "code" in scored.columns else None
+        if cc is None:
+            return {"ok": False, "error": "打分结果缺少 code 列，无法跟随排行榜"}
+        scored = scored[cc.isin(set(codes))]
+        rank_note = {"source": "rank", "rank_as_of": rday, "rank_n": len(codes)}
+        if scored.empty:
+            return {"ok": False, "as_of": as_of, "style_dropped": style_dropped,
+                    "error": "排行榜里的票全部被持股偏向剔除（禁配行业/市值档/估值档），"
+                             "请放宽风格约束或改用「自己跑漏斗」"}
     fcfg = dict(style.get("funnel") or {})
     kept, stages, killed = screener.funnel(scored, fcfg, detail=True)
     if kept.empty:
@@ -461,7 +582,7 @@ def pick_for(acct: dict, as_of: str = "", snap=None) -> dict:
         gap = _f(picks[0].get("score")) - _f(picks[-1].get("score"))
     return {"ok": True, "as_of": as_of, "picks": picks, "topn": topn,
             "score_gap": round(gap, 4), "funnel": stages,
-            "style_dropped": style_dropped,
+            "style_dropped": style_dropped, **rank_note,
             "killed": [{"code": k, "stage": v} for k, v in list(killed.items())[:2000]],
             "engine": r.get("engine"), "warn": r.get("warning") or "",
             "snapshot": {"as_of": as_of, "rows": len(rows)}}
@@ -551,7 +672,7 @@ def plan(aid: int, as_of: str = "", force: bool = False, record: bool = True) ->
     # 结论为 drop 时**转人工确认**，不是直接删单：一次误判少买一只，
     # 和「系统自己决定不买」是两种完全不同的责任边界。
     llm_res: dict = {}
-    if (a.get("params") or {}).get("llm", {}).get("check"):
+    if _llm_cfg(a).get("check"):
         try:
             import simreview
             llm_res = simreview.review_orders(a, cand,
@@ -561,6 +682,18 @@ def plan(aid: int, as_of: str = "", force: bool = False, record: bool = True) ->
         except Exception as e:                         # noqa: BLE001
             # LLM 挂了不能让整轮调仓失败：主流程照常，只在页面标注「本轮没复核」
             llm_res = {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:160])}
+    # ---- 持仓深度体检结论（收盘后那份）----
+    # 只做**单向**影响：判负面 → 补一张卖出单。反向（判正面就不卖）刻意不做 ——
+    # 「模型说该减、AI 说别减」时，留着仓位的风险比卖掉更大，而做T/调仓随时能买回来。
+    deep_res: dict = {}
+    if _llm_cfg(a).get("deep"):
+        try:
+            import simreview
+            deep_res = _apply_deep_sell(a, simreview.deep_verdicts(a, as_of),
+                                        orders, cur, as_of)
+        except Exception as e:                         # noqa: BLE001
+            deep_res = {"ok": False,
+                        "error": "%s: %s" % (type(e).__name__, str(e)[:160])}
     if record:
         # 目标权重一并存下：决策表有「目标权重」一列，不存就只能空着或让前端
         # 用「委托股数×参考价/资金」反算 —— 反算出来的数和组合优化给的权重
@@ -589,12 +722,16 @@ def plan(aid: int, as_of: str = "", force: bool = False, record: bool = True) ->
                                                         "human_reason": o["human_reason"]}
                                                        for o in orders],
                                             "auto_mode": a.get("auto_mode"),
+                                            "source": picked.get("source") or "self",
+                                            "rank_as_of": picked.get("rank_as_of"),
                                             "llm": {k: v for k, v in llm_res.items()
-                                                    if k != "items"} | {"items": llm_res.get("items") or {}}}})
+                                                    if k != "items"} | {"items": llm_res.get("items") or {}},
+                                            "deep": {k: v for k, v in deep_res.items()
+                                                     if k != "items"} | {"items": deep_res.get("items") or {}}}})
     return {"ok": True, "as_of": as_of, "account": state(aid), "target": res,
             "picks": cand, "orders": orders, "picked": picked,
             "need_human": sum(1 for o in orders if o["need_human"]),
-            "auto_mode": a.get("auto_mode"), "llm": llm_res}
+            "auto_mode": a.get("auto_mode"), "llm": llm_res, "deep": deep_res}
 
 
 def _apply_llm_drop(orders: list[dict], llm_res: dict) -> int:
@@ -620,6 +757,51 @@ def _apply_llm_drop(orders: list[dict], llm_res: dict) -> int:
         o["status"], o["need_human"], o["human_reason"] = "pending_confirm", 1, note
         n += 1
     return n
+
+
+def _apply_deep_sell(a: dict, verdicts: dict, orders: list[dict],
+                     cur: list[dict], as_of: str) -> dict:
+    """深度体检判负面的持仓 → 补一张清仓卖单。返回补了几笔。
+
+    为什么是清仓而不是减半：单股分析给的是「这只票该不该拿」的判断，
+    不是仓位优化建议。要它算权重就变成了第二个 portfolio.target，
+    两套权重口径打架比少赚更麻烦。
+    """
+    if not verdicts:
+        return {"ok": True, "added": 0, "items": {}}
+    try:
+        import simreview
+        conf_min = simreview.DEEP_SELL_CONF
+    except Exception:
+        conf_min = 60
+    have_sell = {_code(o.get("code")) for o in orders if o.get("side") == "sell"}
+    pos = {p["code"]: p for p in (cur or [])}
+    added, hits = 0, {}
+    for code, v in (verdicts or {}).items():
+        code = _code(code)
+        if str(v.get("stance") or "") != "negative" or _i(v.get("confidence")) < conf_min:
+            continue
+        p = pos.get(code)
+        if not p or _i(p.get("qty")) <= 0:
+            continue
+        hits[code] = {"stance": "negative", "confidence": _i(v.get("confidence")),
+                      "invalidation": v.get("invalidation") or "",
+                      "key_assumption": v.get("key_assumption") or "",
+                      "weight": p.get("weight")}
+        if code in have_sell:
+            continue
+        o = {"account_id": a["id"], "as_of": as_of, "code": code,
+             "name": p.get("name"), "side": "sell", "qty": _i(p.get("qty")),
+             "ref_price": round(_f(p.get("price")), 3),
+             "status": "approved", "source": "deep", "need_human": 0,
+             "human_reason": "",
+             "reason": "AI 深度体检判负面（置信度 %d%%）：%s"
+                       % (_i(v.get("confidence")),
+                          v.get("invalidation") or v.get("key_assumption") or "未给反证条件")}
+        o["id"] = store.sim_order_put(o)
+        orders.append(o)
+        added += 1
+    return {"ok": True, "added": added, "items": hits}
 
 
 def _ctx(a: dict, st: dict, res: dict, picked: dict, as_of: str) -> dict:
@@ -812,12 +994,17 @@ def fee_of(amount: float, side: str, cm: dict | None = None) -> dict:
             "fee": round(comm + tax + transfer, 2)}
 
 
-def match(aid: int, date: str = "", dry: bool = False) -> dict:
+def match(aid: int, date: str = "", dry: bool = False,
+          px_map: dict | None = None, note: str = "") -> dict:
     """撮合所有 approved 委托。卖出先于买入 —— 卖出释放的现金当天就能用于买入。
 
     这是账户级撮合与单票回测最大的差别：单票回测里现金只有一份，
     多票组合里必须先把卖单执行完才知道真实可用现金，否则会算出「现金不足」
     然后把本来能成交的买单砍掉。
+
+    px_map 用于**盘中撮合**：{code: {price, prev_close}} 来自实时快照。
+    不传则走日频口径（次日开盘价），与回测完全一致。两条路共用同一份
+    现金/费用/整手削减逻辑 —— 盘中另写一套撮合是最容易「两套账对不上」的地方。
     """
     import quant
     a = store.sim_account_get(_i(aid))
@@ -830,8 +1017,10 @@ def match(aid: int, date: str = "", dry: bool = False) -> dict:
     # 这时如果照常往下走，每一笔都会因为「查不到 bar」被判成停牌并置 expired，
     # 整批委托就此作废 —— 一次误操作就能把当天所有决策清空。
     # 宁可拒绝撮合，也不要在没有价格的日子上做结算。
+    # 盘中撮合例外：今天的 bar 本来就要收盘后才有，价格由实时快照给出，
+    # 不依赖 bar 是否入库（但仍要求快照里真的有价，见 _px_and_ok）。
     dd = str(store.data_day() or "")[:10]
-    if dd and date > dd:
+    if not px_map and dd and date > dd:
         return {"ok": False, "error": "撮合日 %s 还没有行情（数据日 %s），未做任何撮合"
                                       % (date, dd)}
     cm = cost_cfg()
@@ -857,6 +1046,22 @@ def match(aid: int, date: str = "", dry: bool = False) -> dict:
     done, skipped = [], []
 
     def _px_and_ok(o: dict) -> tuple[float, str, str]:
+        q = (px_map or {}).get(_code(o["code"])) or {}
+        px_now = _f(q.get("price"))
+        if px_now > 0:
+            # 盘中：价格来自触发那一刻的实时快照，成交日就是今天。
+            # 涨跌停用快照自带的昨收判断，不用 bar —— 今天的 bar 收盘后才有。
+            prev = _f(q.get("prev_close"))
+            limit = quant._limit_pct(_code(o["code"]), o.get("name") or "", cm)
+            if prev > 0:
+                r = px_now / prev - 1
+                if o["side"] == "buy" and r >= limit - 0.003:
+                    return 0.0, "", "已封涨停（%+.2f%% ≥ %.0f%%），买不进" % (r * 100, limit * 100)
+                if o["side"] == "sell" and r <= -(limit - 0.003):
+                    return 0.0, "", "已封跌停（%+.2f%% ≤ -%.0f%%），卖不出" % (r * 100, limit * 100)
+            px = px_now * (1 + cm["slippage"]) if o["side"] == "buy" \
+                else px_now * (1 - cm["slippage"])
+            return px, date, ""
         b = bar_at(o["code"], date, 12)
         if not b or b["open"] <= 0:
             return 0.0, "", "停牌或当日无行情"
@@ -885,7 +1090,7 @@ def match(aid: int, date: str = "", dry: bool = False) -> dict:
         f = fee_of(amt, "sell", cm)
         cash += amt - f["fee"]
         held[o["code"]] = held.get(o["code"], 0) - qty
-        done.append(_settle(o, qty, px, amt, f, bd, dry))
+        done.append(_settle(o, qty, px, amt, f, bd, dry, note))
     for o in buys:
         px, bd, why = _px_and_ok(o)
         if not px:
@@ -908,7 +1113,7 @@ def match(aid: int, date: str = "", dry: bool = False) -> dict:
         f = fee_of(amt, "buy", cm)
         cash -= amt + f["fee"]
         held[o["code"]] = held.get(o["code"], 0) + qty
-        done.append(_settle(o, qty, px, amt, f, bd, dry))
+        done.append(_settle(o, qty, px, amt, f, bd, dry, note))
     if not dry:
         store.sim_account_cash(aid, cash)
         for o in skipped:
@@ -933,7 +1138,7 @@ def match(aid: int, date: str = "", dry: bool = False) -> dict:
 
 
 def _settle(o: dict, qty: int, px: float, amt: float, f: dict, bd: str,
-            dry: bool) -> dict:
+            dry: bool, note: str = "") -> dict:
     if not dry:
         store.sim_fill_put({"account_id": o["account_id"], "order_id": o["id"], "date": bd,
                             "code": o["code"], "side": o["side"], "qty": qty,
@@ -941,7 +1146,7 @@ def _settle(o: dict, qty: int, px: float, amt: float, f: dict, bd: str,
                             "commission": f["commission"], "tax": f["tax"],
                             "slippage": round(amt * cost_cfg()["slippage"], 2),
                             "fee": f["fee"],
-                            "note": "T+1 开盘撮合"})
+                            "note": note or "T+1 开盘撮合"})
         store.sim_order_update(o["id"], {"status": "filled", "fill_price": round(px, 4),
                                          "fill_qty": qty, "commission": f["commission"],
                                          "tax": f["tax"],
@@ -952,6 +1157,46 @@ def _settle(o: dict, qty: int, px: float, amt: float, f: dict, bd: str,
     return {"id": o["id"], "code": o["code"], "name": o.get("name"), "side": o["side"],
             "qty": qty, "price": round(px, 4), "amount": round(amt, 2),
             "fee": f["fee"], "date": bd}
+
+
+def fill_now(oid: int, qty: int, px: float, date: str = "",
+             note: str = "") -> dict:
+    """按给定价格立刻成交一笔委托（盘中做T / 涨停打开后的补单）。
+
+    走的是与日频撮合**完全相同**的费用与落库路径（fee_of + _settle），
+    差别只在价格来源：这里由调用方给，撮合那边来自 bar 开盘价。
+    现金和 T+1 可卖量在这里校验一次 —— 做T是配对交易，量由状态机保证，
+    但状态机算错了不能让账目跟着错。
+    """
+    o = store.sim_order_get(_i(oid))
+    if not o:
+        return {"ok": False, "error": "委托不存在"}
+    if o["status"] not in ("approved", "pending_confirm"):
+        return {"ok": False, "error": "委托状态「%s」不能成交" % o["status"]}
+    date = str(date or dt.date.today().strftime("%Y-%m-%d"))[:10]
+    qty = _i(qty)
+    px = _f(px)
+    if qty <= 0 or px <= 0:
+        return {"ok": False, "error": "成交量或价格无效"}
+    a = store.sim_account_get(_i(o["account_id"]))
+    if not a:
+        return {"ok": False, "error": "账户不存在"}
+    amt = qty * px
+    f = fee_of(amt, o["side"])
+    cash = _f(a.get("cash"))
+    if o["side"] == "buy":
+        if amt + f["fee"] > cash + 1e-6:
+            return {"ok": False,
+                    "error": "可用现金不足：需 %.0f，有 %.0f" % (amt + f["fee"], cash)}
+        store.sim_account_cash(o["account_id"], cash - amt - f["fee"])
+    else:
+        avail = avail_of(o["account_id"], o["code"], date)
+        if qty > avail:
+            return {"ok": False,
+                    "error": "可卖不足：T+1 可卖 %d 股，要卖 %d 股" % (avail, qty)}
+        store.sim_account_cash(o["account_id"], cash + amt - f["fee"])
+    r = _settle(o, qty, px, amt, f, date, False, note)
+    return {"ok": True, **r, "fee": f["fee"]}
 
 
 # --------------------------------------------------------------------------
@@ -1046,6 +1291,17 @@ def overview(aid: int = 0) -> dict:
     cur = cur or lst[0]
     aid = cur["id"]
     pend = store.sim_order_list(aid, status="pending_confirm", limit=200)
+    # 做T配对：页面要能回答「今天做T赚了还是亏了」「有没有卖了没买回」。
+    # 从成交流水反推不出来 —— 买回失败的那笔卖出和普通减仓长得一模一样。
+    today = dt.date.today().strftime("%Y-%m-%d")
+    t0 = store.sim_t0_summary(aid, today)
+    deep = {}
+    try:
+        ds = store.sim_decision_list(aid, limit=1, kind="deep")
+        if ds:
+            deep = {"at": ds[0].get("at"), **(ds[0].get("payload") or {})}
+    except Exception:
+        deep = {}
     return {"ok": True, "accounts": lst, "current": cur,
             "positions": positions_of(aid),
             "pending": pend,
@@ -1053,9 +1309,12 @@ def overview(aid: int = 0) -> dict:
             "fills": store.sim_fill_list(aid, 120),
             "nav": store.sim_nav_list(aid, 400),
             "decisions": store.sim_decision_list(aid, 12),
+            "t0": t0, "deep": deep,
             "labels": {"auto_modes": AUTO_MODES, "states": STATE_LABEL,
                        "cap": CAP_LABEL, "pe": PE_LABEL,
                        "cap_bands": list(CAP_BANDS), "pe_bands": list(PE_BANDS),
                        "params": PARAM_DEFAULT, "style": STYLE_DEFAULT,
-                       "guards": GUARD_DEFAULT},
+                       "guards": GUARD_DEFAULT,
+                       "t0_states": {"open": "已卖出待买回", "closed": "已买回",
+                                     "forced": "尾盘强制买回", "unpaired": "未买回"}},
             "as_of": store.data_day()}

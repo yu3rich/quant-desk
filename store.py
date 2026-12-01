@@ -195,6 +195,19 @@ CREATE TABLE IF NOT EXISTS sim_decision(
   kind TEXT,               -- plan / guard / reject / match / style
   payload TEXT);
 CREATE INDEX IF NOT EXISTS sim_decision_acc ON sim_decision(account_id, id DESC);
+-- 做T配对：反T 是「先卖底仓、盘中买回」两笔成交，必须显式配对才能回答
+-- 「今天做T赚了还是亏了」「有没有卖了没买回变成减仓」。用 sim_fill 反推不行：
+-- 买回失败时那笔卖出就是普通减仓，两者在成交流水里长得一模一样。
+CREATE TABLE IF NOT EXISTS sim_t0(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id INTEGER, date TEXT, code TEXT, name TEXT,
+  qty INTEGER,                 -- 计划卖出/买回的股数（同一笔配对同量）
+  sell_px REAL, sell_at TEXT, sell_fill INTEGER,
+  buy_px REAL, buy_at TEXT, buy_fill INTEGER,
+  pnl REAL,                    -- 扣双边费用后的配对盈亏
+  status TEXT,                 -- open(已卖待买回) / closed(已买回) / unpaired(收盘没买回)
+  reason TEXT, note TEXT);
+CREATE INDEX IF NOT EXISTS sim_t0_acc ON sim_t0(account_id, date, id);
 """
 
 
@@ -1778,7 +1791,7 @@ def sim_account_delete(aid: int) -> int:
     c = conn()
     aid = int(aid)
     n = 0
-    for t in ("sim_fill", "sim_order", "sim_nav", "sim_decision"):
+    for t in ("sim_fill", "sim_order", "sim_nav", "sim_decision", "sim_t0"):
         n += c.execute("DELETE FROM %s WHERE account_id=?" % t, (aid,)).rowcount
     c.execute("DELETE FROM sim_account WHERE id=?", (aid,))
     c.commit()
@@ -1890,6 +1903,18 @@ def sim_fill_list(account_id: int = 0, limit: int = 500) -> list[dict]:
     keys = ("id", "account_id", "order_id", "date", "at", "code", "side", "qty",
             "price", "amount", "commission", "tax", "slippage", "fee", "note")
     return [dict(zip(keys, r)) for r in conn().execute(sql, tuple(args)).fetchall()]
+
+
+def sim_bought_on(account_id: int, date: str) -> dict[str, int]:
+    """某日买入的股数（按代码聚合）。T+1 可卖量 = 现持仓 − 当日买入。
+
+    单独查一次而不是拿 sim_fill_list 过滤：盘中每轮都要算，limit 截断
+    会让「当天买了很多笔」时少减一部分，可卖量虚高 → 卖出超过底仓。
+    """
+    sql = ("SELECT code, SUM(qty) FROM sim_fill WHERE account_id=? AND date=? "
+           "AND side='buy' GROUP BY code")
+    return {str(c).zfill(6): int(q or 0)
+            for c, q in conn().execute(sql, (int(account_id), str(date)[:10])).fetchall()}
 
 
 def sim_positions(account_id: int, until: str = "") -> list[dict]:
@@ -2007,3 +2032,78 @@ def sim_decision_list(account_id: int, limit: int = 60, kind: str = "") -> list[
             body = {}
         out.append({"id": i, "as_of": as_of, "at": at, "kind": k, "payload": body})
     return out
+
+
+# --------------------------------------------------------------------------
+# 做T配对（sim_t0）
+# --------------------------------------------------------------------------
+
+_T0_COLS = ("id", "account_id", "date", "code", "name", "qty", "sell_px", "sell_at",
+            "sell_fill", "buy_px", "buy_at", "buy_fill", "pnl", "status",
+            "reason", "note")
+
+
+def sim_t0_put(rec: dict) -> int:
+    c = conn()
+    cur = c.execute(
+        "INSERT INTO sim_t0(account_id,date,code,name,qty,sell_px,sell_at,sell_fill,"
+        "buy_px,buy_at,buy_fill,pnl,status,reason,note) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (int(rec.get("account_id") or 0), str(rec.get("date") or "")[:10],
+         str(rec.get("code") or "").zfill(6), str(rec.get("name") or ""),
+         int(rec.get("qty") or 0), float(rec.get("sell_px") or 0),
+         str(rec.get("sell_at") or ""), int(rec.get("sell_fill") or 0),
+         float(rec.get("buy_px") or 0), str(rec.get("buy_at") or ""),
+         int(rec.get("buy_fill") or 0), float(rec.get("pnl") or 0),
+         str(rec.get("status") or "open"), str(rec.get("reason") or "")[:200],
+         str(rec.get("note") or "")[:200]))
+    c.commit()
+    return int(cur.lastrowid or 0)
+
+
+def sim_t0_update(tid: int, patch: dict) -> int:
+    cols = [k for k in patch if k in _T0_COLS and k not in ("id", "account_id")]
+    if not cols:
+        return 0
+    sql = "UPDATE sim_t0 SET " + ",".join("%s=?" % k for k in cols) + " WHERE id=?"
+    c = conn()
+    n = c.execute(sql, tuple(patch[k] for k in cols) + (int(tid),)).rowcount
+    c.commit()
+    return int(n or 0)
+
+
+def sim_t0_get(tid: int) -> dict:
+    r = conn().execute("SELECT " + ",".join(_T0_COLS) + " FROM sim_t0 WHERE id=?",
+                       (int(tid),)).fetchone()
+    return dict(zip(_T0_COLS, r)) if r else {}
+
+
+def sim_t0_list(account_id: int = 0, date: str = "", status: str = "",
+                limit: int = 200) -> list[dict]:
+    sql = "SELECT " + ",".join(_T0_COLS) + " FROM sim_t0 WHERE 1=1"
+    args: list = []
+    if account_id:
+        sql += " AND account_id=?"
+        args.append(int(account_id))
+    if date:
+        sql += " AND date=?"
+        args.append(str(date)[:10])
+    if status:
+        sql += " AND status=?"
+        args.append(status)
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(int(limit))
+    return [dict(zip(_T0_COLS, r)) for r in conn().execute(sql, tuple(args)).fetchall()]
+
+
+def sim_t0_summary(account_id: int, date: str = "") -> dict:
+    """当日做T汇总：配对数 / 已买回 / 没买回 / 净盈亏（含费用）。"""
+    date = str(date or "")[:10]
+    rows = sim_t0_list(account_id, date=date, limit=200) if date else \
+        sim_t0_list(account_id, limit=200)
+    closed = [r for r in rows if r["status"] in ("closed", "forced")]
+    return {"count": len(rows), "closed": len(closed),
+            "open": sum(1 for r in rows if r["status"] == "open"),
+            "unpaired": sum(1 for r in rows if r["status"] == "unpaired"),
+            "pnl": round(sum(float(r.get("pnl") or 0) for r in closed), 2),
+            "items": rows}

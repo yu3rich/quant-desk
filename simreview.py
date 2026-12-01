@@ -10,6 +10,8 @@ QuantDesk · 模拟盘的 AI 复核
   review_orders     下单复核：keep / drop，drop 的转人工确认而不是直接砍掉
   review_positions  持仓复查：hold / trim / exit，只作提示，不自动生成委托
   t0_hint           做T建议：A 股 T+1，只能「反 T」（先卖底仓、尾盘买回），只出建议
+  deep_review       持仓深度体检：复用单股分析（多空辩论 + 五节报告），
+                    结论按「负面 → 次日强制卖出」单向影响下单
 
 三条纪律：
 1. **LLM 说 drop 不等于自动否决**：转成 pending_confirm 抛给人。一次误判少买一只，
@@ -276,21 +278,28 @@ def review_positions(acct: dict, positions: list[dict], as_of: str = "",
 
 
 def t0_hint(acct: dict, positions: list[dict], quotes: dict,
-            as_of: str = "", cfg: dict | None = None) -> dict:
+            as_of: str = "", cfg: dict | None = None,
+            codes: list[str] | None = None) -> dict:
     """做T建议（反 T）。只出建议，不生成委托。
 
     quotes: {code: {price, open, high, low, prev_close, pct}}
     可卖量按 T+1 算：当日买入的部分不能卖，这里只认「昨日及以前的持仓」，
     调用方传入的 positions 已经是当前持仓，avail 由 store 侧给出。
+
+    codes 非空时只判断这几只：盘中引擎在某只票刚触发卖出条件时调用，
+    只想要「这一只该不该做」，把整个组合发过去既慢又会被别的票干扰。
     """
     ok, c = _enabled(cfg)
     if not ok:
         return {"ok": True, "skipped": True, "items": {}, "note": "未配置或未启用 AI"}
     if not positions:
         return {"ok": True, "skipped": True, "items": {}, "note": "当前空仓，没有底仓可做 T"}
+    want = {str(x).zfill(6) for x in (codes or []) if str(x).strip()}
     rows = []
     for p in positions:
         code = str(p.get("code")).zfill(6)
+        if want and code not in want:
+            continue
         q = (quotes or {}).get(code) or {}
         avail = int(p.get("avail") if p.get("avail") is not None else p.get("qty") or 0)
         if avail <= 0:
@@ -346,3 +355,89 @@ def t0_hint(acct: dict, positions: list[dict], quotes: dict,
                            "buy_below": _clamp_px(it.get("buy_below")),
                            "avail": row.get("avail"), "price": row.get("price")}
     return {"ok": True, "items": out, "skipped": False, "model": c.get("model") or ""}
+
+
+# --------------------------------------------------------------------------
+# 持仓深度体检（复用单股分析）
+# --------------------------------------------------------------------------
+
+# 一次体检多少只。单只两轮 LLM 实测 60~120 秒，12 只最坏要 24 分钟，
+# 所以放进后台线程跑，且按市值从大到小取 —— 轻仓票的坏消息影响本来就小。
+MAX_DEEP = 12
+# 负面到什么程度才让它影响下单。低于这个置信度的「看空」多半是噪音，
+# 拿它去清仓等于用最不确定的信号做最不可逆的操作。
+DEEP_SELL_CONF = 60
+
+
+def deep_review(acct: dict, positions: list[dict], as_of: str = "",
+                limit: int = MAX_DEEP) -> dict:
+    """对持仓逐只跑单股分析，抽出结构化的多空结论。
+
+    不重新造一套提示词：`stockview.analyze()` 已经是「多空辩论 → 五节报告」，
+    再写一份只会得到两个口径不同的 AI 意见。这里只做两件事：
+    挑票（按市值）、把 verdict 抽成可程序化的字段。
+    """
+    if not llm.configured():
+        return {"ok": True, "skipped": True, "items": {},
+                "note": "未配置 LLM，跳过持仓深度体检"}
+    if not positions:
+        return {"ok": True, "skipped": True, "items": {}, "note": "当前空仓"}
+    rows = sorted(positions, key=lambda x: -float(x.get("mv") or 0))[:max(1, limit)]
+    try:
+        import stockview
+    except Exception as e:                             # noqa: BLE001
+        return {"ok": False, "error": "单股分析模块不可用：%s" % str(e)[:100], "items": {}}
+    items, fails = {}, []
+    for p in rows:
+        code = str(p.get("code")).zfill(6)
+        try:
+            r = stockview.analyze(code)
+        except Exception as e:                         # noqa: BLE001
+            fails.append({"code": code, "why": "%s: %s" % (type(e).__name__,
+                                                           str(e)[:80])})
+            continue
+        if not r.get("ok"):
+            fails.append({"code": code, "why": r.get("error") or "分析失败"})
+            continue
+        v = ((r.get("debate") or {}).get("verdict") or {})
+        stance = str(v.get("stance") or "").strip().lower()
+        if stance not in ("positive", "neutral", "negative"):
+            stance = "neutral"
+        try:
+            conf = int(float(v.get("confidence") or 0))
+        except (TypeError, ValueError):
+            conf = 0
+        items[code] = {"name": p.get("name"), "stance": stance,
+                       "confidence": max(0, min(100, conf)),
+                       "key_assumption": str(v.get("key_assumption") or "")[:100],
+                       "invalidation": str(v.get("invalidation") or "")[:100],
+                       "mode": r.get("mode") or "local",
+                       "warning": str(r.get("warning") or "")[:120],
+                       "weight": p.get("weight"),
+                       "report_id": r.get("id")}
+    return {"ok": True, "items": items, "failed": fails,
+            "skipped": False, "n": len(items),
+            "note": ("%d 只完成，%d 只失败" % (len(items), len(fails))) if fails
+                    else "%d 只完成" % len(items)}
+
+
+def deep_verdicts(acct: dict, as_of: str = "", days: int = 3) -> dict:
+    """读最近一次深度体检的结论。超过 days 天就当过期 —— 一周前的看空
+    拿来清仓，比没有结论更糟。"""
+    import datetime as dt
+    try:
+        import store
+        rows = store.sim_decision_list(int(acct.get("id") or 0), limit=60, kind="deep")
+    except Exception:
+        return {}
+    if not rows:
+        return {}
+    top = rows[0]
+    at = str(top.get("at") or "")
+    try:
+        when = dt.datetime.strptime(at[:19], "%Y-%m-%d %H:%M:%S")
+        if (dt.datetime.now() - when).days > days:
+            return {}
+    except Exception:
+        return {}
+    return (top.get("payload") or {}).get("items") or {}

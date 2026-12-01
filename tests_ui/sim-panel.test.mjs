@@ -7,7 +7,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { makePage, close } from "./helpers.mjs";
+import { makePage, close, settle } from "./helpers.mjs";
 
 const ACCOUNT = {
   id: 3, name: "主力账户", status: "active", auto_mode: "hybrid",
@@ -169,7 +169,7 @@ test("模拟账户：待确认卡片在 hybrid 模式且有挂起单时可见", 
 
 test("模拟账户：AI 三个开关能回填，且提交时带嵌套 llm 而不是被拍平", async () => {
   const acc = JSON.parse(JSON.stringify(ACCOUNT));
-  acc.params.llm = { check: true, positions: false, t0: true };
+  acc.params.llm = { check: true, positions: false, t0: true, deep: false };
   const ov = { ...JSON.parse(JSON.stringify(OVERVIEW)), current: acc, accounts: [acc] };
   const ctx = makePage({ api: (u) => (u.includes("/api/sim/overview") ? ov : { ok: true }) });
   try {
@@ -178,15 +178,17 @@ test("模拟账户：AI 三个开关能回填，且提交时带嵌套 llm 而不
     assert.equal(d.querySelector("#simLlmCheck").checked, true, "下单复核应回显勾选");
     assert.equal(d.querySelector("#simLlmPos").checked, false, "持仓复查应回显未勾选");
     assert.equal(d.querySelector("#simLlmT0").checked, true, "做T建议应回显勾选");
+    assert.equal(d.querySelector("#simLlmDeep").checked, false, "深度体检应回显未勾选");
     // 后端对 params.llm 做二级合并，所以前端必须一直传三个键；
     // 漏传会让「只改一个开关」把另外两个重置成默认（关闭）。
     // 这里逐个取值比较而不是 deepEqual：jsdom 里造出来的对象跟 Node 不是同一个
     // realm，原型不同会让 deepStrictEqual 在值完全相同时也判失败。
     const llm = ctx.window.simFormNums().params.llm;
     assert.equal(typeof llm, "object", "params.llm 必须是嵌套对象，不能被拍平成 params.llm_check");
-    assert.deepEqual([llm.check, llm.positions, llm.t0], [true, false, true],
-      "三个开关要各自带上自己的值");
-    assert.equal(Object.keys(llm).length, 3, "只该有 check/positions/t0 三个键");
+    assert.deepEqual([llm.check, llm.positions, llm.t0, llm.deep],
+      [true, false, true, false], "四个开关要各自带上自己的值");
+    assert.equal(Object.keys(llm).length, 4,
+      "只该有 check/positions/t0/deep 四个键");
   } finally {
     close(ctx);
   }
@@ -273,6 +275,252 @@ test("模拟账户：AI 复核失败时摘要给出原因而不是静默", async
     const sum = ctx.window.document.querySelector("#simDecSum").textContent;
     assert.match(sum, /AI 复核未完成/, "失败要说出来，否则委托少了会被当成模型没选中");
     assert.match(sum, /TimeoutError/, "带上错误类型方便定位");
+  } finally {
+    close(ctx);
+  }
+});
+
+
+/* ---------------- 盘中执行：做T 配对 / 深度体检 ---------------- */
+
+const T0 = {
+  ok: true, date: "2026-12-01", count: 2, closed: 1, open: 0, unpaired: 1, pnl: 46.8,
+  items: [
+    { id: 2, date: "2026-12-01", code: "600000", name: "浦发银行", qty: 300,
+      sell_px: 11.2, buy_px: 11.05, pnl: 41.6, status: "closed",
+      note: "现价 11.05 低于卖出价 1%" },
+    { id: 1, date: "2026-12-01", code: "000001", name: "平安银行", qty: 200,
+      sell_px: 11.5, buy_px: 0, pnl: 0, status: "unpaired",
+      note: "收盘仍未买回，等同减仓 200 股" },
+  ],
+};
+
+const DEEP = {
+  at: "2026-12-01 15:40:00",
+  items: {
+    "600000": { name: "浦发银行", stance: "negative", confidence: 75,
+      key_assumption: "净息差企稳", invalidation: "净息差再降 10bp",
+      weight: 1.06, report_id: 88 },
+    "000001": { name: "平安银行", stance: "negative", confidence: 40,
+      key_assumption: "零售不良见顶", invalidation: "不良率上行", weight: 0.67 },
+    "300750": { name: "宁德时代", stance: "positive", confidence: 80,
+      key_assumption: "储能订单放量", invalidation: "碳酸锂反弹", weight: 2.1 },
+  },
+  failed: [{ code: "600519", why: "分析超时" }],
+};
+
+/* 点按钮的用例必须先跑 init（绑定是在 init 里注册的），而 init 会串好几个
+   别的接口：股票池要求 items/count、选股要求 rows。给一个空壳兜底，
+   否则 renderPool 拿到 {ok:true} 就 .map 崩掉，报的错跟被测逻辑毫无关系。 */
+const BLANK = { ok: true, items: [], rows: [], count: 0, codes: [] };
+
+function ovWith(extra) {
+  return { ...JSON.parse(JSON.stringify(OVERVIEW)), ...extra };
+}
+
+test("模拟账户：做T 配对表画全 9 列，汇总区分已买回/未买回", async () => {
+  const ov = ovWith({ t0: T0 });
+  const ctx = makePage({ api: (u) => (u.includes("/api/sim/overview") ? ov : { ok: true }) });
+  try {
+    await ctx.window.simLoad(3);
+    const d = ctx.window.document;
+    const rows = [...d.querySelectorAll("#simT0Body tr")];
+    assert.equal(rows.length, 2, "两笔做T 各一行");
+    const head = d.querySelectorAll('[data-panel="target"] table')
+      .length; // 只是确保表存在
+    assert.ok(head >= 5, "面板里现在应有 5 张表（含做T 与体检）");
+    const t0Table = d.querySelector("#simT0Body").closest("table");
+    assert.equal(t0Table.querySelectorAll("thead th").length, 9, "做T 表头 9 列");
+    for (const tr of rows) assert.equal(tr.children.length, 9, "做T 每行也 9 个单元格");
+    // 已买回的显示盈亏，未买回的不能显示成「0.00%」（会读成「白做一轮」）
+    assert.match(rows[0].textContent, /41\.6|\+/, "已买回行显示配对盈亏");
+    assert.match(rows[1].textContent, /未买回/, "未买回行状态文案要直说");
+    const sum = d.querySelector("#simT0Sum").textContent;
+    assert.match(sum, /2/, "汇总显示今日轮数");
+    assert.match(sum, /待买回/, "汇总显示待买回数量");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("模拟账户：做T 开关状态写在标题上（未开启 / 盘中自动）", async () => {
+  const off = ovWith({ t0: T0 });
+  const ctx = makePage({ api: (u) => (u.includes("/api/sim/overview") ? off : { ok: true }) });
+  try {
+    await ctx.window.simLoad(3);
+    assert.match(ctx.window.document.querySelector("#simT0Pill").textContent, /未开启/,
+      "默认关着时标题要说清楚，否则用户以为它会自己动仓");
+  } finally {
+    close(ctx);
+  }
+  const acc = JSON.parse(JSON.stringify(ACCOUNT));
+  acc.params.t0_auto = true;
+  const on = ovWith({ t0: T0, current: acc, accounts: [acc] });
+  const ctx2 = makePage({ api: (u) => (u.includes("/api/sim/overview") ? on : { ok: true }) });
+  try {
+    await ctx2.window.simLoad(3);
+    assert.match(ctx2.window.document.querySelector("#simT0Pill").textContent, /盘中自动/,
+      "开启后要变成盘中自动");
+  } finally {
+    close(ctx2);
+  }
+});
+
+test("模拟账户：深度体检表画全 8 列，「次日清仓」只给负面且置信度 ≥60 的", async () => {
+  const ov = ovWith({ deep: DEEP });
+  const ctx = makePage({ api: (u) => (u.includes("/api/sim/overview") ? ov : { ok: true }) });
+  try {
+    await ctx.window.simLoad(3);
+    const d = ctx.window.document;
+    const table = d.querySelector("#simDeepBody").closest("table");
+    assert.equal(table.querySelectorAll("thead th").length, 8, "体检表头 8 列");
+    const rows = [...d.querySelectorAll("#simDeepBody tr")];
+    assert.equal(rows.length, 3, "三只票各一行");
+    for (const tr of rows) assert.equal(tr.children.length, 8, "体检每行也 8 个单元格");
+    // 按代码取行，不能按位置：JS 对象的整数型键会被引擎排到前面，
+    // "600000"/"300750" 是整数键而 "000001" 不是，顺序跟后端给的完全不一样。
+    const byCode = {};
+    for (const tr of rows) byCode[tr.children[0].textContent.trim()] = tr.textContent;
+    assert.match(byCode["600000"], /偏空/);
+    assert.match(byCode["600000"], /次日清仓/,
+      "负面 + 置信度 75 → 次日会补清仓卖单，页面必须提前说出来");
+    assert.match(byCode["000001"], /偏空/);
+    assert.doesNotMatch(byCode["000001"], /次日清仓/,
+      "置信度只有 40 不会清仓，标上「次日清仓」就是骗人");
+    assert.match(byCode["300750"], /偏多/);
+    assert.doesNotMatch(byCode["300750"], /次日清仓/);
+    // 体检时间与失败数都要露出来：静默少检几只，用户会以为全检过了
+    assert.match(d.querySelector("#simDeepAt").textContent, /2026-12-01/);
+    assert.match(d.querySelector("#simDeepAt").textContent, /1 只失败/);
+  } finally {
+    close(ctx);
+  }
+});
+
+test("模拟账户：候选来源与做T 参数能回填，保存时带进 params", async () => {
+  const acc = JSON.parse(JSON.stringify(ACCOUNT));
+  acc.params = { ...acc.params, source: "rank", t0_auto: true, t0_ratio: 0.5,
+    t0_rounds: 2, t0_min_range: 2.5, t0_gain: 1.2 };
+  const ov = ovWith({ current: acc, accounts: [acc] });
+  const ctx = makePage({ api: (u) => (u.includes("/api/sim/overview") ? ov : { ok: true }) });
+  try {
+    await ctx.window.simLoad(3);
+    const d = ctx.window.document;
+    assert.equal(d.querySelector("#simSource").value, "rank", "候选来源回填");
+    assert.equal(d.querySelector("#simT0Auto").checked, true, "自动做T 回填");
+    assert.equal(d.querySelector("#simT0Ratio").value, "50", "比例按百分数回填");
+    assert.equal(d.querySelector("#simT0Rounds").value, "2");
+    assert.equal(d.querySelector("#simT0Range").value, "2.5");
+    assert.equal(d.querySelector("#simT0Gain").value, "1.2");
+    const p = ctx.window.simFormNums().params;
+    assert.equal(p.source, "rank", "source 要提交");
+    assert.equal(p.t0_auto, true, "t0_auto 要提交");
+    assert.equal(p.t0_ratio, 0.5, "百分数要换算回小数");
+    assert.equal(p.t0_rounds, 2);
+    // 前端夹取必须与后端 _clamp_params 一致：页面能被绕过，接口不能
+    d.querySelector("#simT0Ratio").value = "90";
+    assert.equal(ctx.window.simFormNums().params.t0_ratio, 0.5, "比例上限夹到 50%");
+    d.querySelector("#simT0Rounds").value = "9";
+    assert.equal(ctx.window.simFormNums().params.t0_rounds, 3, "轮数上限夹到 3");
+  } finally {
+    close(ctx);
+  }
+});
+test("模拟账户：「跑一轮盘中」打到 /api/sim/intraday，并把三件事分别报出来", async () => {
+  const ov = ovWith({});
+  const ctx = makePage({
+    api: (u) => {
+      if (u.includes("/api/sim/intraday")) {
+        return { ok: true, matched: 1, sold: [{ code: "600000", qty: 300 }],
+                 bought: [{ code: "600000", qty: 300 }], note: "" };
+      }
+      if (u.includes("/api/sim/overview")) return ov;
+      return BLANK;
+    },
+  });
+  try {
+    // 不跑 init：init 会串股票池/选股状态/选股复核等一串接口，
+    // 每个都要求特定的返回形状，桩件稍不全就在无关的地方崩。
+    // 这里直调按钮的 handler，测的是「点它会发生什么」本身。
+    await ctx.window.simLoad(3);
+    const btn = ctx.window.document.querySelector("#btnSimIntraday");
+    assert.ok(btn, "面板头部必须有「跑一轮盘中」按钮");
+    await ctx.window.simIntraday(btn);
+    const hit = ctx.calls.filter((c) => c.url.includes("/api/sim/intraday"));
+    assert.equal(hit.length, 1, "必须调一次盘中执行接口");
+    assert.match(hit[0].body, /"id":3/, "要带上账户 id，不能空跑全部账户");
+    // 报「跑了」等于没报：撮合/卖出/买回要分开说，用户才知道有没有动他的仓
+    const t = ctx.window.document.querySelector("#toast");
+    const txt = t ? t.textContent : "";
+    assert.match(txt, /撮合/, "要报撮合笔数");
+    assert.match(txt, /做T卖出/, "要报做T 卖出笔数");
+    assert.match(txt, /买回/, "要报买回笔数");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("模拟账户：非交易时段点「跑一轮盘中」如实说跳过，不假装成交", async () => {
+  const ov = ovWith({});
+  const ctx = makePage({
+    api: (u) => {
+      if (u.includes("/api/sim/intraday")) {
+        return { ok: true, skipped: true, note: "非交易时段（post）" };
+      }
+      if (u.includes("/api/sim/overview")) return ov;
+      return BLANK;
+    },
+  });
+  try {
+    await ctx.window.simLoad(3);
+    await ctx.window.simIntraday(ctx.window.document.querySelector("#btnSimIntraday"));
+    const t = ctx.window.document.querySelector("#toast");
+    assert.match(t ? t.textContent : "", /非交易时段/,
+      "非交易时段必须说清楚，否则用户以为「今天没机会做T」");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("模拟账户：「立刻体检」打到 /api/sim/deep，并报出体检只数", async () => {
+  const ov = ovWith({});
+  const ctx = makePage({
+    api: (u) => {
+      if (u.includes("/api/sim/deep")) return { ok: true, started: true, n: 2 };
+      if (u.includes("/api/sim/overview")) return ov;
+      return BLANK;
+    },
+  });
+  try {
+    await ctx.window.simLoad(3);
+    const btn = ctx.window.document.querySelector("#btnSimDeep");
+    assert.ok(btn, "深度体检卡片必须有「立刻体检」按钮");
+    await ctx.window.simDeepRun(btn);
+    const hit = ctx.calls.filter((c) => c.url.includes("/api/sim/deep"));
+    assert.equal(hit.length, 1, "必须调一次深度体检接口");
+    const t = ctx.window.document.querySelector("#toast");
+    assert.match(t ? t.textContent : "", /2/, "要说体检了几只，只报「已开始」用户不知道该等多久");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("模拟账户：空仓时点「立刻体检」不启动后台线程", async () => {
+  const ov = ovWith({});
+  const ctx = makePage({
+    api: (u) => {
+      if (u.includes("/api/sim/deep")) {
+        return { ok: true, started: false, n: 0, note: "没有持仓，无需体检" };
+      }
+      if (u.includes("/api/sim/overview")) return ov;
+      return BLANK;
+    },
+  });
+  try {
+    await ctx.window.simLoad(3);
+    await ctx.window.simDeepRun(ctx.window.document.querySelector("#btnSimDeep"));
+    const t = ctx.window.document.querySelector("#toast");
+    assert.match(t ? t.textContent : "", /没有持仓/, "空仓要直说，不能显示「已开始体检 0 只」");
   } finally {
     close(ctx);
   }

@@ -670,11 +670,13 @@
               role="button" data-tip-name="这一页在做什么"
               data-tip="收盘后按每个账户自己的持股偏向跑一遍选股，生成委托；次日开盘价撮合，全程不接券商、不下真实委托。自动模式下系统自己拍；切到「命中阈值才确认」时，金额过大 / 首次建仓 / 清仓 / 回撤超限 / 模型边界分差过小的单子会抛给你。价格是后复权口径，收益率可用，金额不要跟真实账户直接比。"
               aria-label="说明">?</i></h3>
-            <p class="caption">收盘后生成委托 · 次日开盘撮合 · 自动 / 半自动 / 全人工三档</p>
+            <p class="caption">收盘后生成委托 · 盘中撮合与做T · 自动 / 半自动 / 全人工三档</p>
           </div>
           <div class="btn-row" style="margin:0">
             <button class="btn sec sm" id="btnSimNew">新建账户</button>
             <button class="btn sec sm" id="btnSimDel">删除</button>
+            <button class="btn sec sm" id="btnSimIntraday"
+              data-tip="盘中手动跑一轮：撮合已批准委托 → 高位卖底仓做T → 回落买回。自动模式下调度器每 2 分钟自己跑，这个按钮是给你想看即时效果用的。">跑一轮盘中</button>
             <button class="btn sec sm" id="btnSimMatch">撮合</button>
             <button class="btn sm" id="btnSimPlan">跑一轮</button>
           </div>
@@ -751,6 +753,49 @@
         <div class="empty" id="simPosEmpty">空仓（等下一轮撮合）</div>
       </div>
 
+      <!-- ===== 做T 配对 ===== -->
+      <div class="card">
+        <div class="scr-table-head">
+          <div>
+            <h3>做T 配对 <span class="pill off" id="simT0Pill">未开启</span><i class="q" tabindex="0"
+              role="button" data-tip-name="做T 是怎么记账的"
+              data-tip="A股 T+1 只能做反T：先卖掉昨日及以前买进的底仓，盘中低点买回同量，收盘持仓不变。所以每一轮做T 必然对应两笔成交，必须显式配对——从成交流水里反推不出来，因为「买回失败的那笔卖出」和「普通减仓」长得一模一样。状态：已卖出待买回 / 已买回 / 尾盘强制买回 / 未买回（等同减仓）。"
+              aria-label="说明">?</i></h3>
+            <p class="caption">先卖底仓 → 盘中低点买回 · 收盘持仓不变 · 盈亏已扣双边费用</p>
+          </div>
+          <span class="hint" id="simT0Sum"></span>
+        </div>
+        <div class="scroll"><table class="pool-table"><thead><tr>
+          <th>日期</th><th>代码</th><th>名称</th><th class="num">股数</th>
+          <th class="num">卖出价</th><th class="num">买回价</th><th class="num">配对盈亏</th>
+          <th>状态</th><th>说明</th>
+        </tr></thead><tbody id="simT0Body"></tbody></table></div>
+        <div class="empty" id="simT0Empty">今天还没有做T 记录</div>
+      </div>
+
+      <!-- ===== AI 深度体检 ===== -->
+      <div class="card">
+        <div class="scr-table-head">
+          <div>
+            <h3>AI 深度体检 <i class="q" tabindex="0" role="button"
+              data-tip-name="深度体检和下单复核有什么不同"
+              data-tip="下单复核看的是「这只票该不该买」，只判断边界票；深度体检看的是「已经拿着的票还该不该拿」，收盘后对全部持仓（按市值取前 12 只）跑一遍完整的单股分析：多空辩论 → 五节报告。结论只单向影响下单——判负面且置信度 ≥60 才补一张清仓卖单；判正面不阻止任何卖出，因为「模型说该减、AI 说别减」时留着仓位风险更大。"
+              aria-label="说明">?</i></h3>
+            <p class="caption">收盘后对全部持仓跑单股分析 · 结论进次日决策 · 只单向影响下单</p>
+          </div>
+          <div class="btn-row" style="margin:0">
+            <span class="hint" id="simDeepAt"></span>
+            <button class="btn sec sm" id="btnSimDeep"
+              data-tip="立刻对当前持仓跑一遍深度体检。每只票一次完整分析，12 只大约 2~4 分钟，结果落库后自动刷新。">立刻体检</button>
+          </div>
+        </div>
+        <div class="scroll"><table class="pool-table"><thead><tr>
+          <th>代码</th><th>名称</th><th>观点</th><th class="num">置信度</th>
+          <th class="num">权重</th><th>关键假设</th><th>什么情况下失效</th><th>报告</th>
+        </tr></thead><tbody id="simDeepBody"></tbody></table></div>
+        <div class="empty" id="simDeepEmpty">还没有跑过深度体检</div>
+      </div>
+
       <!-- ===== 本轮决策 ===== -->
       <div class="card">
         <div class="scr-table-head">
@@ -819,6 +864,34 @@
           <label class="field"><span>最小交易额（元）</span><input id="simMinTrade" type="number" min="0" step="500" value="2000"
             data-tip="差额小于这个数就不动，避免为了 1 手付 5 元最低佣金。"></label>
         </div>
+        <div class="sim-sec">候选来源与盘中执行<span class="hint" style="display:inline;margin-left:8px">盘中执行默认关闭：真金白银式地动仓，不该是默认态</span></div>
+        <div class="tg-form">
+          <label class="field"><span>候选来源</span>
+            <select id="simSource">
+              <option value="self">自己跑漏斗（全市场）</option>
+              <option value="rank">跟随工作台当日排行</option>
+            </select>
+          </label>
+          <label class="field"><span>每次卖底仓 %</span>
+            <input id="simT0Ratio" type="number" min="10" max="50" step="1" value="34"
+              data-tip="做T 卖出的股数占可卖底仓的比例。上限 50%——一次卖太多买不回来就等于清仓，而页面上不会报错。">
+          </label>
+          <label class="field"><span>每票每日轮数</span>
+            <input id="simT0Rounds" type="number" min="0" max="3" step="1" value="1"
+              data-tip="同一只票一天最多做几轮T。设 0 等于关闭做T。">
+          </label>
+          <label class="field"><span>振幅门槛 %</span>
+            <input id="simT0Range" type="number" min="0" max="10" step="0.1" value="1.5"
+              data-tip="当日振幅（最高-最低 ÷ 昨收）低于此值就不做：区间太窄，扣掉双边费用剩不下什么。">
+          </label>
+          <label class="field"><span>涨幅门槛 %</span>
+            <input id="simT0Gain" type="number" min="0" max="10" step="0.1" value="0.8"
+              data-tip="现价较昨收至少涨这么多才算「在高位」，才卖底仓。跌着的时候做反T 是卖在低点。">
+          </label>
+        </div>
+        <div class="sim-flags">
+          <label><input type="checkbox" id="simT0Auto"> 盘中自动做T（每 2 分钟一轮，交易时段内）</label>
+        </div>
         <div class="sim-sec">人工闸门<span class="hint" style="display:inline;margin-left:8px">只在「命中阈值才确认」模式生效；全自动模式下这些单子直接放行，但会记下「若切模式会抛哪些」</span></div>
         <div class="tg-form">
           <label class="field"><span>单笔金额 ≥ %</span>
@@ -848,6 +921,7 @@
           <label><input type="checkbox" id="simLlmCheck"> 下单复核（每轮跑，慢 1~2 分钟）</label>
           <label><input type="checkbox" id="simLlmPos"> 持仓复查</label>
           <label><input type="checkbox" id="simLlmT0"> 做T建议（仅盘中）</label>
+          <label><input type="checkbox" id="simLlmDeep" data-tip="收盘后对全部持仓跑单股分析，结论进次日决策。判定负面且置信度够高时，次日会补一张清仓卖单。"> 深度体检（收盘后跑全部持仓）</label>
         </div>
         <div class="btn-row">
           <button class="btn sec sm" id="btnSimAiPos" data-tip="对当前持仓逐只判断该继续持有、减仓还是清掉；只出建议，不生成委托">复查持仓</button>

@@ -2169,14 +2169,13 @@ def sim_review():
         if not day or day < as_of.replace("-", ""):
             # 快照比数据日旧：拿它算做 T 等于用过期价
             return jsonify({"ok": False, "error": "实时快照未更新到 %s，暂不做做T判断" % as_of})
-        # 可卖量按 T+1：当日买入的部分不能卖，只认昨日及以前的净持仓
-        cur = store.conn()
+        # 可卖量按 T+1：当日买入的部分不能卖。
+        # 用 simtrade.avail_of 而不是这里再写一条 SQL —— 盘中引擎用的是同一函数，
+        # 两处各写一遍迟早会分叉（这条 SQL 原来写的是 date < as_of，
+        # 而 as_of 是数据日，等于把数据日当天买的票也判成不可卖，少算了）。
+        today = dt.date.today().strftime("%Y-%m-%d")
         for p in pos:
-            r = cur.execute(
-                "SELECT COALESCE(SUM(CASE WHEN side='buy' THEN qty ELSE -qty END),0) "
-                "FROM sim_fill WHERE account_id=? AND code=? AND date<?",
-                (aid, p["code"], as_of)).fetchone()
-            p["avail"] = max(0, int(r[0] or 0))
+            p["avail"] = simtrade.avail_of(aid, p["code"], today)
         quotes = {}
         for p in pos:
             s = q.get(p["code"]) or {}
@@ -2193,6 +2192,83 @@ def sim_review():
             return jsonify({"ok": False,
                             "error": "实时快照里没有盘中数据（未开盘或未更新），做T建议只在盘中有效"})
         return jsonify(simreview.t0_hint(a, pos, quotes, as_of))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/sim/intraday", methods=["POST"])
+def sim_intraday():
+    """手动跑一轮盘中执行（撮合待成交单 + 做T）。
+
+    调度线程交易时段内每 sim_intraday_sec 秒自己跑；这个入口是给
+    「刚改完参数想立刻看效果」和「非交易时段想确认链路通」用的。
+    非交易时段会明确返回 skipped，不会假装成交。
+    """
+    try:
+        b = request.get_json(silent=True) or {}
+        aid = int(b.get("id") or 0)
+        if aid:
+            import simintraday
+            return jsonify(simintraday.tick(aid))
+        import simintraday
+        return jsonify(simintraday.run_all())
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/sim/t0")
+def sim_t0():
+    """当日做T配对记录：配了几轮、赚了多少、有没有没买回的。"""
+    try:
+        aid = int(request.args.get("aid") or 0)
+        if not aid:
+            return jsonify({"ok": False, "error": "缺少账户 id"})
+        import simintraday
+        return jsonify(simintraday.summary(aid, str(request.args.get("date") or "")))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/sim/deep", methods=["POST"])
+def sim_deep():
+    """持仓深度体检（对每只持仓跑单股分析）。
+
+    单只 60~120 秒，10 只就是十几分钟 —— 同步返回必然超时，
+    所以立刻回 started，结果落 sim_decision(kind='deep')，页面轮询即可。
+    """
+    try:
+        b = request.get_json(silent=True) or {}
+        aid = int(b.get("id") or 0)
+        a = store.sim_account_get(aid)
+        if not a:
+            return jsonify({"ok": False, "error": "账户不存在"})
+        import threading
+        import simreview
+
+        # 持仓只算一次，线程里复用：positions_of 要重放全部成交，算两遍纯属浪费。
+        pos = simtrade.positions_of(aid)
+        n = min(len(pos), simreview.MAX_DEEP)
+
+        def _work():
+            try:
+                r = simreview.deep_review(a, pos)
+                if r.get("skipped"):
+                    return
+                store.sim_decision_put({"account_id": aid,
+                                        "as_of": dt.date.today().strftime("%Y-%m-%d"),
+                                        "kind": "deep",
+                                        "payload": {"items": r.get("items") or {},
+                                                    "failed": r.get("failed") or [],
+                                                    "note": r.get("note") or ""}})
+            except Exception:
+                pass
+
+        threading.Thread(target=_work, name="sim-deep-manual", daemon=True).start()
+        # n 要给出来：页面上要说「开始体检 N 只」，只回一句「已开始」用户不知道
+        # 到底是 2 只还是 12 只，也不知道该等多久。
+        return jsonify({"ok": True, "started": bool(n), "n": n,
+                        "note": "没有持仓，无需体检" if not n
+                                else "已开始体检 %d 只，单只约 1~2 分钟；完成后自动刷新" % n})
     except Exception as e:
         return fail(e)
 
