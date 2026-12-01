@@ -572,6 +572,18 @@
         </div>
         <div id="pkAb" class="hint">需要先开启空头辩护并跑过至少一次选股。</div>
       </div>
+
+      <div class="card">
+        <div class="scr-table-head">
+          <div><h3>LLM 重排的离线 A/B<i class="q" tabindex="0" role="button"
+            data-tip-name="这个数怎么判"
+            data-tip="同一批次里，按模型原始名次取 TopN 与按 LLM 重排名次取 TopN，比较两组的 T+N 收益。delta 为正则重排确实更好；长期为负就该停用重排。两组高度重叠，噪声大。"
+            aria-label="说明">?</i></h3>
+          <p class="caption">delta 为负就说明重排在帮倒忙</p></div>
+          <button class="btn sec sm" id="btnPkRerankAb">计算</button>
+        </div>
+        <div id="pkRerankAb" class="hint">需要至少一批「已调用 LLM 重排」的选股记录，且该批已到期。</div>
+      </div>
     </section>
 
 

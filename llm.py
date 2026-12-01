@@ -264,7 +264,8 @@ def _local_reason(r: dict) -> str:
     return head + tail + "。仅为因子描述，不含买卖判断。"
 
 
-def _local(candidates: list[dict], warning: str = "", diag: dict | None = None) -> dict:
+def _local(candidates: list[dict], warning: str = "", diag: dict | None = None,
+           ctx: dict | None = None) -> dict:
     rows = [dict(r) for r in candidates]
     for i, r in enumerate(rows, 1):
         r["llm_score"] = None
@@ -275,6 +276,8 @@ def _local(candidates: list[dict], warning: str = "", diag: dict | None = None) 
            "usage": {}, "latency_ms": 0, "privacy": PRIVACY}
     if diag:
         out["diag"] = diag            # 失败时把 finish_reason / 原始内容片段带回去，界面上可查
+    if ctx:
+        out["score_context"] = ctx
     return out
 
 
@@ -284,12 +287,16 @@ def _local(candidates: list[dict], warning: str = "", diag: dict | None = None) 
 
 SYSTEM = ("你是 A 股量化研究助手。只依据用户给出的横截面因子与分数，对候选做相对排序并给出简短解释。"
           "禁止编造数据、禁止给买卖建议或目标价、禁止输出候选之外的代码。"
+          "注意：候选里的 score 是「模型分」（可能是横截面分位，也可能是超额收益预测），"
+          "不是当日涨跌幅、也不是已实现收益率；你输出的 score 是 0-100 的相对强弱评分，"
+          "两者含义不同，不要把模型分当成百分比来解读。"
           "只输出严格 JSON：{\"items\":[{\"code\":\"6位代码\",\"score\":0到100的数字,\"reason\":\"不超过60字的中文说明\"}]}")
 
 
 def _slim(r: dict) -> dict:
-    keys = ("code", "name", "score", "base_score", "mom5", "mom20", "mom60",
-            "vol20", "vol_ratio", "rsi14", "ma_dev", "macd_hist", "dd20", "industry")
+    keys = ("code", "name", "score", "base_score", "pct", "pe_ttm", "pb",
+            "mom5", "mom20", "mom60", "vol20", "vol_ratio", "rsi14",
+            "ma_dev", "macd_hist", "dd20", "industry")
     return {k: (round(float(r[k]), 3) if isinstance(r.get(k), (int, float)) else r.get(k))
             for k in keys if r.get(k) is not None}
 
@@ -396,19 +403,57 @@ def _ask(user: str, c: dict, budget: int, strict: bool = False,
                  timeout=timeout)
 
 
-def rerank(candidates: list[dict], as_of: str = "", horizon: int | None = None,
-           force: bool = False) -> dict:
-    """候选重排。未启用 / 未配置 / 调用失败 → 自动回退本地模式并明确说明。"""
+def score_context() -> dict:
+    """当前打分口径，只能由后端从「已训练模型」的 meta 生成。
+
+    以前 rerank 把前端「构造训练集」输入框的 horizon 当成模型口径发给 LLM，
+    还写死「未来 N 日预测超额收益」：当前模型 label_mode=rank，score 其实是
+    −0.5~0.5 的横截面分位；用户改一下输入框（并不重训），AI 拿到的说明也会变。
+    这里统一从 model.json 读，读不到就明确标注「口径未知」，绝不猜一个数。
+    """
+    try:
+        import mlmodel
+        st = mlmodel.status()
+        m = st.get("meta") or {}
+        ds = m.get("dataset") or {}
+        mode = str(m.get("label_mode") or "")
+        h = ds.get("horizon") or ""
+        if mode == "rank":
+            label = "未来 %s 日收益的横截面分位（约 −0.5~0.5，越高越强，不是百分比收益）" % (h or "N")
+        elif mode == "market":
+            label = "未来 %s 日相对全市场等权的超额收益（%%）" % (h or "N")
+        elif mode:
+            label = "未来 %s 日超额收益（%s，单位 %%）" % (h or "N", mode)
+        else:
+            label = "横截面打分（未找到已训练模型，不要按收益率解读）"
+        return {"label_mode": mode or "unknown", "horizon": h,
+                "score_label": label, "engine": st.get("engine") or "",
+                "neutral": m.get("neutral") or "none",
+                "trained": bool(st.get("trained"))}
+    except Exception as e:                             # noqa: BLE001
+        return {"label_mode": "unknown", "horizon": "",
+                "score_label": "横截面打分（模型口径读取失败，不要按收益率解读）",
+                "engine": "", "neutral": "none", "trained": False,
+                "error": str(e)[:120]}
+
+
+def rerank(candidates: list[dict], as_of: str = "", force: bool = False) -> dict:
+    """候选重排。未启用 / 未配置 / 调用失败 → 自动回退本地模式并明确说明。
+
+    模型口径由后端 score_context() 决定，调用方不再传 horizon。
+    """
     c = _cfg()
     if not candidates:
         return {"ok": False, "error": "没有可重排的候选，请先运行一键选股"}
+    ctx = score_context()
     if not force and (not c.get("enabled") or not configured(c)):
-        return _local(candidates)
+        return _local(candidates, ctx=ctx)
 
-    head = ("截止 %s，共 %d 只候选；模型口径：%s。请按相对强弱给 score 并逐条说明主要依据"
+    head = ("截止 %s，共 %d 只候选。当前模型口径：%s。"
+            "候选 JSON 里的 score 就是这个模型分，不是收益率、也不是当日涨跌；"
+            "请只做相对排序，输出的 score 用 0-100 表示你给的强弱评分，并逐条说明主要依据"
             "（每条 reason 不超过 40 字）。"
-            % (as_of or "最近交易日", len(candidates),
-               ("未来 %s 日预测超额收益" % horizon) if horizon else "横截面打分"))
+            % (as_of or "最近交易日", len(candidates), ctx["score_label"]))
     user = head + "\n候选 JSON：\n" + json.dumps([_slim(r) for r in candidates],
                                               ensure_ascii=False, separators=(",", ":"))
     budget = _budget(len(candidates), int(c.get("max_tokens") or 0))
@@ -437,7 +482,7 @@ def rerank(candidates: list[dict], as_of: str = "", horizon: int | None = None,
                        % (diag["finish_reason"] or "—", diag["reasoning_tokens"] or 0, diag["max_tokens"]))
             else:
                 msg = "模型返回的内容不是可解析的 JSON（%d 字符），已回退本地规则解读（不伪造模型结论）。" % len(content)
-            return _local(candidates, msg, diag)
+            return _local(candidates, msg, diag, ctx)
         allowed = {str(x.get("code")).zfill(6) for x in candidates}
         picked = {}
         for x in items:
@@ -451,7 +496,7 @@ def rerank(candidates: list[dict], as_of: str = "", horizon: int | None = None,
             picked[code] = {"llm_score": round(max(0.0, min(100.0, sc)), 2),
                             "reason": re.sub(r"\s+", " ", str(x.get("reason") or ""))[:120]}
         if not picked:
-            return _local(candidates, "LLM 未返回任何有效候选代码（可能编造了代码，已过滤），已回退本地规则解读。", diag)
+            return _local(candidates, "LLM 未返回任何有效候选代码（可能编造了代码，已过滤），已回退本地规则解读。", diag, ctx)
         rows = [dict(x) for x in candidates]
         for x in rows:
             x.update(picked.get(x["code"], {"llm_score": None,
@@ -469,23 +514,32 @@ def rerank(candidates: list[dict], as_of: str = "", horizon: int | None = None,
                                                    % (kept, len(candidates)))
         return {"ok": True, "mode": "llm", "model": r["model"], "rows": rows,
                 "usage": r["usage"], "latency_ms": r["latency_ms"], "privacy": PRIVACY,
-                "parse": why or "ok", "diag": diag, "warning": warn}
+                "parse": why or "ok", "diag": diag, "warning": warn,
+                "score_context": ctx}
     except Exception as e:
-        return _local(candidates, "LLM 调用失败（%s），已回退本地规则解读。" % str(e)[:160])
+        return _local(candidates, "LLM 调用失败（%s），已回退本地规则解读。" % str(e)[:160],
+                      ctx=ctx)
 
 
 # ---- 重排结果持久化：刷新页面 / 重启服务后仍可恢复，不必重烧 token ----
 LAST_PATH = BASE / "data" / "screen" / "llm_last.json"
 
 
-def save_last(result: dict, as_of: str = "") -> None:
-    """只存恢复所需的最小集合（分数/理由/名次），价格等行情字段恢复时用最新候选。"""
+def save_last(result: dict, as_of: str = "", recorded_at: str = "") -> None:
+    """只存恢复所需的最小集合（分数/理由/名次），价格等行情字段恢复时用最新候选。
+
+    recorded_at 一并存：文件是「最近一次」的兜底，恢复时同样要校验批次，
+    否则数据日相同、批次不同的两批会互相套用解读。
+    """
     if not result.get("ok") or not result.get("rows"):
         return
     items = [{"code": str(x.get("code") or ""), "llm_score": x.get("llm_score"),
-              "reason": x.get("reason"), "rank_llm": x.get("rank_llm")}
+              "reason": x.get("reason"), "rank_llm": x.get("rank_llm"),
+              # 原始名次/模型分也留着：离线 A/B 要比较「重排前 vs 重排后」的 TopN
+              "rank": x.get("rank"), "score": x.get("score")}
              for x in result["rows"]]
-    data = {"as_of": str(as_of or ""), "mode": result.get("mode", "local"),
+    data = {"as_of": str(as_of or ""), "recorded_at": str(recorded_at or ""),
+            "mode": result.get("mode", "local"),
             "model": result.get("model", ""),
             "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"), "items": items}
     LAST_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -531,13 +585,44 @@ BEAR_SYSTEM = (
 
 JUDGE_SYSTEM = (
     "你是组合经理。庭上已经对每只候选提出了否决理由，你只做取舍，不补充新理由。"
-    "判断标准：若某条否决理由的触发条件在当前数据下已经接近成立，或理由指向的是"
+    "每只候选会带上 factors（截止数据日的因子值）与 bears（否决理由及触发条件）。"
+    "判断标准：先拿 bears 里的 trigger 与 factors 逐条对照，"
+    "若触发条件在当前数据下已经接近成立，或理由指向的是"
     "「可能造成永久性损失」的风险（退市、财务造假、流动性枯竭），则 drop；"
     "若只是短期波动或行业逆风，则 keep。"
+    "factors 量纲：mom5/mom20/mom60/vol20/dd20/pct 是百分数，rsi14 是 0-100，"
+    "vol_ratio/macd_hist/ma_dev/pe_ttm/pb 是原值，score 是模型分不是收益率。"
     "约束：drop 的比例不要超过三分之一，除非理由确实严重。"
-    "只输出严格 JSON：{\"items\":[{\"code\":\"6位代码\",\"verdict\":\"keep或drop\",\"reason\":\"不超过50字\"}],"
+    "verdict 只能是英文单词 keep 或 drop 之一，不要输出中文、不要加解释或标点。"
+    "只输出严格 JSON：{\"items\":[{\"code\":\"6位代码\",\"verdict\":\"keep\",\"reason\":\"不超过50字\"}],"
     "\"summary\":\"不超过60字的整体判断\"}"
 )
+
+# 「不否决 / 无法否决 / 不予剔除」这类中文否定表达，先整体删掉再判关键词。
+# 旧版 `"否" in v` 会把 keep（不否决）判成 drop，好票被静默剔出最终名单。
+_NEG_VERDICT = re.compile(
+    r"(?:不|无|未|勿|别|无法|不能|难以|无需|不予|不该|不必|不建议|不用)"
+    r"[^,，。;；/]{0,4}?(?:否决|剔除|drop|remove|reject)", re.I)
+_SEVERE = ("退市", "造假", "欺诈", "永久", "枯竭", "暂停上市", "违约", "立案", "st")
+
+
+def _verdict(raw) -> str:
+    """裁决归一化：只把明确的「否决」判成 drop；含糊/未知一律 keep（宁可不拦，不可误杀）。"""
+    s = re.sub(r"\s+", "", str(raw or "").strip().lower())
+    s = _NEG_VERDICT.sub("", s)
+    if "保留" in s or "keep" in s:
+        return "keep"
+    if ("drop" in s or "剔除" in s or "否决" in s or "拒绝" in s
+            or "reject" in s or "remove" in s):
+        return "drop"
+    return "keep"
+
+
+def _severity(row: dict) -> int:
+    """否决理由严重度：永久性损失关键词 ×10 + 理由条数，供 drop 超限时排序。"""
+    text = (str(row.get("judge_reason") or "") + " " +
+            " ".join(str(b.get("point") or "") for b in (row.get("bears") or []))).lower()
+    return sum(10 for k in _SEVERE if k in text) + len(row.get("bears") or [])
 
 
 def _loads_any(text: str) -> dict | list | None:
@@ -610,8 +695,13 @@ JUDGE_TIMEOUT = 60
 
 
 def _bear_chunk(chunk: list[dict], as_of: str, quick: dict,
-                min_bears: int) -> tuple[dict, dict]:
-    """一批候选 → ({code: [bears]}, 原始响应)。解析失败抛异常，由上层拆半重试。"""
+                min_bears: int) -> tuple[dict, dict, list[str]]:
+    """一批候选 → ({code: [bears]}, 原始响应, 理由条数不足的代码)。
+
+    「至少 3 条」以前只写在提示词里，模型只给 1 条也会被当成有效辩护送进裁决；
+    这里落成代码校验：不足的股票不进 bears（等价于「没有否决理由，保留」）。
+    解析失败仍抛异常，由上层拆半重试。
+    """
     head = ("截止 %s，本批 %d 只候选。请逐只列出至少 %d 条否决理由。\n候选 JSON：\n"
             % (as_of or "最近交易日", len(chunk), min_bears))
     payload = json.dumps([_slim(x) for x in chunk], ensure_ascii=False,
@@ -627,6 +717,7 @@ def _bear_chunk(chunk: list[dict], as_of: str, quick: dict,
                          % (r.get("finish_reason") or "—", len(str(r.get("content") or ""))))
     allowed = {str(x.get("code")).zfill(6) for x in chunk}
     out: dict[str, list[dict]] = {}
+    short: list[str] = []
     for it in items:
         if not isinstance(it, dict):
             continue
@@ -648,24 +739,28 @@ def _bear_chunk(chunk: list[dict], as_of: str, quick: dict,
             rows.append({"point": p,
                          "trigger": _clamp_text(b.get("trigger") or b.get("when"), 80),
                          "watch": _clamp_text(b.get("watch") or b.get("indicator"), 60)})
-        if rows:
-            out[code] = rows[:6]
-    return out, r
+        if len(rows) < min_bears:
+            short.append("%s（%d/%d 条）" % (code, len(rows), min_bears))
+            continue
+        out[code] = rows[:6]
+    return out, r, short
 
 
 def _bear_collect(candidates: list[dict], as_of: str, quick: dict,
-                  min_bears: int) -> tuple[dict, list, list]:
+                  min_bears: int) -> tuple[dict, list, list, list]:
     """分批跑辩护；某批失败就对半拆开再试（最多拆 3 层）。"""
     bears: dict[str, list[dict]] = {}
     fails: list[str] = []
     batches: list[dict] = []
+    shortfalls: list[str] = []
 
     def take(chunk: list[dict], depth: int = 0) -> None:
         if not chunk:
             return
         try:
-            got, r = _bear_chunk(chunk, as_of, quick, min_bears)
+            got, r, short = _bear_chunk(chunk, as_of, quick, min_bears)
             bears.update(got)
+            shortfalls.extend(short)
             batches.append({"n": len(chunk), "ms": r.get("latency_ms"),
                             "codes": [str(x.get("code")).zfill(6) for x in chunk]})
         except Exception as e:                         # noqa: BLE001
@@ -679,7 +774,7 @@ def _bear_collect(candidates: list[dict], as_of: str, quick: dict,
 
     for i in range(0, len(candidates), BEAR_CHUNK):
         take(candidates[i:i + BEAR_CHUNK])
-    return bears, fails, batches
+    return bears, fails, batches, shortfalls
 
 
 def bear_case(candidates: list[dict], as_of: str = "", force: bool = False,
@@ -702,7 +797,10 @@ def bear_case(candidates: list[dict], as_of: str = "", force: bool = False,
     deep = _with_model(c, c.get("judge_model") or c.get("bear_model"))
     min_bears = max(1, min(int(c.get("bear_min") or 3), 6))
 
-    bears, fails, batches = _bear_collect(candidates, as_of, quick, min_bears)
+    bears, fails, batches, shortfalls = _bear_collect(candidates, as_of, quick, min_bears)
+    # 裁决要对照「触发条件在当前数据下是否接近成立」，就得把同一批候选的
+    # 因子数值一起发过去；以前只有 {code, bears} 文本，模型只能凭措辞猜。
+    cmap = {str(x.get("code")).zfill(6): x for x in candidates}
     if not bears:
         return {"ok": True, "mode": "local", "rows": [], "kept": len(candidates),
                 "dropped": 0,
@@ -720,8 +818,10 @@ def bear_case(candidates: list[dict], as_of: str = "", force: bool = False,
             part = dict(pairs[i:i + JUDGE_CHUNK])
             jhead = ("截止 %s。下面是候选与各自的否决理由，请逐只裁决 keep 或 drop。\n"
                      % (as_of or "最近交易日"))
-            jbody = json.dumps([{"code": k, "bears": v} for k, v in part.items()],
-                               ensure_ascii=False, separators=(",", ":"))
+            jbody = json.dumps(
+                [{"code": k, "bears": v, "factors": _slim(cmap.get(k) or {})}
+                 for k, v in part.items()],
+                ensure_ascii=False, separators=(",", ":"))
             try:
                 r2 = _chat_retry([{"role": "system", "content": JUDGE_SYSTEM},
                                   {"role": "user", "content": jhead + jbody}], deep,
@@ -737,9 +837,8 @@ def bear_case(candidates: list[dict], as_of: str = "", force: bool = False,
                     code = str(it.get("code") or "").zfill(6)
                     if code not in part:
                         continue
-                    v = str(it.get("verdict") or it.get("decision") or "keep").lower()
-                    verdicts[code] = ("drop" if "drop" in v or "否" in v or "拒" in v
-                                      else "keep", _clamp_text(it.get("reason"), 120))
+                    v = _verdict(it.get("verdict") or it.get("decision") or "keep")
+                    verdicts[code] = (v, _clamp_text(it.get("reason"), 120))
             except Exception as e:                     # noqa: BLE001
                 judge_fails.append(str(e)[:60])
         if judge_fails and not summary:
@@ -753,6 +852,21 @@ def bear_case(candidates: list[dict], as_of: str = "", force: bool = False,
                      "bears": bears.get(code) or [], "verdict": v,
                      "judge_reason": why,
                      "enough": len(bears.get(code) or []) >= min_bears})
+
+    # 「drop 不超过三分之一」以前只是提示词里的软约束，模型一偏激就能砍掉大半
+    # 候选。这里落成硬上限：超出时按理由严重度只保留最该剔除的几只，其余降级 keep。
+    max_drop = (len(candidates) + 2) // 3
+    drop_rows = [x for x in rows if x["verdict"] == "drop"]
+    capped = 0
+    if len(drop_rows) > max_drop:
+        drop_rows.sort(key=lambda x: -_severity(x))
+        allow = {x["code"] for x in drop_rows[:max_drop]}
+        for x in rows:
+            if x["verdict"] == "drop" and x["code"] not in allow:
+                x["verdict"] = "keep"
+                x["judge_reason"] = ("裁决降级：drop 超过硬上限 %d/%d，按理由严重度保留原候选"
+                                     % (max_drop, len(candidates)))
+                capped += 1
     dropped = [x for x in rows if x["verdict"] == "drop"]
     kept = [x for x in rows if x["verdict"] != "drop"]
     out = {"ok": True, "mode": "llm", "model": quick.get("model"),
@@ -765,10 +879,21 @@ def bear_case(candidates: list[dict], as_of: str = "", force: bool = False,
                    "drop 的票不进最终名单，但仍会写进决策档案，供事后 A/B 检验。",
            "privacy": PRIVACY,
            "diag": {"batches": batches, "chunk": BEAR_CHUNK,
-                    "timeout": BEAR_TIMEOUT, "judge_fail": judge_fails}}
+                    "timeout": BEAR_TIMEOUT, "judge_fail": judge_fails,
+                    "min_bears": min_bears, "shortfalls": shortfalls[:20],
+                    "max_drop": max_drop, "drop_capped": capped}}
+    # 部分成功也要说清楚：否则用户以为「10 只都辩护过了」
+    warns = []
     if fails:
-        # 部分成功也要说清楚：否则用户以为「10 只都辩护过了」
-        out["warning"] = ("有 %d 批候选辩护失败（%s），这些票按「无否决理由」保留。"
-                          % (len(fails), fails[0]))
+        warns.append("有 %d 批候选辩护失败（%s），这些票按「无否决理由」保留。"
+                     % (len(fails), fails[0]))
         out["failed"] = fails
+    if shortfalls:
+        warns.append("有 %d 只候选的否决理由少于 %d 条（如 %s），未进入裁决、按保留处理。"
+                     % (len(shortfalls), min_bears, shortfalls[0]))
+    if capped:
+        warns.append("裁决 drop %d 只超过硬上限 %d，已按理由严重度把 %d 只降级为 keep。"
+                     % (len(drop_rows), max_drop, capped))
+    if warns:
+        out["warning"] = " ".join(warns)
     return out

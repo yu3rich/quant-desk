@@ -307,8 +307,11 @@ async function api(path, opts) {
     clearTimeout(timer);
   }
 }
-function post(path, body) {
-  return api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+function post(path, body, opts) {
+  return api(path, Object.assign({
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  }, opts || {}));
 }
 function chart(id) {
   if (!S.charts[id]) S.charts[id] = echarts.init(document.getElementById(id));
@@ -3485,6 +3488,12 @@ function renderScrRows() {
   $("#scrBody").innerHTML = rows.map((x) => {
     const detail = SCR.detail.has(x.code) ? scrDetailHtml(x) : "";
     const pctCell = x.pct == null ? "—" : signed(x.pct);
+    // 「当日」只有两种合法来源：盘中实时快照，或数据日当天的收盘涨跌。
+    // 开盘前的快照 pct 恒为 0，后端会拒绝采用并回退到数据日 —— 口径写进提示，
+    // 免得把「数据日涨跌」误读成「现在的涨跌」。
+    const pctTip = x.pct == null ? "" : (x.pct_src === "bars"
+      ? "数据日收盘涨跌（" + String((SCR.last && SCR.last.as_of) || "").slice(5) + "）"
+      : "实时快照涨跌");
     // 辩护结论列：数据来自 BEAR.data（工作台跑完辩护就存在内存里），
     // 与选股记录页共用同一个 bearCellHtml，两边显示一致。
     const bm = bmap.get(String(x.code));
@@ -3495,14 +3504,17 @@ function renderScrRows() {
       "<td data-tip=\"" + (x.close_real != null && Math.abs(x.close_real - x.close) > 0.01
         ? "真实价；后复权口径 " + scrFmt(x.close)
         : "选股日收盘价") + "\">" + scrFmt(x.close_real == null ? x.close : x.close_real) + "</td>" +
-      '<td class="' + (x.pct == null ? "" : signCls(x.pct)) + '">' + pctCell + "</td>" +
+      '<td' + (pctTip ? ' data-tip="' + pctTip + '"' : "") +
+      ' class="' + (x.pct == null ? "" : signCls(x.pct)) + '">' + pctCell + "</td>" +
       bearCellHtml(bm) +
       '<td class="score">' + scrFmt(x.score, 3) + "</td>" +
       "<td>" + fmtPct(x.mom20, { dp: 1, sign: true, cls: true }) + "</td>" +
       (x.llm_score == null
         ? (SCR.llmMode === "local"
           ? '<td><span class="pill no">本地</span></td>'
-          : '<td class="llm-empty">未启用</td>')
+          // 「未启用」说的是配置状态，「未重排」说的是这一批还没解读。
+          // 恢复历史批次时 LLM 明明开着，写「未启用」会让人以为功能坏了。
+          : '<td class="llm-empty">' + (SCR.llmReady ? "未重排" : "未启用") + '</td>')
         : '<td class="score">' + scrFmt(x.llm_score, 1) + "</td>") +
       '<td><span class="reason">' + esc(x.reason || scrLocalReason(x)) + "</span></td></tr>" + detail;
   }).join("");
@@ -3698,12 +3710,30 @@ async function screenRun(silent, btn) {
       // 首屏自动出数是「展示用」的，不能写进选股记录：否则每刷新一次页面就把当期的
       // 历史记录覆盖成这次自动跑的结果，用户手动选的 20 只被悄悄换成 10 只。
       p.record = false;
+    } else if (p.bear) {
+      // 带空头辩护的手动选股要逐批调用模型（4 只/批 + 裁决），正常也要一两分钟。
+      // 提前说清楚，免得用户以为卡死了。
+      $("#scrHeadline").textContent = "正在生成候选并做空头辩护（需逐批调用模型，通常 1~3 分钟）…";
     }
+    // 批次号：超时后用它判断「后端是不是已经算完并落盘了新的一批」
+    const beforeAt = String((SCR.last && SCR.last.last_pick_at) || "");
     let r;
-    try { r = await post("/api/screen/run", p); }
-    finally { if (!silent) sysTaskEnd("screen"); }
+    // 选股是「快照 + 模型 + 漏斗 + 空头辩护」串起来的同步请求，默认 120 秒不够：
+    // 辩护 20 只按 4 只/批串行调用，最坏情况能到 5 分钟。给足 10 分钟，
+    // 免得浏览器先放弃、后端还在算，用户看到「选股失败」却多了新候选和新记录。
+    try { r = await post("/api/screen/run", p, { timeout: 600000 }); }
+    finally {
+      // 超时交给后台等待流程继续转圈；其余情况立刻收灯
+      if (!silent && !(r && r.ok === false && /超时/.test(String(r.error || "")))) sysTaskEnd("screen");
+    }
     clearTimeout(SCR.autoTimer);
     if (!r.ok) {
+      // 请求超时 ≠ 选股失败：浏览器放弃等待，后端并不会停下，它照样会算完并落盘。
+      // 直接报「选股失败」就会出现「提示失败、但候选榜和选股记录里多了新股票」这种
+      // 自相矛盾的状态。这里改成等后台那批结果，落盘后再载入。
+      if (!silent && /超时/.test(String(r.error || ""))) {
+        return await scrWaitBackground(beforeAt);
+      }
       $("#scrScorePill").textContent = "暂无候选";
       $("#scrScorePill").className = "pill off";
       $("#scrSampleN").textContent = "0";
@@ -3779,6 +3809,42 @@ async function screenRun(silent, btn) {
   };
   try { if (btn) await withBusy(btn, work); else await work(); }
   finally { SCR.busy = false; }
+}
+/* 请求超时后的兜底：后端还在算，等它落盘再载入。
+   为什么要有：/api/screen/run 里的空头辩护是同步 LLM 调用（4 只/批 + 裁决），
+   慢的时候会超过浏览器愿意等的时间。浏览器放弃等待 ≠ 后端停止工作 —— 那一批
+   照样会写进 picks。这时候如果直接报「选股失败」，用户就会看到「失败提示 +
+   候选榜多了新股票 + 选股记录多了一条」三件事同时发生，无从判断哪句是真的。
+   所以：明说在后台算，然后轮询 resume，发现 last_pick_at 变了就当成这次的结果载入。 */
+async function scrWaitBackground(beforeAt) {
+  const head = $("#scrHeadline");
+  const LIMIT = 8 * 60 * 1000;
+  const t0 = Date.now();
+  let loaded = false;
+  while (Date.now() - t0 < LIMIT) {
+    if (head) head.textContent = "选股仍在后台计算（空头辩护逐批调用模型），算完会自动载入…已等 " +
+      Math.round((Date.now() - t0) / 1000) + " 秒";
+    await new Promise((res) => setTimeout(res, 4000));
+    let r = null;
+    try { r = await api("/api/screen/resume"); } catch (e) { continue; }
+    if (!r || !r.ok || !r.candidates || !r.candidates.length) continue;
+    const at = String(r.last_pick_at || "");
+    if (!at || at === beforeAt) continue;      // 还是上一批，继续等
+    if (await screenResume()) {
+      loaded = true;
+      toast("选股已在后台完成，已载入最新一批候选", "ok");
+      break;
+    }
+  }
+  sysTaskEnd("screen");                        // screenRun 的 finally 在超时分支特意没收灯
+  if (!loaded) {
+    if (head) head.textContent = "选股结果仍未落盘，稍后刷新页面可在「选股记录」里查看";
+    toast("等了 8 分钟仍没等到结果，稍后刷新页面看「选股记录」", "err");
+    return;
+  }
+  // 与正常流程保持一致：新批次载入后补一次 AI 解读，否则候选榜有票、解读却是空的
+  if ($("#scrAutoLlm").checked || SCR.llmReady) await screenLlm();
+  else await scrLlmRestore((SCR.last && SCR.last.as_of) || "");
 }
 async function screenSnapshot(btn) {
   const work = () => withBusy(btn, async () => {
@@ -3906,13 +3972,14 @@ async function screenLlm(btn) {
     try {
       r = await post("/api/screen/llm", {
         action: "rerank", candidates: SCR.candidates,
-        as_of: (SCR.last && SCR.last.as_of) || "", horizon: scrNum("#scrHorizon", 10),
+        // 模型口径由后端从 model.json 读，不再传「构造训练集」输入框的 horizon
+        as_of: (SCR.last && SCR.last.as_of) || "",
         // 带上批次号，后端按 (as_of, recorded_at) 入库，换一批不会互相覆盖
         batch: {
           as_of: (SCR.last && SCR.last.as_of) || "",
           recorded_at: ((SCR.last && SCR.last.record) || {}).recorded_at || "",
         },
-      });
+      }, { timeout: 300000 });   // 18~20 只候选一次重排，默认 120 秒容易先超时
     } finally { sysTaskEnd("screen-llm"); }
     if (!r.ok) { toast("LLM 重排失败：" + (r.error || "未知错误"), "err"); return; }
     const isLlm = r.mode === "llm";
@@ -7238,6 +7305,52 @@ function pkAbRender(r, boxId) {
   }).join("") + '<p class="note" style="margin:8px 0 0">' + esc(r.note || "") + "</p>";
 }
 
+/* ---------------- 选股记录：LLM 重排的离线 A/B ---------------- */
+/* 重排以前只改渲染顺序、不落盘，也没有前后对照，「AI 判断」无法证伪。
+   现在按 (as_of, recorded_at) 存档，取同批次的原始 TopN 与重排 TopN 比 T+N。 */
+async function pkRerankAbRun(btn) {
+  const work = async () => {
+    const box = $("#pkRerankAb");
+    if (box) box.innerHTML = "正在统计重排前后 TopN 的 T+N…";
+    let r;
+    try { r = await api("/api/review/rerank-ab?limit=40&topn=10"); }
+    catch (e) { r = { ok: false, error: String(e) }; }
+    if (!r || !r.ok) {
+      if (box) box.innerHTML = "计算失败：" + esc((r && r.error) || "未知错误");
+      toast("A/B 失败：" + ((r && r.error) || "未知错误"), "err");
+      return;
+    }
+    pkRerankAbRender(r, "pkRerankAb");
+  };
+  return btn ? withBusy(btn, work) : work();
+}
+
+function pkRerankAbRender(r, boxId) {
+  const box = $("#" + boxId);
+  if (!box) return;
+  const sum = r.summary || [];
+  if (!sum.length) {
+    box.className = "hint";
+    box.innerHTML = r.batches_seen
+      ? ("已有 " + r.batches_seen + " 批重排存档，但 T+N 窗口还没走完：T+1 收盘建仓、" +
+         "必须走满 h 个交易日才结算，不写半截收益。等批次到期后再点计算。")
+      : ("还没有可比的批次：需要「启用 LLM 并点过 AI 解读」的选股记录。" +
+         "本地规则解读不算 AI 判断，不进入 A/B。");
+    return;
+  }
+  box.className = "";
+  box.innerHTML = sum.map((s) => {
+    const cls = s.verdict.indexOf("有效") === 0 ? "yes"
+      : (s.verdict.indexOf("无效") === 0 ? "no" : "off");
+    return '<div class="ab-line"><span class="pill ' + cls + '">' + esc(s.verdict) + "</span>" +
+      "<b>T+" + s.h + "</b> 原始 " + fcSigned(s.base_ret, 2) +
+      " / 重排 " + fcSigned(s.llm_ret, 2) +
+      " · delta " + fcSigned(s.delta, 2) +
+      " · 命中 " + num(s.hit, 0) + "%（" + s.batches + " 批）" +
+      (Number(s.delta) < 0 ? ' <span class="neg">重排在亏钱</span>' : "") + "</div>";
+  }).join("") + '<p class="note" style="margin:8px 0 0">' + esc(r.note || "") + "</p>";
+}
+
 /* ---------------- 选股工作台：空头辩护 ---------------- */
 
 function bearPaintPill() {
@@ -8172,6 +8285,7 @@ function bind() {
   if ($("#btnPkFunnel")) $("#btnPkFunnel").addEventListener("click", (e) => pkFunnelRun(e.currentTarget));
   if ($("#btnPkBench")) $("#btnPkBench").addEventListener("click", (e) => pkBenchRun(e.currentTarget));
   if ($("#btnPkAb")) $("#btnPkAb").addEventListener("click", (e) => pkAbRun(e.currentTarget));
+  if ($("#btnPkRerankAb")) $("#btnPkRerankAb").addEventListener("click", (e) => pkRerankAbRun(e.currentTarget));
   // 选股页的空头辩护
   if ($("#btnBearRun")) $("#btnBearRun").addEventListener("click", (e) => bearRun(e.currentTarget));
   if ($("#btnBearAb")) $("#btnBearAb").addEventListener("click", (e) => bearAb(e.currentTarget));

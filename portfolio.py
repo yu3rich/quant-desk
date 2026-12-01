@@ -608,7 +608,46 @@ def target(picks: list[dict], capital: float = 0, current: list[dict] | None = N
                       "industry": str(x.get("industry") or "") or "未分类",
                       "score": None}
 
-    rows, buys, sells, holds = [], [], [], []
+    rows, buys, sells, holds, pending = [], [], [], [], []
+
+    def _sell_cap(row: dict, cur: dict, px: float) -> int:
+        """把卖出差额截到 T+1 可卖量，缺口另列「待执行」行。
+
+        柜台会直接废掉超出可卖量的委托。以前只在 note 写一句「缺口需次日」，
+        delta / sells 里的股数照旧，照单下发必然废单；这里直接改
+        delta / amount / target_qty，让差额单里的每一行都是可执行的。
+        """
+        want = abs(int(row.get("delta") or 0))
+        cq = int(row.get("cur_qty") or 0)
+        a = cur.get("avail")
+        # avail=0 是合法值（当天买入不可卖），不能用 `or cq` 兜底：
+        # 那会把「完全不可卖」误读成「全仓可卖」。
+        avail = int(a) if a is not None else cq
+        avail = max(0, min(avail, cq))
+        sellable = min(want, avail)
+        row["delta"] = -sellable
+        row["target_qty"] = cq - sellable
+        row["target_amt"] = round(row["target_qty"] * px, 0)  # 未卖出的老仓仍占资金，必须计入 invested
+        row["amount"] = round(sellable * px, 0)
+        rest = want - sellable
+        if rest > 0:
+            row["note"] = ((row.get("note") + "；") if row.get("note") else "") + \
+                ("T+1 限制：本期可卖 %d 股，另 %d 股顺延次日（见「待执行」）"
+                 % (sellable, rest))
+            p = {"code": row.get("code"), "name": row.get("name"),
+                 "industry": row.get("industry"), "weight": row.get("weight", 0),
+                 # 待执行的是「次日要卖掉的部分」，不属于目标持仓，target 记 0，
+                 # 否则会与主行（未卖出部分）重复计入 invested / 行业权重。
+                 "target_qty": 0, "cur_qty": cq,
+                 "delta": -rest, "price": round(px, 2), "target_amt": 0,
+                 "amount": round(rest * px, 0), "score": row.get("score"),
+                 "atr_pct": row.get("atr_pct"), "risk_amt": row.get("risk_amt"),
+                 "action": "待执行", "pending_qty": rest,
+                 "note": "T+1 可卖量不足，次日可卖后补卖 %d 股（本行不进差额单）" % rest}
+            pending.append(p)
+            rows.append(p)
+        return sellable
+
     for code, w in sorted(tgt.items(), key=lambda kv: -kv[1]):
         info = pmap.get(code) or {"price": 0.0, "name": code, "industry": "未分类"}
         px = float(info["price"] or 0)
@@ -642,19 +681,21 @@ def target(picks: list[dict], capital: float = 0, current: list[dict] | None = N
                     row["amount"], min_trade)
                 row["delta"] = 0
                 row["target_qty"] = cq
+                row["target_amt"] = round(cq * px, 0)
                 holds.append(row)
             else:
                 buys.append(row)
         elif delta < 0:
-            row["amount"] = round(abs(delta) * px, 0)
-            avail = int(cur.get("avail") or cq or 0)
-            if abs(delta) > avail:
-                row["note"] = "T+1 限制：可卖 %d 股，缺口 %d 股需次日" % (avail, abs(delta) - avail)
-            if min_trade and row["amount"] < min_trade:
+            sellable = _sell_cap(row, cur, px)
+            if sellable <= 0:
+                row["action"] = "待执行"          # 一股都卖不了，整笔顺延
+            elif min_trade and row["amount"] < min_trade:
                 row["action"] = "不动"
-                row["note"] = "差额 %.0f 元 < 最小交易额，为省最低佣金跳过" % row["amount"]
+                row["note"] = (row["note"] + "；" if row.get("note") else "") + \
+                    ("差额 %.0f 元 < 最小交易额，为省最低佣金跳过" % row["amount"])
                 row["delta"] = 0
                 row["target_qty"] = cq
+                row["target_amt"] = round(cq * px, 0)
                 holds.append(row)
             else:
                 sells.append(row)
@@ -685,17 +726,31 @@ def target(picks: list[dict], capital: float = 0, current: list[dict] | None = N
                "score": None, "action": "卖出" if qty < cq else "持有",
                "amount": round(abs(qty - cq) * px, 0) if qty != cq else 0,
                "note": "本期未入选；受换手上限保护，未一次性清仓" if qty > 0 else ""}
-        (sells if qty < cq else holds).append(row)
+        if qty < cq:
+            # 未入选的老仓同样受 T+1 约束：不能因为「不在目标里」就无视可卖量
+            sellable = _sell_cap(row, cur, px)
+            if sellable <= 0:
+                row["action"] = "待执行"
+            elif min_trade and row["amount"] < min_trade:
+                row["action"] = "不动"
+                row["note"] = (row["note"] + "；" if row.get("note") else "") + \
+                    ("差额 %.0f 元 < 最小交易额，为省最低佣金跳过" % row["amount"])
+                row["delta"] = 0
+                row["target_qty"] = cq
+                row["target_amt"] = round(cq * px, 0)
+                holds.append(row)
+            else:
+                sells.append(row)
+        else:
+            holds.append(row)
         rows.append(row)
 
-    # 排序按「要动手的先看」：买入 → 卖出 → 不动 → 持有 → 无法建仓。
+    # 排序按「要动手的先看」：买入 → 卖出 → 待执行 → 不动 → 持有 → 无法建仓。
     # 单按权重降序会把「权重 4.9% 但一手都买不起」的票顶到最上面，读起来像坏了。
-    _ORDER = {"买入": 0, "卖出": 1, "不动": 2, "持有": 3, "无法建仓": 4}
+    _ORDER = {"买入": 0, "卖出": 1, "待执行": 2, "不动": 3, "持有": 4, "无法建仓": 5}
     rows.sort(key=lambda r: (_ORDER.get(r["action"], 5), -abs(r.get("amount") or 0)))
 
     cm = cost_model()
-    gross_buy = sum(x.get("amount", 0) for x in buys)
-    gross_sell = sum(x.get("amount", 0) for x in sells)
 
     def _fee(amt: float, sell: bool) -> float:
         if amt <= 0:
@@ -705,11 +760,46 @@ def target(picks: list[dict], capital: float = 0, current: list[dict] | None = N
         slip = amt * cm["slippage"]
         return comm + tax + slip
 
-    fee_buy = sum(_fee(x.get("amount", 0), False) for x in buys)
-    fee_sell = sum(_fee(x.get("amount", 0), True) for x in sells)
+    def _costs() -> tuple[float, float, float, float]:
+        fb = sum(_fee(x.get("amount", 0), False) for x in buys)
+        fs = sum(_fee(x.get("amount", 0), True) for x in sells)
+        inv = sum(float(r.get("target_amt") or 0) for r in rows)
+        # 买入与卖出的费用都是现金流出：以前写成 + fee_sell，
+        # 等于把卖出费用当成现金流入，100 万组合实测多算 2×卖出费用。
+        return fb, fs, inv, capital - inv - fb - fs
+
+    fee_buy, fee_sell, invested, cash_left = _costs()
+    # 现金为负时按比例削减买单，而不是只显示一个负数就照单下发。
+    # 削减后费用会同步下降，再算一轮即可收敛（最多 3 轮）。
+    cash_short = cash_left < 0
+    for _ in range(3):
+        if cash_left >= 0 or not buys:
+            break
+        gross = sum(float(x.get("amount") or 0) for x in buys)
+        if gross <= 0:
+            break
+        scale = max(0.0, 1.0 - (-cash_left) / gross)
+        for x in buys:
+            px = float(x.get("price") or 0)
+            d0 = int(x.get("delta") or 0)
+            if d0 <= 0 or px <= 0:
+                continue
+            unit = lot if lot > 1 else 1
+            nd = int(math.floor(d0 * scale / unit) * unit)
+            nd = max(0, min(nd, d0))
+            x["delta"] = nd
+            x["amount"] = round(nd * px, 0)
+            x["target_qty"] = int(x.get("cur_qty") or 0) + nd
+            x["target_amt"] = round(x["target_qty"] * px, 0)
+            if nd == 0:
+                x["action"] = "不动"
+                x["note"] = "可用现金不足，买单按比例削减为 0（不进差额单）"
+        buys[:] = [x for x in buys if int(x.get("delta") or 0) > 0]
+        fee_buy, fee_sell, invested, cash_left = _costs()
+
     total_fee = fee_buy + fee_sell
-    invested = sum(r["target_amt"] for r in rows)
-    cash_left = capital - invested - fee_buy + fee_sell
+    gross_buy = sum(x.get("amount", 0) for x in buys)
+    gross_sell = sum(x.get("amount", 0) for x in sells)
     turn = (gross_buy + gross_sell) / 2.0 / capital if capital else 0
 
     ind_w: dict[str, float] = {}
@@ -749,7 +839,9 @@ def target(picks: list[dict], capital: float = 0, current: list[dict] | None = N
         "max_w_hit": sum(1 for x in rows if abs(x["weight"] / 100 - max_w) < 0.005),
         "ind_cap_hit": sum(1 for x in ind_rows if ind_cap and x["weight"] / 100 > ind_cap + 0.005),
         "rows": rows,
-        "buys": buys, "sells": sells, "holds": holds,
+        "buys": buys, "sells": sells, "holds": holds, "pending": pending,
+        "pending_qty": sum(int(x.get("pending_qty") or 0) for x in pending),
+        "cash_short": cash_short,
         "n_target": len([r for r in rows if r["target_qty"] > 0]),
         "unbuyable": sum(1 for r in rows if r["action"] == "无法建仓"),
         "buy_amount": round(gross_buy, 0), "sell_amount": round(gross_sell, 0),
@@ -771,9 +863,13 @@ def target(picks: list[dict], capital: float = 0, current: list[dict] | None = N
         "plan": plan,
         "current": {"day": ov.get("day", ""), "positions": len(cur_list)},
         "cost_model": cm,
-        "note": ("目标持仓按「%s + 单票 %.0f%% + 单行业 %.0f%%」生成；差额单＝目标−当前；"
-                 "费用按佣金 %.2f%%（最低 %.0f 元）+ 印花税 %.2f%%（卖出）+ 滑点 %.2f%% 估算。"
-                 % (MODE_LABEL.get(mode, mode), max_w * 100, ind_cap * 100,
-                    cm["commission"] * 100, cm["min_commission"],
-                    cm["stamp_tax"] * 100, cm["slippage"] * 100)),
+        "note": (("目标持仓按「%s + 单票 %.0f%% + 单行业 %.0f%%」生成；差额单＝目标−当前；"
+                  "费用按佣金 %.2f%%（最低 %.0f 元）+ 印花税 %.2f%%（卖出）+ 滑点 %.2f%% 估算。"
+                  % (MODE_LABEL.get(mode, mode), max_w * 100, ind_cap * 100,
+                     cm["commission"] * 100, cm["min_commission"],
+                     cm["stamp_tax"] * 100, cm["slippage"] * 100))
+                 + (("买卖费用均为现金流出；超出 T+1 可卖量的 %d 股已单列「待执行」，"
+                     "不进入可下发卖单。" % sum(int(x.get("pending_qty") or 0) for x in pending))
+                    if pending else "买卖费用均为现金流出。")
+                 + ("可用现金不足，买单已按比例削减。" if cash_short else "")),
     }

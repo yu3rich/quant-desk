@@ -190,12 +190,18 @@ def _local_spot_qmap() -> tuple[dict, str]:
             # 快照可能是早盘的：15:00 前抓到的 price 不能当成「今日收盘」。
             # real_price 看到 stale 且 qdate==最新 bar 日时会拒绝换算，回退后复权。
             hour = int(tm[8:10]) if len(tm) >= 10 and tm[8:10].isdigit() else -1
+            hhmm = tm[8:12] if len(tm) >= 12 and tm[8:12].isdigit() else ""
+            # 09:30 之前的快照是开盘前的占位数据：price 就是昨收、pct 恒为 0.00。
+            # 这种快照只能用来换算真实价，绝不能当「当日涨跌」——否则整张候选榜
+            # 会变成一排 0.00%，看着像没数据（开盘前启动服务就必然踩到）。
+            pct_ok = bool(pct is not None and px > 0 and hhmm >= "0930")
             out[str(code).zfill(6)] = {
                 "prev_close": pc if pc > 0 else None,
                 "price": px if px > 0 else None,
                 # 当日涨跌幅：候选榜「当日」列直接用它，避免拿「记录日→最新」
                 # 当当日涨跌（数据日=最新日时恒为 0）。
                 "pct": pct if px > 0 else None,
+                "pct_ok": pct_ok,
                 "qdate": tm[:8],
                 "stale": hour < 15,
             }
@@ -1489,7 +1495,7 @@ def screen_resume():
             # 两者都没有才留空，前端显示 —，不再拿「记录日→最新」冒充当日。
             q = qmap.get(code)
             qd = str((q or {}).get("qdate") or "")
-            spot_pct = (q.get("pct") if (q and q.get("pct") is not None
+            spot_pct = (q.get("pct") if (q and q.get("pct_ok")
                                         and qd >= as_of.replace("-", "")) else None)
             if spot_pct is not None:
                 item["pct"], item["pct_src"] = float(spot_pct), "spot"
@@ -1816,7 +1822,7 @@ def screen_run():
                 # 「当日」统一取最新行情日的涨跌：有实时快照就用它，
                 # 否则保留快照当天的 pct。resume 走同一套优先级，两处不再打架。
                 qd = str((q or {}).get("qdate") or "")
-                if q and q.get("pct") is not None and qd >= str(r.get("as_of") or "").replace("-", ""):
+                if q and q.get("pct_ok") and qd >= str(r.get("as_of") or "").replace("-", ""):
                     c["pct"] = float(q["pct"])
                     c["pct_src"] = "spot"
                 else:
@@ -1858,19 +1864,20 @@ def screen_llm():
         if action == "rerank":
             rows = b.get("candidates") or LAST_RUN.get("rows") or []
             as_of = b.get("as_of") or LAST_RUN.get("as_of", "")
-            r = llm.rerank(rows, as_of=as_of,
-                           horizon=b.get("horizon") or LAST_RUN.get("horizon"),
-                           force=bool(b.get("force")))
+            # 模型口径由 llm.score_context() 从已训练模型 meta 生成：
+            # 前端 #scrHorizon 是「下次训练用几日标签」，不是当前模型的口径，
+            # 以前把它传给 rerank，改一下输入框 AI 的说明就跟着变（P0-2）。
+            r = llm.rerank(rows, as_of=as_of, force=bool(b.get("force")))
+            batch = b.get("batch") if isinstance(b.get("batch"), dict) else {}
+            rec = str(batch.get("recorded_at") or "")
             try:
-                llm.save_last(r, as_of)
+                llm.save_last(r, as_of, rec)
             except Exception:
                 pass
             # 同时按批次入库：llm_last.json 只能记住「最近一次」，换一批就覆盖，
             # 而候选榜要能按「哪一批」取回当时的解读（不同 TopN 各存各的）。
             try:
                 import store
-                batch = b.get("batch") if isinstance(b.get("batch"), dict) else {}
-                rec = str(batch.get("recorded_at") or "")
                 if rec and r.get("ok") and r.get("rows"):
                     store.llm_put(str(batch.get("as_of") or as_of), rec, r,
                                   mode=r.get("mode", ""), model=r.get("model", ""))
@@ -2060,6 +2067,21 @@ def review_llm_ab():
     """离线 A/B：被 LLM 否决的票 vs 留下的票，谁的 T+N 更好。"""
     try:
         return jsonify(review.llm_ab(limit=int(request.args.get("limit", 30))))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/review/rerank-ab", methods=["GET"])
+def review_rerank_ab():
+    """离线 A/B：模型原始 TopN vs LLM 重排后 TopN，谁的 T+N 更好。
+
+    重排此前只改渲染顺序、不落盘，也没有前后对照，AI 判断无法证伪；
+    这个接口是让它第一次进入可验证闭环。
+    """
+    try:
+        return jsonify(review.rerank_ab(
+            limit=int(request.args.get("limit", 40)),
+            topn=int(request.args.get("topn", 10))))
     except Exception as e:
         return fail(e)
 

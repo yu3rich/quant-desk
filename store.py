@@ -758,7 +758,8 @@ def llm_put(as_of: str, recorded_at: str, payload: dict, mode: str = "",
     items = payload.get("items") or payload.get("rows") or []
     if not items:
         return 0
-    body = {"as_of": as_of, "mode": payload.get("mode", "local"),
+    body = {"as_of": as_of, "recorded_at": rec,
+            "mode": payload.get("mode", "local"),
             "model": payload.get("model", ""),
             "saved_at": payload.get("saved_at") or _now(),
             "items": items}
@@ -775,20 +776,47 @@ def llm_get(as_of: str = "", recorded_at: str = "") -> dict | None:
     """读一批的 LLM 重排结果；只给 as_of 时取该数据日最近存的一份。"""
     c = conn()
     if recorded_at:
-        row = c.execute("SELECT payload FROM pick_llm WHERE as_of=? AND recorded_at=?",
+        row = c.execute("SELECT payload, recorded_at FROM pick_llm WHERE as_of=? AND recorded_at=?",
                         (str(as_of)[:10], str(recorded_at))).fetchone()
     elif as_of:
-        row = c.execute("SELECT payload FROM pick_llm WHERE as_of=? "
+        row = c.execute("SELECT payload, recorded_at FROM pick_llm WHERE as_of=? "
                         "ORDER BY recorded_at DESC LIMIT 1", (str(as_of)[:10],)).fetchone()
     else:
-        row = c.execute("SELECT payload FROM pick_llm ORDER BY as_of DESC, recorded_at DESC "
-                        "LIMIT 1").fetchone()
+        row = c.execute("SELECT payload, recorded_at FROM pick_llm "
+                        "ORDER BY as_of DESC, recorded_at DESC LIMIT 1").fetchone()
     if not row or not row[0]:
         return None
     try:
-        return json.loads(row[0])
+        d = json.loads(row[0])
+        # 12-01 之前写入的存档 body 里没有 recorded_at；从列回填，
+        # 让前端的批次校验对历史数据同样生效（否则旧批次会被当成无批次而放行）。
+        if not d.get("recorded_at"):
+            d["recorded_at"] = str(row[1] or "")
+        return d
     except Exception:
         return None
+
+
+def llm_list(limit: int = 50) -> list[dict]:
+    """按批次列出 LLM 重排存档（最新在前），供「重排前后 TopN」离线 A/B 使用。
+
+    本地规则解读（mode=local）也会入库，但它不是 AI 判断，调用方要自行过滤。
+    """
+    c = conn()
+    rows = c.execute(
+        "SELECT as_of,recorded_at,at,mode,model,payload FROM pick_llm "
+        "ORDER BY as_of DESC, recorded_at DESC LIMIT ?",
+        (max(1, min(int(limit), 500)),)).fetchall()
+    out = []
+    for as_of, rec, at, mode, model, payload in rows:
+        try:
+            body = json.loads(payload or "{}")
+        except Exception:
+            continue
+        out.append({"as_of": str(as_of or "")[:10], "recorded_at": str(rec or ""),
+                    "at": at, "mode": mode or body.get("mode", ""),
+                    "model": model or body.get("model", ""), "payload": body})
+    return out
 
 
 def llm_latest(as_of: str = "") -> dict | None:

@@ -1161,3 +1161,103 @@ def llm_ab(limit: int = 20, horizons=(5, 10)) -> dict:
             "note": "delta = keep 组收益 − drop 组收益。为正说明「否决」拦掉的确实更差，"
                     "过滤器有价值；为负说明在瞎拦，应停用。样本少于 5 期不要下结论。"
                     "口径与 T+N 后验一致（T+1 收盘建仓）。"}
+
+
+def rerank_ab(limit: int = 40, topn: int = 10, horizons=(5, 10)) -> dict:
+    """「LLM 重排」有没有用：同一批次里模型原始 TopN vs 重排后 TopN 的 T+N 收益。
+
+    重排以前只改前端渲染顺序、不落盘，也没有重排前后的 A/B，AI 判断无法证伪。
+    12-01 起 pick_llm 按 (as_of, recorded_at) 存档，这里用同一批的
+    rank（模型原始名次）与 rank_llm（LLM 名次）各取前 topn 对照，
+    收益口径与 llm_ab / track_record 完全一致（T+1 收盘建仓）。
+
+    注意：两组通常高度重叠，delta 只来自少数换入换出的票，噪声很大；
+    样本少于 5 期一律不下结论。mode=local（本地规则解读）不是 AI 判断，直接跳过。
+    """
+    topn = max(1, min(int(topn), 50))
+    try:
+        recs = store.llm_list(limit=max(1, min(int(limit), 200)))
+    except Exception as e:                             # noqa: BLE001
+        return {"ok": False, "error": str(e)[:160]}
+
+    def _ord(x: dict, key: str) -> int:
+        try:
+            return int(x.get(key))
+        except (TypeError, ValueError):
+            return 9999
+
+    batches = []
+    for rec in recs:
+        if str(rec.get("mode") or "") != "llm":
+            continue
+        items = (rec.get("payload") or {}).get("items") or []
+        if sum(1 for x in items if x.get("rank_llm") is not None) < 2:
+            continue
+        base = sorted(items, key=lambda x: (_ord(x, "rank"), str(x.get("code") or "")))
+        llm = sorted(items, key=lambda x: (_ord(x, "rank_llm"), _ord(x, "rank"),
+                                           str(x.get("code") or "")))
+        b_top = [str(x["code"]).zfill(6) for x in base[:topn] if x.get("code")]
+        l_top = [str(x["code"]).zfill(6) for x in llm[:topn] if x.get("code")]
+        if not b_top or not l_top:
+            continue
+        batches.append({"as_of": rec["as_of"], "recorded_at": rec["recorded_at"],
+                        "model": rec.get("model") or "", "base_top": b_top,
+                        "llm_top": l_top, "changed": set(b_top) != set(l_top)})
+    if not batches:
+        return {"ok": True, "batches": [], "summary": [], "rows": 0, "topn": topn,
+                "batches_seen": 0,
+                "note": "还没有可比的批次：需要「启用 LLM 并点过 AI 解读」的选股记录，"
+                        "且重排结果按批次落盘；本地规则解读不算 AI 判断，不进入 A/B。"}
+
+    all_codes = sorted({c for b in batches for c in (b["base_top"] + b["llm_top"])})
+    panel = _panel_close(all_codes)
+    bench, bench_n = _bench_panel()
+    cal = _calendar(bench)
+    out = []
+    for b in batches:
+        row = {"as_of": b["as_of"], "recorded_at": b["recorded_at"],
+               "model": b["model"], "changed": b["changed"],
+               "base_n": len(b["base_top"]), "llm_n": len(b["llm_top"])}
+        for h in horizons:
+            fwd, _st = _fwd(panel, b["as_of"], h, cal=cal)
+            bfwd, _bs = _fwd(bench, b["as_of"], h, cal=cal)
+            a = [fwd[c] for c in b["base_top"] if c in fwd]
+            l = [fwd[c] for c in b["llm_top"] if c in fwd]
+            if not a or not l:
+                continue
+            uni = float(np.mean(list(bfwd.values()))) if bfwd else 0.0
+            ma, ml = float(np.mean(a)), float(np.mean(l))
+            row["h%d" % h] = {"base_ret": round(ma, 3), "llm_ret": round(ml, 3),
+                              "base_excess": round(ma - uni, 3),
+                              "llm_excess": round(ml - uni, 3),
+                              "delta": round(ml - ma, 3), "n": [len(a), len(l)]}
+        if any("h%d" % h in row for h in horizons):
+            out.append(row)
+
+    summary = []
+    for h in horizons:
+        rows = [r["h%d" % h] for r in out if "h%d" % h in r]
+        if not rows:
+            continue
+        a = float(np.mean([x["base_ret"] for x in rows]))
+        l = float(np.mean([x["llm_ret"] for x in rows]))
+        hit = sum(1 for x in rows if x["delta"] > 0) / len(rows) * 100
+        changed = sum(1 for r in out if "h%d" % h in r and r.get("changed"))
+        if len(rows) < 5:
+            verdict = "样本不足以下结论"
+        elif l - a > 0.3 and hit >= 60:
+            verdict = "有效：重排后 TopN 更好"
+        elif l - a <= 0:
+            verdict = "倾向无效：重排反而更差，建议停用"
+        else:
+            verdict = "方向正确但差距不足"
+        summary.append({"h": h, "batches": len(rows), "changed": changed,
+                        "base_ret": round(a, 3), "llm_ret": round(l, 3),
+                        "delta": round(l - a, 3), "hit": round(hit, 1),
+                        "verdict": verdict})
+    return {"ok": True, "batches": out, "summary": summary, "rows": len(out),
+            "topn": topn, "bench_n": int(bench_n), "batches_seen": len(batches),
+            "note": "delta = 重排后 TopN 收益 − 原始 TopN 收益（%）。为正说明重排有增量，"
+                    "长期为负就应停用。两组高度重叠、delta 只来自少数换票，噪声大；"
+                    "changed 是 TopN 集合确实被改动的批次数，样本少于 5 期不下结论。"
+                    "口径与 T+N 后验一致（T+1 收盘建仓）。"}

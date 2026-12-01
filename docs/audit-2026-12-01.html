@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QuantDesk 代码审查 · 训练 / 选股 / AI 判断 · 2026-12-01</title>
+<style>
+:root{
+  --canvas:#f2f4f7;--surface:#fff;--inset:#f8f9fb;--stroke:#dde2ea;
+  --ink:#1b2330;--ink2:#4a5464;--ink3:#6b7482;
+  --blue:#1c5fd8;--up:#d3403f;--down:#12996a;--amber:#b8790c;
+  --blue-soft:#eaf1fd;--red-soft:#fdeceb;--green-soft:#e9f6f0;--amber-soft:#fbf2df;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--canvas);color:var(--ink);
+ font:14px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;
+ font-variant-numeric:tabular-nums lining-nums}
+.wrap{max-width:1080px;margin:0 auto;padding:36px 24px 80px}
+header{background:var(--surface);border:1px solid var(--stroke);border-radius:14px;padding:28px 30px;margin-bottom:20px}
+h1{margin:0 0 8px;font-size:24px;letter-spacing:-.3px}
+.sub{color:var(--ink3);font-size:13px;margin:0}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:22px 0 0}
+.kpi{background:var(--inset);border:1px solid var(--stroke);border-radius:10px;padding:12px 14px}
+.kpi b{display:block;font-size:22px;line-height:1.2;color:var(--blue)}
+.kpi span{font-size:12px;color:var(--ink3)}
+section{background:var(--surface);border:1px solid var(--stroke);border-radius:14px;padding:24px 30px;margin-bottom:20px}
+h2{font-size:18px;margin:0 0 6px;padding-bottom:10px;border-bottom:1px solid var(--stroke)}
+h3{font-size:15px;margin:24px 0 10px}
+p{margin:10px 0;color:var(--ink2)}
+.lead{background:var(--blue-soft);border-left:3px solid var(--blue);padding:12px 16px;border-radius:0 8px 8px 0;color:var(--ink);margin:16px 0}
+.warn{background:var(--amber-soft);border-left:3px solid var(--amber);padding:12px 16px;border-radius:0 8px 8px 0;margin:16px 0}
+code{font-family:Consolas,"SF Mono",monospace;font-size:12.5px;background:var(--inset);border:1px solid var(--stroke);border-radius:4px;padding:1px 5px;color:var(--ink)}
+table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--stroke);vertical-align:top}
+th{background:var(--inset);color:var(--ink3);font-weight:600;font-size:12px}
+td:first-child{white-space:nowrap}
+tr:last-child td{border-bottom:0}
+.tag{display:inline-block;font-size:11px;padding:2px 8px;border-radius:99px;font-weight:600;white-space:nowrap}
+.t0{background:var(--red-soft);color:var(--up)}
+.t1{background:var(--amber-soft);color:var(--amber)}
+.t2{background:var(--blue-soft);color:var(--blue)}
+.ok{background:var(--green-soft);color:var(--down)}
+.issue{border:1px solid var(--stroke);border-radius:10px;padding:14px 16px;margin:12px 0;background:var(--inset)}
+.issue .hd{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:6px}
+.issue .hd b{font-size:14px}
+.issue .loc{font:12px Consolas,monospace;color:var(--blue)}
+.issue p{margin:6px 0;font-size:13px}
+.issue .fix{font-size:12.5px;color:var(--ink3);border-top:1px dashed var(--stroke);padding-top:8px;margin-top:8px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+ul{margin:8px 0;padding-left:20px;color:var(--ink2)}
+li{margin:5px 0}
+.note{font-size:12px;color:var(--ink3)}
+footer{text-align:center;color:var(--ink3);font-size:12px;padding:10px 0 30px}
+@media(max-width:760px){.kpis{grid-template-columns:repeat(2,1fr)}.grid2{grid-template-columns:1fr}.wrap{padding:18px 12px 50px}section,header{padding:18px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>QuantDesk 全链路代码审查</h1>
+  <p class="sub">范围：模型训练 → 算法选股 → AI 判断/推荐 → 组合与后验闭环　·　2026-12-01　·　上午审查，下午已修「立刻」档 7 项（见第 7 节）</p>
+  <div class="kpis">
+    <div class="kpi"><b>13</b><span>主线错误（P0+P1）</span></div>
+    <div class="kpi"><b>6</b><span>边界 / 一致性问题</span></div>
+    <div class="kpi"><b>6</b><span>P0（影响结论）</span></div>
+    <div class="kpi"><b>−9.25%</b><span>250 日 vs 同池等权超额</span></div>
+  </div>
+</header>
+
+<section>
+  <h2>0. 结论先说</h2>
+  <div class="lead">
+    <b>最该修的不是模型，是「训练用哪批股票」和「AI 到底拿到了什么」。</b>
+    回放（<code>review._replay_pool</code>）与因子体检（<code>factors._build</code>）都已按 point-in-time 处理退市股，
+    唯独<b>模型训练集仍用「当前全 A 名单」</b>；AI 侧则有一处量纲错误、一处字符串误判、一处关键输入缺失。
+    这些问题不会抛异常，只会让分数和结论静默偏掉。
+  </div>
+  <p>另一个不能忽略的前提：11-30 的基准体检已验证，当前模型在 250 日窗口相对同池等权年化超额 <b style="color:var(--up)">−9.25%</b>、IR −0.83，120 日窗口符号翻转为 +15.96%。<b>在数据与口径修正之前，提升提示词或换模型都只是在优化噪音。</b></p>
+  <p class="note">验证方式：逐文件通读 <code>mlmodel.py / screener.py / llm.py / review.py / bench.py / portfolio.py / factors.py / neutral.py</code> 及前后端调用链；关键结论用 <code>data/screen/model.json</code>、<code>dataset.json</code>、本地 SQLite 与一段独立验证脚本复核。行号对应 2026-12-01 的工作区版本。</p>
+</section>
+
+<section>
+  <h2>1. 确定的错误 · P0（会改变结论或决策）</h2>
+
+  <div class="issue">
+    <div class="hd"><span class="tag t0">P0-1</span><b>训练集的幸存者偏差：三条链路只有它没修</b><span class="loc">screener.py:904-927 / 1258</span></div>
+    <p><code>build_dataset()</code> 用 <code>resolve_scope()</code> 取样本，而该函数明确「选股只取<b>当前</b>全 A 名单内的个股」——历史上后来退市、借壳、改码的股票被整体排除在训练样本之外。与之对照，<code>review._replay_pool(include_delisted=True)</code>（review.py:685）与 <code>factors._build()</code>（factors.py:111、131）都已经用 <code>listing.alive(code, date)</code> 按日期过滤退市股。</p>
+    <p>结果：模型只在「活到今天的股票」上学排序，验证 IC / Top10 超额被系统性抬高；而回测用的是含退市股的真实池，<b>两者口径不一致，IC 与回放结果不可互相印证</b>。11-20 的《对标 vnpy / TradingAgents》P0-1 提出过这个问题，回放侧修了，训练侧漏了。</p>
+    <div class="fix"><b>修法：</b><code>build_dataset</code> 改用「样本日可见的股票池」：<code>listing</code> 已有 <code>ipo_date / out_date / status</code>，按 <code>ipo_date ≤ day &lt; out_date</code> 逐日过滤；退市股行情由 <code>prewarm_delisted()</code> 补。预期训练指标会下调，这是变诚实而不是变差。</div>
+  </div>
+
+  <div class="issue">
+    <div class="hd"><span class="tag t0">P0-2</span><b>发给 LLM 的模型口径是错的（量纲错）</b><span class="loc">llm.py:408-411 / app.js:3975 / model.json</span></div>
+    <p><code>rerank()</code> 的提示词头写「模型口径：未来 N 日预测<b>超额收益</b>」。但当前模型 <code>label_mode=rank</code>，<code>score</code> 的实际含义是「未来 10 日收益的横截面分位，−0.5~0.5」（<code>mlmodel.py:469-472</code> 已正确区分）。LLM 会按「收益率 %」去读一个 0.05 的分位值。</p>
+    <p>更糟的是 <code>horizon</code> 来自前端 <code>#scrHorizon</code>（「构造训练集」的输入框），不是模型 meta 里的 <code>dataset.horizon</code>——用户改了输入框但没重训，AI 拿到的说明也会跟着变。</p>
+    <div class="fix"><b>修法：</b>从 <code>SCR.last.model</code> / <code>mlmodel.status()</code> 传 <code>label_mode + dataset.horizon + score_label</code> 进 <code>rerank()</code>，由后端生成口径说明；前端不要再传 <code>scrHorizon</code>。</div>
+  </div>
+
+  <div class="issue">
+    <div class="hd"><span class="tag t0">P0-3</span><b>空头辩护把「不否决」判成否决，好票被剔出名单</b><span class="loc">llm.py:741-742</span></div>
+    <p>裁决解析为 <code>"drop" in v or "否" in v or "拒" in v</code>。中文里含「否」的<b>肯定表达</b>会被误杀：<code>keep（不否决）</code>、<code>不否决</code>、<code>无法否决</code> 全部判成 <code>drop</code>（已实测）。这批股票会从 <code>final_cand</code> 剔除并写进选股记录。</p>
+    <p>同时 <code>JUDGE_SYSTEM</code> 要求「drop 比例不超过三分之一」（llm.py:537），但代码没有强制上限，模型若有几次输出偏激就会剔掉大半候选。</p>
+    <div class="fix"><b>修法：</b>只对「归一化后严格等于 keep / drop」生效（先 <code>strip().lower()</code>、取首个词），中文只认明确的「否决 / 剔除」且排除「不否决」；再加一道硬上限 <code>len(drop) ≤ ceil(n/3)</code>，超出按裁决理由强度只取最严重的几只。</div>
+  </div>
+
+  <div class="issue">
+    <div class="hd"><span class="tag t0">P0-4</span><b>裁决模型缺少它做判断所需的数据</b><span class="loc">llm.py:532-536 / 721-724</span></div>
+    <p>提示词要求「若某条否决理由的<b>触发条件在当前数据下已经接近成立</b>……则 drop」。但发给裁决模型的 <code>jbody</code> 只有 <code>[{code, bears}]</code>——理由文本，没有当前因子数值、没有 <code>_slim()</code> 的任何字段。模型无法判断触发条件是否接近成立，只能凭措辞猜，所谓「风控裁决」实质上是一次文本打分。</p>
+    <div class="fix"><b>修法：</b><code>jbody</code> 里带上该股的 <code>_slim(candidate)</code>（含 mom5/vol20/macd_hist/dd20/vol_ratio 等），并把每条 <code>trigger</code> 要求写成可对照的字段；同时把「≥3 条否决理由」从提示词约束落成代码校验（<code>_bear_chunk</code> 目前只判 <code>if rows:</code>）。</div>
+  </div>
+
+  <div class="issue">
+    <div class="hd"><span class="tag t0">P0-5</span><b>组合层把卖出费用算成现金流入</b><span class="loc">portfolio.py:712</span></div>
+    <p><code>cash_left = capital - invested - fee_buy + fee_sell</code>。买入、卖出费用都应减少现金。用 100 万本金 / 90 万目标市值 / 买费 300 / 卖费 500 验证：代码给出 100,200 元，正确值 99,200 元，<b>多出 1,000 元（= 2×卖出费用）</b>。差额单的资金校验因此偏松。</p>
+    <div class="fix"><b>修法：</b>改为 <code>- fee_buy - fee_sell</code>，并在 <code>cash_left &lt; 0</code> 时按比例削减买单，而不是只显示一个负数。</div>
+  </div>
+
+  <div class="issue">
+    <div class="hd"><span class="tag t0">P0-6</span><b>T+1 可卖量不参与差额单，会给出不可执行的单子</b><span class="loc">portfolio.py:648-660</span></div>
+    <p>发现 <code>abs(delta) &gt; avail</code> 时只在 <code>note</code> 写一句「缺口需次日」，<code>delta</code> 与 <code>sells</code> 里的股数不变。照单下发会被柜台废单；买入侧也没有按 <code>cash_left</code> 截断。</p>
+    <div class="fix"><b>修法：</b>卖出差额截到 <code>-min(abs(delta), avail)</code>，把次日待卖部分单列成「待执行」行；买单按可用现金回压后再取整手。</div>
+  </div>
+</section>
+
+<section>
+  <h2>2. 确定的错误 · P1（口径不一致，分数静默失真）</h2>
+  <table>
+    <tr><th>#</th><th>位置</th><th>问题</th><th>影响 / 修法</th></tr>
+    <tr><td><span class="tag t1">P1-1</span></td><td><code>screener.py:1350-1357</code><br><code>mlmodel.py:88-97</code></td><td>训练时中性化按 <b>800 只抽样横截面</b>逐日 z-score；推理时 <code>_prep_infer</code> 按 <b>全市场 5000+ 只</b> z-score。</td><td>同一因子的 z 值分布不同，模型吃到没训练过的输入分布，且不会报错。应把中性化的均值/标准差随模型 meta 固化，或训练也用同一口径的全市场截面。</td></tr>
+    <tr><td><span class="tag t1">P1-2</span></td><td><code>screener.py:1115, 284-304</code><br><code>screener.py:1307-1324</code></td><td>漏斗「基本面」层用的是 <code>attach_market_cap()</code> 挂的<b>最新</b> PE/PB/市值；训练侧反而明确用 <code>mv_history</code> 按样本日前 8 天匹配来防前视。</td><td>估值层开启时是用 T 日之后的估值过滤 T 日候选。应校验估值数据日 == 快照数据日，否则整层按「未知放行」（与其他漏斗层一致）。</td></tr>
+    <tr><td><span class="tag t1">P1-3</span></td><td><code>screener.py:1117</code><br><code>mlmodel.py:498-501</code></td><td>快照 <code>base_score</code> 固定按 <code>NEUTRAL_DEFAULT="industry"</code> 算；当前模型训练口径 <code>neutral=none</code>。<code>score_snapshot</code> 只在列缺失时补算，不纠正已有值。</td><td>界面并列的「模型分 / 基准分」用了两种口径却当作可比。应同口径重算，或在表头明确标注两者不可直接比较。</td></tr>
+    <tr><td><span class="tag t1">P1-4</span></td><td><code>mlmodel.py:388-398</code></td><td>打分缓存指纹只取 <code>MODEL_PATH.mtime</code>；岭回归降级的权重在 <code>ridge.json</code>，<code>MODEL_PATH</code> 不变。</td><td>降级模式下重训模型后缓存不失效，继续返回旧分数。按 <code>meta["engine"]</code> 选择对应文件的 mtime。</td></tr>
+    <tr><td><span class="tag t1">P1-5</span></td><td><code>mlmodel.py:142-146</code></td><td><code>gap = min(gap, len(days)//5)</code>：期数少（如 8 期）时 purge 被压到 1 个截面 = 5 个交易日 &lt; horizon 10。</td><td>训练集尾部的标签窗口与验证期重叠。gap 下限应按 horizon 换算交易日；样本不足时拒绝训练并提示，而不是悄悄削弱隔离。</td></tr>
+    <tr><td><span class="tag t1">P1-6</span></td><td><code>llm.py:290-294</code><br><code>review.py:1080-1163</code><br><code>app.js:3474, 3491</code></td><td>LLM 重排只改渲染顺序（<code>rank_llm</code>），不写回落盘候选；<code>review.llm_ab()</code> 只检验空头辩护的 keep/drop，<b>没有「重排前 vs 重排后 TopN 收益」的 A/B</b>。提示词里 <code>score</code> 还一词两义（输入是模型分、输出要求 0-100 分）。</td><td>AI 判断没有进入可验证的决策闭环，「有没有用」无法证伪。应把重排名次按 <code>(as_of, recorded_at)</code> 落盘，新增 <code>rerank_ab()</code>；并改名 <code>model_score</code> / <code>judge_score</code>。</td></tr>
+    <tr><td><span class="tag t1">P1-7</span></td><td><code>llm.py:290-294, 408-413</code></td><td>AI 只看到 14 个量价字段；没有估值、行业暴露、漏斗淘汰原因、模型不确定性、数据日滞后。</td><td>所谓「判断」更接近用语言复述因子。补充上下文，并把「禁止给买卖建议」与实际用途（相对排序）写清楚；<code>bear_case</code> 的 ≥3 条理由也需要代码校验。</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>3. P2 · 边界与一致性问题</h2>
+  <table>
+    <tr><th>#</th><th>位置</th><th>问题</th></tr>
+    <tr><td><span class="tag t2">P2-1</span></td><td><code>app.py:1742</code> vs <code>store.py:654-683</code></td><td>注释写「同 as_of 的记录是整期替换的」，实现却按 <code>(as_of, recorded_at)</code> 保留多批次。注释与实现矛盾，容易误导后续改动。</td></tr>
+    <tr><td><span class="tag t2">P2-2</span></td><td><code>bench.py:157</code></td><td><code>excess_dd = _mdd(r - b)</code> 把「日超额」当可复利收益率累乘。严格口径应是相对净值曲线 <code>cumprod(1+r)/cumprod(1+b)</code> 的回撤。</td></tr>
+    <tr><td><span class="tag t2">P2-3</span></td><td><code>screener.py:133, 235-239</code></td><td>「极端风险」层用固定 <code>max_abs_pct=9.5</code>，不区分主板 10% / 创业板科创板 20% / 北交 30% / ST 5% 涨跌停。<code>portfolio.py</code> 已按板块处理，漏斗没有。</td></tr>
+    <tr><td><span class="tag t2">P2-4</span></td><td><code>screener.py:512-516, 992</code><br><code>histcache.py:24-29</code></td><td>未收盘 bar 只按「本地时间 hour &lt; 15」剔除，15:00–17:45 数据入库窗口内可能纳入半根 bar；<code>_consistency_probe</code> 用 <code>store.bars_frame()</code> 复现训练路径时少了这层过滤，盘中可能误报「因子口径不一致」。</td></tr>
+    <tr><td><span class="tag t2">P2-5</span></td><td><code>screener.py:1299-1305</code></td><td>行业映射用当前分类回填全部历史（代码已注明「属近似」）。影响行业中性化、<code>ind_mom20 / ind_rel20</code> 与后验归因。建议给 <code>industry.csv</code> 加生效区间，按样本日取。</td></tr>
+    <tr><td><span class="tag t2">P2-6</span></td><td><code>llm.py:685-774</code></td><td>空头辩护是 4 只/批串行同步调用（实测 <code>latency_ms ≈ 83s</code>），整条选股请求因此逼近甚至超过浏览器等待上限——12-01 的「超时却已落盘」正是从这里来的。当前已把前端超时放大到 600s 并加了后台轮询恢复，但根本解法是把辩护移出选股主请求（先出候选、再异步补辩护）。</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>4. 与 11-20《对标 vnpy / TradingAgents》的对照</h2>
+  <p>那份文档给出的路线大部分已落地，这次审查的重点是「落地时有没有做彻底」。</p>
+  <table>
+    <tr><th>原建议</th><th>现状</th><th>结论</th></tr>
+    <tr><td>P0-1 退市标记 + PIT 股票池</td><td><code>listing.py</code> 已有上市/退市日期；<code>review._replay_pool</code>、<code>factors._build</code> 已按 <code>listing.alive()</code> 过滤</td><td><span class="tag ok">回放/体检已修</span> 但 <code>build_dataset</code> 仍用当前名单 → 见 P0-1</td></tr>
+    <tr><td>P0-2 结算口径 + 分组归因</td><td>T+1 收盘建仓、退市股按末根 bar 结算、pending/no_entry 分列；<code>review._attribute / scorecard</code> 有七维归因</td><td><span class="tag ok">已落地</span> 唯缺「LLM 重排」这一维 A/B → 见 P1-6</td></tr>
+    <tr><td>P0-3 单因子体检 tear sheet</td><td><code>factors.py</code> 已有 IC/ICIR/t 值、分位收益、换手、秩自相关、相关矩阵、月度 IC</td><td><span class="tag ok">已落地</span></td></tr>
+    <tr><td>（11-30 追加）基准与成本敏感性</td><td><code>bench.py</code> + <code>review.replay_curve()</code>，250 日验证<b>不过关</b>（−9.25% / IR −0.83 / 窗口符号翻转）</td><td><span class="tag ok">已落地</span> 按约定暂停 P1/P2 是对的</td></tr>
+    <tr><td>P1-4 目标持仓 + 约束 + 差额单</td><td><code>portfolio.py</code> 七种权重、单票/行业/换手上限、Topk-Drop、整手、T+1、成本模型</td><td><span class="tag ok">主体已落地</span> 但费用符号与可卖量有错 → 见 P0-5 / P0-6</td></tr>
+    <tr><td>P1-5 空头辩护 + 决策档案 + 离线 A/B</td><td><code>llm.bear_case</code> / <code>pick_archive</code> / <code>pick_bear</code> / <code>review.llm_ab</code></td><td><span class="tag ok">已落地</span> 但裁决缺数据、verdict 误判 → 见 P0-3 / P0-4</td></tr>
+    <tr><td>P2-6 资金流数据</td><td>估值/资金流数据源已接入</td><td><span class="tag ok">已落地</span> 但估值进漏斗时未做 as-of 校验 → 见 P1-2</td></tr>
+  </table>
+  <div class="warn">一句话：<b>「加功能」这条线基本走完了，「验证每个功能有没有被正确使用」这条线还没走完。</b>接下来最有价值的不是新模块，是把上面的口径错误修掉，再重跑一遍基准体检。</div>
+</section>
+
+<section>
+  <h2>5. 引入量化交易：后续功能路线</h2>
+  <p>项目当前边界是<b>研究 + 复盘 + 目标持仓建议</b>：<code>emtlink.py</code> 只读查询，没有下单入口；<code>review.replay_curve()</code> 是 in-sample 逐期回放，不是事件驱动撮合。要走到「量化交易」，缺的是下面四层，而不是新模型。</p>
+
+  <h3>第 0 层 · 验收门槛（先做，否则后面都是空中楼阁）</h3>
+  <ul>
+    <li><b>walk-forward 样本外</b>：滚动重训 + 严格 embargo，报告分年 / 分市值 / 分行业 / 牛熊分段的超额与 IR，窗口敏感必须显式披露。</li>
+    <li><b>成本后净超额</b>：把 <code>bench.cost_grid()</code> 的滑点/换手网格接进回测主结果，而不是单独一张表；扣费后 IR ≤ 0 就停在这里。</li>
+    <li><b>数据 PIT 化</b>：训练池、行业分类、估值、停牌、涨跌停、ST 状态、指数成分全部带生效日；这是 Qlib / vnpy 最值得抄的纪律。</li>
+    <li><b>实验可复现</b>：每次训练记录数据快照 hash、参数、特征版本、指标与产物（QlibRecorder / MLflow 的轻量版），现在只有一份 <code>model.json</code>，无法回答「这个结果是谁跑出来的」。</li>
+  </ul>
+
+  <h3>第 1 层 · 回测引擎（从「逐期回放」升级为「事件驱动」）</h3>
+  <ul>
+    <li>组合状态机：现金、持仓、可用量、未成交委托、T+1、分红送转、复权因子变更。</li>
+    <li>撮合语义：开盘/收盘/VWAP 可选、涨跌停不可成交、停牌、成交量占比（容量）约束、部分成交与滑点。</li>
+    <li>订单执行：嵌套决策流（日频决策 → 次日执行），把「信号时间」与「成交时间」显式分开，杜绝前视。</li>
+    <li>参数稳定性：TopN / 持有期 / 漏斗阈值的敏感性曲面，而不是挑一组最好看的参数。</li>
+  </ul>
+
+  <h3>第 2 层 · 组合与风控</h3>
+  <ul>
+    <li>把 <code>portfolio.target()</code> 的纸面差额单变成可核对的再平衡任务：目标权重 → 订单 → 成交回报 → 实际权重偏差归因。</li>
+    <li>事前风控：单票/行业/因子暴露上限、回撤熔断、日内亏损限额、异常价格/停牌拦截、重复下单与撤单频率限制。</li>
+    <li>风险模型：协方差/因子暴露（规模、动量、波动、流动性），把「超额」拆成因子收益与特异收益。</li>
+  </ul>
+
+  <h3>第 3 层 · 执行与运维（真要下单才需要）</h3>
+  <ul>
+    <li>券商/柜台接口适配层与<b>订单状态机</b>（待报→已报→部成→已成→撤单），成交回报落库、资金持仓对账、断线重连与幂等。</li>
+    <li>模拟盘先跑满一个完整再平衡周期；A 股程序化交易需履行交易所报备与券商接口授权，这一步是合规问题不是代码问题。</li>
+    <li>调度、监控、告警、审计日志、灾备；实盘与回测共用同一套策略代码（Lean 的核心价值）。</li>
+  </ul>
+
+  <h3>AI 应该放在哪</h3>
+  <p>保持现在的边界并收紧：<b>LLM 只做假设生成、因子表达式草稿、研究助理、报告叙述，不进下单路径</b>。所有 AI 输出（重排、辩护、否决）必须有按批次的落盘与 A/B 检验，样本不足 5 期不下结论。RD-Agent 的实测也印证：IC 能提升，但 ICIR 提升有限，机器学习类因子过拟合明显——它是灵感放大器，不是 alpha 来源。</p>
+</section>
+
+<section>
+  <h2>6. GitHub 可参考的开源项目（按链路分层）</h2>
+  <p class="note">星标 / 维护状态来自 2026-11-30 前后的公开资料快照，使用前请以仓库实时信息为准。</p>
+  <table>
+    <tr><th>项目</th><th>环节</th><th>对这个项目最值得借鉴的一点</th></tr>
+    <tr><td><b>microsoft/qlib</b><br><span class="note">MIT · ~50.7k★ · 活跃</span></td><td>研究底座</td><td>表达式因子引擎（因子可组合/审查/版本化，时间窗口从机制上防未来函数）；Exchange 建模涨跌停、停牌、成本、成交量约束；Executor 的「日频决策 + 分钟级执行」嵌套；Recorder 实验可复现。<b>不要照搬它的二进制数据格式</b>，接入成本最大。</td></tr>
+    <tr><td><b>Alphalens-reloaded</b><br><span class="note">Apache-2.0 · 活跃</span></td><td>单因子验收</td><td><code>get_clean_factor_and_forward_returns()</code> 的因子—前向收益对齐、IC/分位/换手/衰减 tear sheet。原版 quantopian/alphalens 已停更（2024-02）。项目已有 <code>factors.py</code>，可补齐分位组合与事件研究。</td></tr>
+    <tr><td><b>vnpy/vnpy</b>（v4.x）<br><span class="note">~23k★ · 活跃</span></td><td>国内实盘执行</td><td>CTP 等接口封装成熟度 + <code>vnpy.alpha</code> 把 Alpha158 → 训练 → 回测 → 实盘串成一条链，是「研究接实盘」最现实的路线。偏期货，股票券商接口覆盖较弱。</td></tr>
+    <tr><td><b>QuantConnect/Lean</b><br><span class="note">Apache-2.0 · ~22.8k★ · 高频更新</span></td><td>回测+实盘一体</td><td>连接器 / 数据源 / 算法 / 结果处理四层解耦，同一份策略代码回测与实盘无缝切换；生产级风控、日志、故障处理的工程范式。</td></tr>
+    <tr><td><b>RQAlpha / Hikyuu / vectorBT</b></td><td>A 股回测</td><td>RQAlpha 的 A 股回测语义严谨、API 优雅；Hikyuu 的 C++ 引擎与「市场环境 / 信号 / 止损止盈 / 资金管理」四模块组件化；vectorBT 适合批量参数扫描与敏感性分析。</td></tr>
+    <tr><td><b>nautilus_trader / Freqtrade</b></td><td>生产执行</td><td>前者事件驱动 + Rust/Cython 核心的低延迟设计；后者值得抄的是「非交易逻辑」：hyperopt、回撤保护、外部控制接口、运行监控。</td></tr>
+    <tr><td><b>RD-Agent(Q)</b><br><span class="note">MIT · ~14k★ · NeurIPS 2025</span></td><td>AI 辅助因子挖掘</td><td>「假设→实验→反馈」五步循环、双层 Trace 防重复、CoSTEER 多轮自修复、独立环境隔离 + 实验溯源。Windows 需 WSL2；实测 IC 提升而 ICIR 提升有限，只当辅助工具。</td></tr>
+    <tr><td><b>QuantStats / linearmodels / PyAnomaly</b></td><td>绩效与计量</td><td>开箱即用的绩效报告；面板 / Fama-MacBeth 回归；200+ 预验证 firm characteristics 与研究方法。</td></tr>
+  </table>
+  <div class="warn"><b>选型建议：</b>不要「换框架」。以现有 Flask + SQLite 工作台为壳，按需要移植<b>三件设计</b>：Qlib 的表达式因子与回测语义、Alphalens 的因子验收、Lean 的分层与实验记录。真要下单时再引入 vn.py 的执行层，保持「研究可复现、执行可审计」两条线分开。</div>
+</section>
+
+<section>
+  <h2>7. 建议的修复顺序</h2>
+  <div class="lead"><b>修复进度（2026-12-01 下午）：</b>「立刻」档 7 项已全部完成并回归：
+    P0-2 模型口径改由后端 meta 生成、P0-3 裁决归一化 + drop 硬上限、
+    P0-4 裁决输入带因子 + 「≥3 条理由」代码校验、P0-5 卖出费用符号 + 现金不足削减买单、
+    P0-6 T+1 可卖量截断 + 「待执行」行、LLM 重排按批次落盘（含历史存档批次回填）、
+    <code>review.rerank_ab()</code> 重排前后 TopN 的 T+N 对照。
+    新增 <code>tests_llm_fix.py</code> / <code>tests_portfolio_exec.py</code> /
+    <code>tests_rerank_ab.py</code> / <code>tests_ui/rerank-ab.test.mjs</code>；
+    153 项 UI 测试、17 个 Python 测试全绿，无头 Edge 1440/860/560 三档无横溢。
+    <b>「本轮」与「之后」两档仍未动</b>：训练集 PIT 池、截面口径统一、P1/P2 工程清理、
+    事件驱动回测等仍是待办；P0-1 未修之前，历史 IC 与回放结论仍带幸存者偏差。
+  </div>
+  <table>
+    <tr><th>档</th><th>做什么</th><th>为什么先做</th></tr>
+    <tr><td><span class="tag t0">立刻</span></td><td>P0-3 / P0-4 / P0-2（AI 三处）、P0-5 / P0-6（组合两处）</td><td>改动小、影响直接：现在的候选名单和差额单可能是错的。</td></tr>
+    <tr><td><span class="tag t0">立刻</span></td><td>把「LLM 重排」按批次落盘 + <code>rerank_ab()</code></td><td>让 AI 判断第一次变得可证伪，否则加强提示词无法验证收益。</td></tr>
+    <tr><td><span class="tag t1">本轮</span></td><td>P0-1 训练集 PIT 池；P1-1 / P1-2 / P1-3 口径统一</td><td>修完必须重训、重跑 250 日基准体检，否则所有历史结论仍带着偏差。</td></tr>
+    <tr><td><span class="tag t1">本轮</span></td><td>P1-4 / P1-5 / P2-1~6 的工程清理</td><td>低风险，顺手做。</td></tr>
+    <tr><td><span class="tag t2">之后</span></td><td>第 0 层验收门槛 → 第 1 层事件驱动回测 → 第 2 层风控 → 第 3 层执行</td><td>净超额没过验收线就停在第 0 层；过了再谈下单。</td></tr>
+  </table>
+  <p class="note">本报告为代码审查与技术选型参考，不构成投资建议；回测表现不代表未来收益。所有行号与结论基于 2026-12-01 工作区快照。</p>
+</section>
+
+<footer>QuantDesk · 全链路审查 · 2026-12-01</footer>
+</div>
+</body>
+</html>
