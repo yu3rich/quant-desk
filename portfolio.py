@@ -458,12 +458,15 @@ def _industry_of(picks: list[dict]) -> list[str]:
 
 
 def target(picks: list[dict], capital: float = 0, current: list[dict] | None = None,
-           patch: dict | None = None, price_of: dict | None = None) -> dict:
+           patch: dict | None = None, price_of: dict | None = None,
+           save_plan: bool = True) -> dict:
     """给定候选，算出目标持仓与差额单。
 
     picks   选股候选（需含 code / industry / score / close_real 或 close）
     capital 组合总资产；0 表示用账本里的总资产
     current 当前持仓；None 表示用最近一份账本
+    save_plan False 时不写 store.plan（模拟盘每账户每轮都会调它，
+            写进全局 plan 表会把实盘的「计划-执行偏差」存档冲掉）
     """
     c = {**cfg(), **(patch or {})}
     picks = [p for p in (picks or []) if str(p.get("code") or "").strip()]
@@ -823,7 +826,8 @@ def target(picks: list[dict], capital: float = 0, current: list[dict] | None = N
     }
     try:
         import store
-        store.plan_put(plan)
+        if save_plan:
+            store.plan_put(plan)
     except Exception:
         pass
 

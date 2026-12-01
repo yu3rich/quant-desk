@@ -662,20 +662,189 @@
 
     <!-- ===================== 目标持仓 ===================== -->
     <section class="panel" data-panel="target">
+      <!-- ===== 账户栏 ===== -->
       <div class="card">
         <div class="scr-table-head">
           <div>
-            <h3>目标持仓与差额单<i class="q" tabindex="0" role="button"
-              data-tip-name="从名单到下单量"
-              data-tip="把「TopN 名单」换成「每只买多少股」。目标权重＝等权或打分加权 → 单票上限 → 单行业上限 → 换手上限；差额单＝目标−当前，费用按佣金 / 印花税 / 滑点估算。上限只压不上抬，剩下的是现金。"
+            <h3>模拟账户 <span class="pill sim" id="simPill">模拟盘</span><i class="q" tabindex="0"
+              role="button" data-tip-name="这一页在做什么"
+              data-tip="收盘后按每个账户自己的持股偏向跑一遍选股，生成委托；次日开盘价撮合，全程不接券商、不下真实委托。自动模式下系统自己拍；切到「命中阈值才确认」时，金额过大 / 首次建仓 / 清仓 / 回撤超限 / 模型边界分差过小的单子会抛给你。价格是后复权口径，收益率可用，金额不要跟真实账户直接比。"
               aria-label="说明">?</i></h3>
-            <p class="caption">权重 → 各项上限 → 买卖多少股</p>
+            <p class="caption">收盘后生成委托 · 次日开盘撮合 · 自动 / 半自动 / 全人工三档</p>
           </div>
           <div class="btn-row" style="margin:0">
-            <button class="btn sec sm" id="btnTgLoad">用最近一次选股</button>
-            <button class="btn sm" id="btnTgRun">生成目标持仓</button>
+            <button class="btn sec sm" id="btnSimNew">新建账户</button>
+            <button class="btn sec sm" id="btnSimDel">删除</button>
+            <button class="btn sec sm" id="btnSimMatch">撮合</button>
+            <button class="btn sm" id="btnSimPlan">跑一轮</button>
           </div>
         </div>
+        <div class="tg-form">
+          <label class="field"><span>账户</span><select id="simAcc"></select></label>
+          <label class="field"><span>自动模式</span><select id="simMode"></select></label>
+          <label class="field"><span>运行状态</span>
+            <select id="simStat">
+              <option value="active">运行中</option>
+              <option value="paused">暂停</option>
+            </select>
+          </label>
+        </div>
+        <div class="tg-form" id="simNewRow" hidden>
+          <label class="field"><span>账户名</span>
+            <input id="simNewName" placeholder="主力账户" maxlength="24"></label>
+          <label class="field"><span>初始资金（元）</span>
+            <input id="simNewCap" type="number" min="1000" step="10000" value="1000000"></label>
+          <label class="field"><span>&nbsp;</span>
+            <button class="btn sm" id="btnSimNewOk">创建（空仓起步）</button></label>
+        </div>
+        <div class="kpis" id="simKpis"></div>
+        <div class="tg-sum" id="simSum">还没有模拟账户。点右上角「新建账户」，从纯现金起步。</div>
+      </div>
+
+      <!-- ===== 待确认委托（hybrid / manual 才有） ===== -->
+      <div class="card" id="simPendCard" hidden>
+        <div class="scr-table-head">
+          <div>
+            <h3>待确认委托 <span class="pill todo" id="simPendN">0</span><i class="q" tabindex="0"
+              role="button" data-tip-name="为什么要你确认"
+              data-tip="系统判不准的单子抛给你。批准后进入下一轮撮合；否决会连同原因写进决策档案，事后能检验「人工干预到底拦得对不对」。改量必须是 100 股整数倍。"
+              aria-label="说明">?</i></h3>
+            <p class="caption">批准进下一轮撮合 · 否决记进决策档案</p>
+          </div>
+          <div class="btn-row" style="margin:0">
+            <button class="btn sec sm" id="btnSimApproveAll">全部批准</button>
+          </div>
+        </div>
+        <div class="scroll"><table class="pool-table"><thead><tr>
+          <th>代码</th><th>名称</th><th>方向</th><th class="num">股数</th><th class="num">参考价</th>
+          <th class="num">金额</th><th>为什么要人看</th><th>操作</th>
+        </tr></thead><tbody id="simPendBody"></tbody></table></div>
+        <div class="empty" id="simPendEmpty">没有待确认的委托</div>
+      </div>
+
+      <!-- ===== 净值 ===== -->
+      <div class="card">
+        <div class="scr-table-head">
+          <div>
+            <h3>净值曲线</h3>
+            <p class="caption">账户净值 vs 沪深300 · 同起点归一 · 已扣费用与滑点</p>
+          </div>
+          <span class="hint" id="simNavSum"></span>
+        </div>
+        <div id="simNavChart" class="chart sim-nav-chart"></div>
+      </div>
+
+      <!-- ===== 持仓 ===== -->
+      <div class="card">
+        <div class="scr-table-head">
+          <div>
+            <h3>当前持仓</h3>
+            <p class="caption">成本含买入费用 · 价格与成本均为后复权口径</p>
+          </div>
+          <span class="hint" id="simPosSum"></span>
+        </div>
+        <div class="scroll"><table class="pool-table"><thead><tr>
+          <th>代码</th><th>名称</th><th class="num">股数</th><th class="num">成本</th>
+          <th class="num">现价</th><th class="num">市值</th><th class="num">浮盈</th>
+          <th class="num">权重</th><th class="num">已实现</th>
+        </tr></thead><tbody id="simPosBody"></tbody></table></div>
+        <div class="empty" id="simPosEmpty">空仓（等下一轮撮合）</div>
+      </div>
+
+      <!-- ===== 本轮决策 ===== -->
+      <div class="card">
+        <div class="scr-table-head">
+          <div>
+            <h3>本轮决策</h3>
+            <p class="caption">选股 → 持股偏向过滤 → 漏斗 → 组合约束 → 委托</p>
+          </div>
+          <span class="hint" id="simDecAt"></span>
+        </div>
+        <div class="tg-sum" id="simDecSum">还没有跑过。点右上角「跑一轮」。</div>
+        <div class="scroll"><table class="pool-table"><thead><tr>
+          <th>#</th><th>代码</th><th>名称</th><th>行业</th><th class="num">分数</th>
+          <th class="num">目标权重</th><th>委托</th>
+        </tr></thead><tbody id="simDecBody"></tbody></table></div>
+      </div>
+
+      <!-- ===== 委托与成交 ===== -->
+      <div class="card">
+        <div class="scr-table-head">
+          <div>
+            <h3>委托与成交</h3>
+            <p class="caption">六态状态机：待确认 → 已批准 → 已成交；另有否决 / 撤销 / 未成交过期</p>
+          </div>
+          <span class="hint" id="simOrdSum"></span>
+        </div>
+        <div class="scroll"><table class="pool-table"><thead><tr>
+          <th>时间</th><th>代码</th><th>名称</th><th>方向</th><th class="num">股数</th>
+          <th>状态</th><th class="num">成交价</th><th class="num">费用</th><th>理由</th>
+        </tr></thead><tbody id="simOrdBody"></tbody></table></div>
+        <div class="empty" id="simOrdEmpty">还没有委托</div>
+      </div>
+
+      <!-- ===== 持股偏向与参数 ===== -->
+      <div class="card">
+        <div class="scr-table-head">
+          <div>
+            <h3>持股偏向与组合参数</h3>
+            <p class="caption">改完点保存，下一轮按新口径选股；已持仓不受影响</p>
+          </div>
+          <button class="btn sm" id="btnSimSave">保存设置</button>
+        </div>
+        <div class="sim-sec">持股偏向</div>
+        <div class="tg-form">
+          <label class="field"><span>禁配行业</span>
+            <input id="simNoInd" placeholder="银行,房地产" data-tip="逗号分隔。命中这些行业的票直接剔除，属于硬约束。">
+          </label>
+          <label class="field"><span>超配行业</span>
+            <input id="simPreferInd" placeholder="电子,医药" data-tip="逗号分隔。给这些行业的分数乘一个加成，是软偏好——硬约束会让某行业整体消失，回撤时无法分散。">
+          </label>
+          <label class="field"><span>市值档</span><select id="simCap"></select></label>
+          <label class="field"><span>估值档</span><select id="simPe"></select></label>
+          <label class="field"><span>持有期（交易日）</span>
+            <input id="simHold" type="number" min="1" max="60" step="1" value="10"
+              data-tip="决定再平衡节奏：约每 N 个交易日才跑一轮，没到就跳过。不是硬日历，按自然日折算。">
+          </label>
+        </div>
+        <div class="sim-sec">组合参数</div>
+        <div class="tg-form">
+          <label class="field"><span>权重方式</span><select id="simWMode"></select></label>
+          <label class="field"><span>TopN</span><input id="simTopk" type="number" min="1" max="100" step="1" value="10"></label>
+          <label class="field"><span>单票上限 %</span><input id="simMaxW" type="number" min="1" max="100" step="1" value="10"></label>
+          <label class="field"><span>单行业上限 %</span><input id="simIndCap" type="number" min="5" max="100" step="5" value="30"></label>
+          <label class="field"><span>换手上限 %</span><input id="simTurn" type="number" min="0" max="200" step="10" value="60"></label>
+          <label class="field"><span>现金底线 %</span><input id="simCashFloor" type="number" min="0" max="50" step="1" value="3"
+            data-tip="留这么多现金不动。上限压下来的空位也留现金，不会硬塞进股票。"></label>
+          <label class="field"><span>最小交易额（元）</span><input id="simMinTrade" type="number" min="0" step="500" value="2000"
+            data-tip="差额小于这个数就不动，避免为了 1 手付 5 元最低佣金。"></label>
+        </div>
+        <div class="sim-sec">人工闸门<span class="hint" style="display:inline;margin-left:8px">只在「命中阈值才确认」模式生效；全自动模式下这些单子直接放行，但会记下「若切模式会抛哪些」</span></div>
+        <div class="tg-form">
+          <label class="field"><span>单笔金额 ≥ %</span>
+            <input id="simGOrder" type="number" min="0" max="100" step="1" value="0" data-tip="占账户总资产的百分比。0 表示关闭。">
+          </label>
+          <label class="field"><span>单轮换手 ≥ %</span>
+            <input id="simGTurn" type="number" min="0" max="200" step="5" value="0" data-tip="0 表示关闭。">
+          </label>
+          <label class="field"><span>回撤 ≥ %</span>
+            <input id="simGDd" type="number" min="0" max="100" step="1" value="0" data-tip="账户从峰值回撤超过此值就抛给人。0 表示关闭。">
+          </label>
+          <label class="field"><span>边界分差 &lt;</span>
+            <input id="simGGap" type="number" min="0" max="100" step="0.1" value="0"
+              data-tip="Top1 与最后一只入选票的分数差。分差过小说明模型对边界不敏感，调仓更像在拟合噪音。0 表示关闭。">
+          </label>
+        </div>
+        <div class="sim-flags">
+          <label><input type="checkbox" id="simGFirst"> 空仓首次建仓抛给人</label>
+          <label><input type="checkbox" id="simGExit"> 清仓某只抛给人</label>
+          <label><input type="checkbox" id="simGNew"> 新开仓抛给人</label>
+        </div>
+      </div>
+
+      <!-- ===== 手动差额单预览（保留原能力，默认折叠） ===== -->
+      <details class="card sim-fold">
+        <summary>手动差额单预览 <span class="hint">不落委托，只算给你看</span></summary>
         <div class="tg-form">
           <label class="field"><span>总资产（元）</span><input id="tgCapital" type="number" min="0" step="1000" value="0" data-tip="填 0 表示用账本里的总资产"></label>
           <label class="field"><span>权重方式</span>
@@ -701,33 +870,32 @@
           <label class="field"><span>每日换手只数</span><input id="tgDrop" type="number" min="0" max="50" step="1" value="0"
             data-tip="Topk-Drop：每天最多换几只；0 表示不启用"></label>
         </div>
+        <div class="btn-row">
+          <button class="btn sec sm" id="btnTgLoad">用最近一次选股</button>
+          <button class="btn sm" id="btnTgRun">生成目标持仓</button>
+        </div>
         <div class="tg-sum" id="tgSum">还没有生成。点「用最近一次选股」，或先在选股工作台跑一次。</div>
-      </div>
 
-      <div class="grid2">
-        <div class="card">
-          <div class="scr-table-head"><div><h3>买入</h3><p class="cap">按成交额降序</p></div><span class="hint" id="tgBuySum"></span></div>
-          <div class="scroll"><table class="pool-table"><thead><tr><th>代码</th><th>名称</th><th>股数</th><th>价格</th><th>金额</th></tr></thead><tbody id="tgBuyBody"></tbody></table></div>
-          <div class="empty" id="tgBuyEmpty">无买入</div>
+        <div class="grid2" style="margin-top:12px">
+          <div>
+            <div class="scr-table-head"><div><h3>买入</h3><p class="cap">按成交额降序</p></div><span class="hint" id="tgBuySum"></span></div>
+            <div class="scroll"><table class="pool-table"><thead><tr><th>代码</th><th>名称</th><th class="num">股数</th><th class="num">价格</th><th class="num">金额</th></tr></thead><tbody id="tgBuyBody"></tbody></table></div>
+            <div class="empty" id="tgBuyEmpty">无买入</div>
+          </div>
+          <div>
+            <div class="scr-table-head"><div><h3>卖出</h3><p class="cap">含 T+1 可卖提示</p></div><span class="hint" id="tgSellSum"></span></div>
+            <div class="scroll"><table class="pool-table"><thead><tr><th>代码</th><th>名称</th><th class="num">股数</th><th class="num">价格</th><th class="num">金额</th></tr></thead><tbody id="tgSellBody"></tbody></table></div>
+            <div class="empty" id="tgSellEmpty">无卖出</div>
+          </div>
         </div>
-        <div class="card">
-          <div class="scr-table-head"><div><h3>卖出</h3><p class="cap">含 T+1 可卖提示</p></div><span class="hint" id="tgSellSum"></span></div>
-          <div class="scroll"><table class="pool-table"><thead><tr><th>代码</th><th>名称</th><th>股数</th><th>价格</th><th>金额</th></tr></thead><tbody id="tgSellBody"></tbody></table></div>
-          <div class="empty" id="tgSellEmpty">无卖出</div>
-        </div>
-      </div>
 
-      <div class="card">
-        <div class="scr-table-head"><div><h3>全部目标持仓</h3><p class="cap">权重是目标权重，不是当前权重；「不动」表示差额小于最小交易额，为省最低佣金跳过。</p></div></div>
-        <div class="scroll"><table class="pool-table"><thead><tr><th>#</th><th>代码</th><th>名称</th><th>行业</th><th>目标权重</th><th>ATR%</th><th>风险金额</th><th>当前股数</th><th>目标股数</th><th>操作</th><th>说明</th></tr></thead><tbody id="tgBody"></tbody></table></div>
+        <div class="scr-table-head" style="margin-top:12px"><div><h3>全部目标持仓</h3><p class="cap">权重是目标权重，不是当前权重；「不动」表示差额小于最小交易额，为省最低佣金跳过。</p></div></div>
+        <div class="scroll"><table class="pool-table"><thead><tr><th>#</th><th>代码</th><th>名称</th><th>行业</th><th class="num">目标权重</th><th class="num">ATR%</th><th class="num">风险金额</th><th class="num">当前股数</th><th class="num">目标股数</th><th>操作</th><th>说明</th></tr></thead><tbody id="tgBody"></tbody></table></div>
         <div class="empty" id="tgEmpty">还没有目标持仓</div>
-      </div>
 
-      <div class="card">
-        <h3>行业分布</h3>
-        <p class="cap">单行业上限按目标金额占比约束；超限会在生成时被压低并回补给其他行业。</p>
+        <div class="scr-table-head" style="margin-top:12px"><div><h3>行业分布</h3><p class="cap">单行业上限按目标金额占比约束；超限会在生成时被压低并回补给其他行业。</p></div></div>
         <div id="tgIndBody" class="tg-ind"></div>
-      </div>
+      </details>
     </section>
 
     <!-- ===================== 回测总览 ===================== -->

@@ -43,6 +43,7 @@ import portfolio
 import datapack
 import capital
 import stockview
+import simtrade
 import recorder
 
 try:
@@ -2038,6 +2039,106 @@ def portfolio_api():
                 picks = []
         return jsonify(portfolio.target(picks, capital=float(b.get("capital") or 0),
                                         patch=b.get("config") or None))
+    except Exception as e:
+        return fail(e)
+
+
+# --------------------------------------------------------------------------
+# 模拟账户（sim_*）：多账户自动交易 + 人工干预
+#
+# 与 /api/portfolio 的区别：那个算「一次目标持仓」，这里管「一个持续存在的账户」。
+# 所有写操作都落 sim_* 表，不碰实盘账本，也不 import emtlink 的下单接口。
+# --------------------------------------------------------------------------
+
+@app.route("/api/sim/overview")
+def sim_overview():
+    """首屏一次性拿全：账户列表、当前账户、持仓、待确认、委托、成交、净值、决策。"""
+    try:
+        aid = int(request.args.get("aid") or 0)
+        return jsonify(simtrade.overview(aid))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/sim/account", methods=["POST"])
+def sim_account():
+    """建 / 改 / 删账户。body.action = create | update | delete"""
+    try:
+        b = request.get_json(silent=True) or {}
+        act = str(b.get("action") or "create")
+        if act == "create":
+            return jsonify(simtrade.create(b))
+        if act == "update":
+            return jsonify(simtrade.update(b))
+        if act == "delete":
+            return jsonify(simtrade.remove(int(b.get("id") or 0)))
+        return jsonify({"ok": False, "error": "未知 action：%s" % act})
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/sim/plan", methods=["POST"])
+def sim_plan():
+    """跑一轮：选股 → 目标持仓 → 生成委托。
+
+    耗时随账户数增长（每账户一次漏斗+组合，打分是共用的），
+    前端要给足超时；这不是「选股失败」，是它真的在算。
+    """
+    try:
+        b = request.get_json(silent=True) or {}
+        return jsonify(simtrade.plan(int(b.get("id") or 0),
+                                     as_of=str(b.get("as_of") or ""),
+                                     force=bool(b.get("force"))))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/sim/decide", methods=["POST"])
+def sim_decide():
+    """人工干预：approve（可改量）/ reject（记原因）。"""
+    try:
+        b = request.get_json(silent=True) or {}
+        act = str(b.get("action") or "approve")
+        oid = int(b.get("order_id") or 0)
+        if act == "approve":
+            return jsonify(simtrade.approve(oid, {"qty": b.get("qty"),
+                                                  "by": b.get("by") or "人工"}))
+        if act == "reject":
+            return jsonify(simtrade.reject(oid, str(b.get("reason") or "")))
+        return jsonify({"ok": False, "error": "未知 action：%s" % act})
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/sim/match", methods=["POST"])
+def sim_match():
+    """单账户撮合（T+1 开盘价）。"""
+    try:
+        b = request.get_json(silent=True) or {}
+        return jsonify(simtrade.match(int(b.get("id") or 0), date=str(b.get("date") or "")))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/sim/auto", methods=["POST"])
+def sim_auto():
+    """全账户批量。scope = plan（收盘后生成委托）| match（次日开盘撮合）"""
+    try:
+        b = request.get_json(silent=True) or {}
+        if str(b.get("scope") or "plan") == "match":
+            return jsonify(simtrade.auto_match_all(str(b.get("date") or "")))
+        return jsonify(simtrade.auto_plan_all(str(b.get("as_of") or ""),
+                                              force=bool(b.get("force"))))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/sim/nav", methods=["POST"])
+def sim_nav():
+    """重算某日净值（补跑/校正用）。"""
+    try:
+        b = request.get_json(silent=True) or {}
+        return jsonify(simtrade.nav_update(int(b.get("id") or 0), str(b.get("date") or "")))
     except Exception as e:
         return fail(e)
 

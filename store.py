@@ -131,6 +131,70 @@ CREATE TABLE IF NOT EXISTS experiments(
   feature_version INTEGER, params TEXT, metrics TEXT, artifacts TEXT, note TEXT);
 CREATE INDEX IF NOT EXISTS experiments_created ON experiments(created DESC);
 CREATE INDEX IF NOT EXISTS experiments_kind ON experiments(kind, created DESC);
+-- ===== 模拟账户（sim_*）=====
+-- 与实盘账本（ledger_days/fills/orders/flows）完全隔离：那套是「用户手工记账」，
+-- 这套是「系统自动撮合」。混表会让「这条成交是真人下的还是模拟的」永远说不清，
+-- 而模拟盘的验收价值恰恰在于「每笔成交都能追溯到一次决策 + 一个价格公式」。
+CREATE TABLE IF NOT EXISTS sim_account(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  created TEXT, updated TEXT,
+  initial_capital REAL, cash REAL,
+  auto_mode TEXT,          -- auto 全自动 / hybrid 命中阈值才抛给人 / manual 全部确认
+  status TEXT,             -- active / paused
+  params TEXT,             -- JSON: mode/max_w/ind_cap/turnover_cap/topk/n_drop/hold/cash_floor
+  style TEXT,              -- JSON: 持股偏向（行业禁配超配/市值档/估值档/集中度）
+  guards TEXT,             -- JSON: 抛给人工的阈值开关
+  note TEXT);
+CREATE INDEX IF NOT EXISTS sim_account_status ON sim_account(status, id);
+-- 委托单六态状态机：pending_confirm → approved → filled，另有 rejected/cancelled/expired。
+-- 不设 filled 之外的成功态：partial 会让「已成交多少」出现第二个事实来源。
+CREATE TABLE IF NOT EXISTS sim_order(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id INTEGER NOT NULL,
+  as_of TEXT,              -- 信号日（决策依据的最后一个交易日）
+  created TEXT, decided TEXT,
+  code TEXT NOT NULL, name TEXT,
+  side TEXT NOT NULL,      -- buy / sell
+  qty INTEGER NOT NULL,
+  ref_price REAL,          -- 信号日参考价，用于展示与人工判断
+  status TEXT NOT NULL,
+  source TEXT,             -- auto / manual
+  need_human INTEGER DEFAULT 0,
+  human_reason TEXT,
+  reason TEXT,             -- 为什么下这一单（排名/因子/被踢出/风控）
+  decided_by TEXT,
+  fill_price REAL, fill_qty INTEGER,
+  commission REAL, tax REAL, slippage REAL, fee REAL,
+  filled_at TEXT, note TEXT);
+CREATE INDEX IF NOT EXISTS sim_order_acc ON sim_order(account_id, id DESC);
+CREATE INDEX IF NOT EXISTS sim_order_status ON sim_order(account_id, status, id DESC);
+CREATE INDEX IF NOT EXISTS sim_order_asof ON sim_order(account_id, as_of);
+-- 成交明细单独一张表：委托是「意图」，成交是「事实」。审计时两者必须能分开查，
+-- 否则改一次委托状态就等于篡改历史成交。
+CREATE TABLE IF NOT EXISTS sim_fill(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id INTEGER, order_id INTEGER,
+  date TEXT, at TEXT, code TEXT, side TEXT,
+  qty INTEGER, price REAL, amount REAL,
+  commission REAL, tax REAL, slippage REAL, fee REAL,
+  note TEXT);
+CREATE INDEX IF NOT EXISTS sim_fill_acc ON sim_fill(account_id, date, id);
+-- 每日净值：nav 以初始资金为 1.0 归一，bench_nav 同步沪深300，才比得出超额。
+CREATE TABLE IF NOT EXISTS sim_nav(
+  account_id INTEGER NOT NULL, date TEXT NOT NULL,
+  total REAL, cash REAL, mv REAL, nav REAL,
+  bench_nav REAL, pnl REAL, pnl_pct REAL,
+  positions INTEGER, at TEXT,
+  PRIMARY KEY(account_id, date));
+-- 决策审计：每一轮「为什么这么调仓」留一份，含候选、被风格/漏斗剔除的、风控拦截的。
+-- 没有它，一个月后回看净值回撤时无法回答「当时是模型判断错还是执行出了问题」。
+CREATE TABLE IF NOT EXISTS sim_decision(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id INTEGER, as_of TEXT, at TEXT,
+  kind TEXT,               -- plan / guard / reject / match / style
+  payload TEXT);
+CREATE INDEX IF NOT EXISTS sim_decision_acc ON sim_decision(account_id, id DESC);
 """
 
 
@@ -1597,4 +1661,349 @@ def amount_sum(codes: list[str], start: str, end: str) -> dict[str, float]:
         for code, amt in conn().execute(sql, tuple(part) + (str(start)[:10], str(end)[:10])):
             if amt:
                 out[str(code)] = float(amt)
+    return out
+
+
+# --------------------------------------------------------------------------
+# 模拟账户（sim_*）：账户 / 委托 / 成交 / 净值 / 决策审计
+#
+# 与实盘账本分开的理由见 _SCHEMA 注释。这里只做存储，不做撮合 ——
+# 撮合口径（T+1 开盘、涨跌停、整手、费用）全部在 simtrade.py，
+# 保证「价格公式」只有一处实现，测试也只需要守一处。
+# --------------------------------------------------------------------------
+
+_SIM_ACCOUNT_COLS = ("id", "name", "created", "updated", "initial_capital",
+                     "cash", "auto_mode", "status", "params", "style", "guards", "note")
+
+
+def _sim_account_row(r) -> dict:
+    d = dict(zip(_SIM_ACCOUNT_COLS, r))
+    for k in ("params", "style", "guards"):
+        try:
+            d[k] = json.loads(d.get(k) or "{}")
+        except Exception:
+            d[k] = {}
+    for k in ("initial_capital", "cash"):
+        try:
+            d[k] = float(d.get(k) or 0)
+        except (TypeError, ValueError):
+            d[k] = 0.0
+    return d
+
+
+def sim_account_list() -> list[dict]:
+    rows = conn().execute(
+        "SELECT %s FROM sim_account ORDER BY id" % ",".join(_SIM_ACCOUNT_COLS)).fetchall()
+    return [_sim_account_row(r) for r in rows]
+
+
+def sim_account_get(aid: int) -> dict:
+    r = conn().execute(
+        "SELECT %s FROM sim_account WHERE id=?" % ",".join(_SIM_ACCOUNT_COLS),
+        (int(aid),)).fetchone()
+    return _sim_account_row(r) if r else {}
+
+
+def sim_account_put(rec: dict) -> int:
+    """新增或更新账户，返回 id。
+
+    name 唯一：多个账户同名时页面上「主力账户」指代不清，且决策审计会串。
+    重名直接报错而不是静默改名 —— 静默改名会让用户以为建了两个账户。
+
+    更新走「读-合并-写」：只传 {'id':1,'auto_mode':'manual'} 时，
+    没传的 cash / params / style 必须沿用旧值。直接按缺省 0 写会
+    把账户现金清零、参数重置 —— 页面改一个开关就爆仓，属于最坏的那类 bug。
+    """
+    c = conn()
+    now = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    aid = int(rec.get("id") or 0)
+    old: dict = {}
+    if aid:
+        old = sim_account_get(aid)
+        if not old:
+            raise ValueError("账户 %d 不存在" % aid)
+
+    def pick(k, d=None):
+        if k in rec and rec[k] is not None:
+            return rec[k]
+        if k in old:
+            return old[k]
+        return d
+
+    name = str(pick("name", "") or "").strip()
+    if not name:
+        raise ValueError("账户名不能为空")
+    dup = c.execute("SELECT id FROM sim_account WHERE name=? AND id<>?",
+                    (name, aid)).fetchone()
+    if dup:
+        raise ValueError("账户名「%s」已存在" % name)
+    vals = (name,
+            float(pick("initial_capital", 0) or 0),
+            float(pick("cash", 0) or 0),
+            str(pick("auto_mode", "auto") or "auto"),
+            str(pick("status", "active") or "active"),
+            json.dumps(pick("params", {}) or {}, ensure_ascii=False, default=_jsonable),
+            json.dumps(pick("style", {}) or {}, ensure_ascii=False, default=_jsonable),
+            json.dumps(pick("guards", {}) or {}, ensure_ascii=False, default=_jsonable),
+            str(pick("note", "") or ""))
+    if aid:
+        # created 不覆盖：账户的建立时间是可审计事实，改参数不该改写它
+        c.execute("UPDATE sim_account SET name=?,initial_capital=?,cash=?,auto_mode=?,"
+                  "status=?,params=?,style=?,guards=?,note=?,updated=? WHERE id=?",
+                  vals + (now, aid))
+        c.commit()
+        return aid
+    cur = c.execute("INSERT INTO sim_account(name,created,updated,initial_capital,cash,"
+                    "auto_mode,status,params,style,guards,note) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (vals[0], str(rec.get("created") or now), now) + vals[1:])
+    c.commit()
+    return int(cur.lastrowid or 0)
+
+
+def sim_account_cash(aid: int, cash: float) -> None:
+    """只改现金（撮合后回写）。单独一个函数，避免为了改现金把整个账户读改写一遍。"""
+    conn().execute("UPDATE sim_account SET cash=?, updated=? WHERE id=?",
+                   (float(cash), dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    int(aid)))
+    conn().commit()
+
+
+def sim_account_delete(aid: int) -> int:
+    """删账户连同它的委托/成交/净值/决策一起删。
+
+    不留孤儿行：留着的话重新建一个同名账户会继承上一个账户的成交历史，
+    净值曲线直接从半山腰开始 —— 这种「看起来有数据」的错误比空账户危险。
+    """
+    c = conn()
+    aid = int(aid)
+    n = 0
+    for t in ("sim_fill", "sim_order", "sim_nav", "sim_decision"):
+        n += c.execute("DELETE FROM %s WHERE account_id=?" % t, (aid,)).rowcount
+    c.execute("DELETE FROM sim_account WHERE id=?", (aid,))
+    c.commit()
+    return n
+
+
+_SIM_ORDER_COLS = ("id", "account_id", "as_of", "created", "decided", "code", "name",
+                   "side", "qty", "ref_price", "status", "source", "need_human",
+                   "human_reason", "reason", "decided_by", "fill_price", "fill_qty",
+                   "commission", "tax", "slippage", "fee", "filled_at", "note")
+
+
+def _sim_order_row(r) -> dict:
+    d = dict(zip(_SIM_ORDER_COLS, r))
+    for k in ("qty", "need_human", "fill_qty"):
+        try:
+            d[k] = int(d.get(k) or 0)
+        except (TypeError, ValueError):
+            d[k] = 0
+    for k in ("ref_price", "fill_price", "commission", "tax", "slippage", "fee"):
+        try:
+            d[k] = float(d.get(k) or 0)
+        except (TypeError, ValueError):
+            d[k] = 0.0
+    return d
+
+
+def sim_order_put(rec: dict) -> int:
+    c = conn()
+    cur = c.execute(
+        "INSERT INTO sim_order(account_id,as_of,created,code,name,side,qty,ref_price,"
+        "status,source,need_human,human_reason,reason,note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (int(rec.get("account_id") or 0), str(rec.get("as_of") or ""),
+         str(rec.get("created") or dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+         str(rec.get("code") or ""), str(rec.get("name") or ""),
+         str(rec.get("side") or "buy"), int(rec.get("qty") or 0),
+         float(rec.get("ref_price") or 0), str(rec.get("status") or "pending_confirm"),
+         str(rec.get("source") or "auto"), 1 if rec.get("need_human") else 0,
+         str(rec.get("human_reason") or ""), str(rec.get("reason") or ""),
+         str(rec.get("note") or "")))
+    c.commit()
+    return int(cur.lastrowid or 0)
+
+
+_ORDER_PATCHABLE = {"status", "decided", "decided_by", "fill_price", "fill_qty",
+                    "commission", "tax", "slippage", "fee", "filled_at", "note",
+                    "qty", "human_reason", "need_human"}
+
+
+def sim_order_update(oid: int, patch: dict) -> int:
+    """按白名单更新委托。白名单是必要的：account_id / code / side 改了
+    就等于「同一张单换了标的」，成交历史会跟委托对不上。"""
+    kv = {k: v for k, v in (patch or {}).items() if k in _ORDER_PATCHABLE}
+    if not kv:
+        return 0
+    sql = "UPDATE sim_order SET " + ",".join("%s=?" % k for k in kv) + " WHERE id=?"
+    cur = conn().execute(sql, tuple(kv.values()) + (int(oid),))
+    conn().commit()
+    return int(cur.rowcount or 0)
+
+
+def sim_order_list(account_id: int = 0, status: str = "", limit: int = 200) -> list[dict]:
+    sql = "SELECT %s FROM sim_order WHERE 1=1" % ",".join(_SIM_ORDER_COLS)
+    args: list = []
+    if account_id:
+        sql += " AND account_id=?"
+        args.append(int(account_id))
+    if status:
+        marks = ",".join("?" * len(status.split(",")))
+        sql += " AND status IN (%s)" % marks
+        args.extend(status.split(","))
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(int(limit))
+    return [_sim_order_row(r) for r in conn().execute(sql, tuple(args)).fetchall()]
+
+
+def sim_order_get(oid: int) -> dict:
+    r = conn().execute("SELECT %s FROM sim_order WHERE id=?" % ",".join(_SIM_ORDER_COLS),
+                       (int(oid),)).fetchone()
+    return _sim_order_row(r) if r else {}
+
+
+def sim_fill_put(rec: dict) -> int:
+    c = conn()
+    cur = c.execute(
+        "INSERT INTO sim_fill(account_id,order_id,date,at,code,side,qty,price,amount,"
+        "commission,tax,slippage,fee,note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (int(rec.get("account_id") or 0), int(rec.get("order_id") or 0),
+         str(rec.get("date") or ""),
+         str(rec.get("at") or dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+         str(rec.get("code") or ""), str(rec.get("side") or "buy"),
+         int(rec.get("qty") or 0), float(rec.get("price") or 0),
+         float(rec.get("amount") or 0), float(rec.get("commission") or 0),
+         float(rec.get("tax") or 0), float(rec.get("slippage") or 0),
+         float(rec.get("fee") or 0), str(rec.get("note") or "")))
+    c.commit()
+    return int(cur.lastrowid or 0)
+
+
+def sim_fill_list(account_id: int = 0, limit: int = 500) -> list[dict]:
+    sql = ("SELECT id,account_id,order_id,date,at,code,side,qty,price,amount,"
+           "commission,tax,slippage,fee,note FROM sim_fill")
+    args: list = []
+    if account_id:
+        sql += " WHERE account_id=?"
+        args.append(int(account_id))
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(int(limit))
+    keys = ("id", "account_id", "order_id", "date", "at", "code", "side", "qty",
+            "price", "amount", "commission", "tax", "slippage", "fee", "note")
+    return [dict(zip(keys, r)) for r in conn().execute(sql, tuple(args)).fetchall()]
+
+
+def sim_positions(account_id: int, until: str = "") -> list[dict]:
+    """从成交明细聚合持仓（加权平均成本，费用计入成本）。
+
+    刻意不建持仓表：物化持仓与成交是两份事实，任何一次撮合失败或手工修数
+    都会让它们不一致，而「持仓和成交对不上」这种 bug 极难发现。
+    按 id 顺序重放成交，永远只有一份真相。
+
+    until 非空时只重放该日（含）之前的成交。补算历史净值必须传它：
+    否则拿今天的持仓去估上周的净值，那条曲线会「提前」反映后面才发生的调仓。
+    """
+    sql = ("SELECT code, side, qty, price, fee FROM sim_fill WHERE account_id=?")
+    args: list = [int(account_id)]
+    if until:
+        sql += " AND date<=?"
+        args.append(str(until)[:10])
+    sql += " ORDER BY id"
+    rows = conn().execute(sql, tuple(args)).fetchall()
+    pos: dict[str, dict] = {}
+    for code, side, qty, price, fee in rows:
+        q = int(qty or 0)
+        if q <= 0:
+            continue
+        p = pos.setdefault(code, {"code": code, "qty": 0, "cost": 0.0,
+                                  "realized": 0.0, "fees": 0.0, "bought": 0,
+                                  "sold": 0})
+        p["fees"] += float(fee or 0)
+        px = float(price or 0)
+        if side == "buy":
+            old = p["qty"] * p["cost"]
+            p["qty"] += q
+            p["bought"] += q
+            p["cost"] = (old + q * px + float(fee or 0)) / p["qty"] if p["qty"] else 0.0
+        else:
+            sq = min(q, p["qty"])
+            if sq > 0:
+                p["realized"] += sq * (px - p["cost"]) - float(fee or 0)
+                p["qty"] -= sq
+                p["sold"] += sq
+                if p["qty"] == 0:
+                    p["cost"] = 0.0
+    return [v for v in pos.values() if v["qty"] > 0]
+
+
+def sim_nav_put(rec: dict) -> None:
+    """按 (account_id, date) upsert：同一天重跑撮合只更新，不叠加。"""
+    conn().execute(
+        "INSERT INTO sim_nav(account_id,date,total,cash,mv,nav,bench_nav,pnl,pnl_pct,"
+        "positions,at) VALUES(?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(account_id,date) DO UPDATE SET total=excluded.total,cash=excluded.cash,"
+        "mv=excluded.mv,nav=excluded.nav,bench_nav=excluded.bench_nav,pnl=excluded.pnl,"
+        "pnl_pct=excluded.pnl_pct,positions=excluded.positions,at=excluded.at",
+        (int(rec.get("account_id") or 0), str(rec.get("date") or ""),
+         float(rec.get("total") or 0), float(rec.get("cash") or 0),
+         float(rec.get("mv") or 0), float(rec.get("nav") or 0),
+         float(rec.get("bench_nav") or 0), float(rec.get("pnl") or 0),
+         float(rec.get("pnl_pct") or 0), int(rec.get("positions") or 0),
+         str(rec.get("at") or dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"))))
+    conn().commit()
+
+
+def sim_nav_list(account_id: int, limit: int = 500) -> list[dict]:
+    keys = ("date", "total", "cash", "mv", "nav", "bench_nav", "pnl", "pnl_pct",
+            "positions")
+    rows = conn().execute(
+        "SELECT date,total,cash,mv,nav,bench_nav,pnl,pnl_pct,positions FROM sim_nav "
+        "WHERE account_id=? ORDER BY date DESC LIMIT ?",
+        (int(account_id), int(limit))).fetchall()
+    out = [dict(zip(keys, r)) for r in rows]
+    out.reverse()
+    return out
+
+
+def sim_nav_last(account_id: int) -> dict:
+    r = conn().execute(
+        "SELECT date,total,cash,mv,nav,bench_nav,pnl,pnl_pct,positions FROM sim_nav "
+        "WHERE account_id=? ORDER BY date DESC LIMIT 1", (int(account_id),)).fetchone()
+    if not r:
+        return {}
+    keys = ("date", "total", "cash", "mv", "nav", "bench_nav", "pnl", "pnl_pct", "positions")
+    return dict(zip(keys, r))
+
+
+def sim_decision_put(rec: dict) -> int:
+    """决策审计只保留最近 2000 条/账户 —— 它是过程记录，不是长期资产。"""
+    c = conn()
+    aid = int(rec.get("account_id") or 0)
+    cur = c.execute(
+        "INSERT INTO sim_decision(account_id,as_of,at,kind,payload) VALUES(?,?,?,?,?)",
+        (aid, str(rec.get("as_of") or ""),
+         str(rec.get("at") or dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+         str(rec.get("kind") or "plan"),
+         json.dumps(rec.get("payload") or {}, ensure_ascii=False, default=_jsonable)))
+    c.execute("DELETE FROM sim_decision WHERE account_id=? AND id NOT IN "
+              "(SELECT id FROM sim_decision WHERE account_id=? ORDER BY id DESC LIMIT 2000)",
+              (aid, aid))
+    c.commit()
+    return int(cur.lastrowid or 0)
+
+
+def sim_decision_list(account_id: int, limit: int = 60, kind: str = "") -> list[dict]:
+    sql = "SELECT id,as_of,at,kind,payload FROM sim_decision WHERE account_id=?"
+    args: list = [int(account_id)]
+    if kind:
+        sql += " AND kind=?"
+        args.append(kind)
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(int(limit))
+    out = []
+    for i, as_of, at, k, payload in conn().execute(sql, tuple(args)).fetchall():
+        try:
+            body = json.loads(payload or "{}")
+        except Exception:
+            body = {}
+        out.append({"id": i, "as_of": as_of, "at": at, "kind": k, "payload": body})
     return out

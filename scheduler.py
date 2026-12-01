@@ -374,6 +374,10 @@ def _go(cfg: dict, trigger: str):
             brief = "、".join(s.get("name", "") for s in steps) + " 完成"
         _record(ok=bool(res.get("ok", not bad)), brief=brief[:120],
                 ms=int((time.time() - t0) * 1000))
+        # 行情已经落库，模拟账户才有「今天的开盘价」可用。放在这里而不是
+        # 另开一个定时器：独立定时可能早于行情入库，会拿昨天的数据算今天的单。
+        if not bad:
+            _sim_cycle()
         try:
             import store
             if bad:
@@ -398,6 +402,40 @@ def _go(cfg: dict, trigger: str):
         _running = False
         # 跑完立刻作废「落后几天」的缓存，下一次 tick 按新数据重新判断
         _LAG.update(at=0.0, lag=0)
+
+
+def _sim_cycle() -> None:
+    """行情更新完成后跑一轮模拟账户：**先撮合上一批，再生成新一批**。
+
+    顺序不能反。反过来会拿「还没成交的旧持仓」去算新目标：
+    账户还是空仓，于是又生成一批买单，第二天两批一起成交，仓位直接翻倍。
+    这类 bug 在页面上表现为「净值突然跳一下」，很难联想到调度顺序。
+
+    撮合用今天的数据日开盘价，因此 T 日生成的委托在 T+1 收盘后成交 ——
+    比真实盘晚一天，但价格是真实的 T+1 开盘价，不是估算。
+    """
+    try:
+        import simtrade
+        if not simtrade.store.sim_account_list():
+            return
+        m = simtrade.auto_match_all()
+        p = simtrade.auto_plan_all()
+        import store
+        store.log("scheduler",
+                  "模拟账户：撮合 %d 笔、未成交 %d 笔；%d 个账户生成委托、待确认 %d 笔"
+                  % (m.get("filled") or 0, m.get("expired") or 0,
+                     p.get("planned") or 0, p.get("need_human") or 0),
+                  level="info", act="sim",
+                  detail="；".join("%s：%s" % (x.get("name"),
+                                              x.get("error") or ("%d 笔" % (x.get("orders") or 0)))
+                                  for x in (p.get("accounts") or []))[:1200])
+    except Exception as e:                              # noqa: BLE001
+        try:
+            import store
+            store.log("scheduler", "模拟账户自动交易失败：%s" % e, level="error", act="sim",
+                      detail=str(e)[:800])
+        except Exception:
+            pass
 
 
 def _tick():
