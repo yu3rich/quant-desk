@@ -338,7 +338,7 @@ def tick(aid: int, now: dt.datetime | None = None) -> dict:
         if not (px <= target or low_zone or tail):
             continue
         qty = _i(r.get("qty"))
-        why = ("尾盘 %.0f 分强制买回" % (TAIL_AT // 60) if tail
+        why = ("%d:%02d 后无条件买回" % (TAIL_AT // 60, TAIL_AT % 60) if tail
                else "现价 %.2f %s" % (px, "低于卖出价 %.0f%%" % (BUYBACK_DIP * 100)
                                       if px <= target else "回到当日区间低位"))
         res = _do_buyback(a, r, qty, px, today, now, tail, why)

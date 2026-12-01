@@ -9,6 +9,7 @@
   5. 快照不是今天的就整轮跳过（用历史价做今天的T = 白送收益）
   6. 每票每日轮数上限（防止参数配错时来回刷单）
   7. 深度体检结论只单向影响下单（负面 → 补卖单，正面不动）
+  8. 快照落盘必须带 prev_close（缺了它做T 永远不触发，而页面看不出来）
 
 全部用桩件，不联网、不调 LLM。
 """
@@ -344,6 +345,39 @@ def test_deep_sell():
     _clean()
 
 
+def test_spot_prev_close():
+    print("\n[快照落盘必须带 prev_close]")
+    import pathlib
+    import shutil
+    import tempfile
+
+    import spot
+    check("prev_close" in spot.FIELDS, "FIELDS 里有 prev_close")
+    # 真跑一遍写盘再读回：这个字段曾经只出现在 _fetch_chunk 的返回值里，
+    # 被 FIELDS 过滤掉，于是 load() 读到的昨收恒为 0，做T 的
+    # `if px <= 0 or prev <= 0: continue` 把每一只票都跳过。
+    tmp = pathlib.Path(tempfile.mkdtemp())
+    old = (spot.SPOT_CSV, spot.SPOT_META, spot._fetch_chunk, spot._codes)
+    row = {"name": "X", "price": "10.26", "pct": "0.29", "prev_close": "10.23",
+           "open": "10.12", "high": "10.26", "low": "10.03", "volume": "1",
+           "amount": "1", "turnover": "1", "time": "20261201103000"}
+
+    def _fetch(keys):
+        return {k[-6:]: {"code": k[-6:], **row} for k in keys}
+
+    spot.SPOT_CSV, spot.SPOT_META = tmp / "spot.csv", tmp / "spot.json"
+    spot._fetch_chunk, spot._codes = _fetch, lambda: ["600000"]
+    try:
+        r = spot.refresh()
+        check(r.get("ok"), "刷新成功")
+        got = (spot.load() or {}).get("600000") or {}
+        check(spot._f(got.get("prev_close")) == 10.23,
+              "写盘再读回，昨收没丢（实际 %r）" % got.get("prev_close"))
+    finally:
+        spot.SPOT_CSV, spot.SPOT_META, spot._fetch_chunk, spot._codes = old
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_params_default():
     print("\n[新参数默认值：盘中做T 默认关，深度体检默认开]")
     d = simtrade.PARAM_DEFAULT
@@ -378,6 +412,7 @@ def main():
         test_intraday_match()
         test_rank_source()
         test_deep_sell()
+        test_spot_prev_close()
         test_params_default()
     finally:
         _clean()

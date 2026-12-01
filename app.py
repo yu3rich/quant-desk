@@ -174,9 +174,10 @@ def lan_urls(port: int) -> list[str]:
 def _local_spot_qmap() -> tuple[dict, str]:
     """本地行情快照 -> 与 spot.prev_closes 同结构（不联网）。
 
-    spot.csv 由盘中每 4 秒刷新，字段有 price/pct/time，但没有 prev_close；
-    这里用 price/(1+pct/100) 反推昨收。盘后 qdate == 最新 bar 日时直接用现价，
-    与原来调腾讯接口的口径一致。没有快照就返回空，调用方回退后复权并标注来源。
+    spot.csv 由盘中每 4 秒刷新，现在带 prev_close（腾讯字段 4 的真实昨收）。
+    老快照没有这一列，用 price/(1+pct/100) 反推兜底 —— 反推值受 pct 两位小数
+    四舍五入影响，只在缺列时用。盘后 qdate == 最新 bar 日时直接用现价，与原来
+    调腾讯接口的口径一致。没有快照就返回空，调用方回退后复权并标注来源。
     """
     out: dict[str, dict] = {}
     at = ""
@@ -185,7 +186,9 @@ def _local_spot_qmap() -> tuple[dict, str]:
         for code, r in (spot.load() or {}).items():
             px = spot._f(r.get("price"))
             pct = spot._f(r.get("pct"))
-            pc = px / (1 + pct / 100.0) if px > 0 and pct > -99.9 else 0.0
+            pc = spot._f(r.get("prev_close"))
+            if pc <= 0 and px > 0 and pct > -99.9:
+                pc = px / (1 + pct / 100.0)
             if px <= 0 and pc <= 0:
                 continue
             tm = str(r.get("time") or "")

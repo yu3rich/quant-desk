@@ -27,7 +27,11 @@ DATA.mkdir(parents=True, exist_ok=True)
 SPOT_CSV = DATA / "spot.csv"
 SPOT_META = DATA / "spot.json"
 UNIVERSE = DATA / "universe.csv"
-FIELDS = ["code", "name", "price", "pct", "open", "high", "low",
+# prev_close 必须落盘：_fetch_chunk 一直在抓腾讯的字段 4（真实昨收），但早先没有
+# 写进 FIELDS，于是 load() 读回来永远是空。盘中做T（simintraday）要靠昨收算「相对
+# 昨收的日内位置」、盘中撮合要靠昨收判断涨跌停，缺了它这两处会静默跳过每一只票 ——
+# 页面只表现为「做T 从来没触发过」，看不出是数据缺列。
+FIELDS = ["code", "name", "price", "pct", "prev_close", "open", "high", "low",
           "volume", "amount", "turnover", "time"]
 HEADERS = {"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"}
 
