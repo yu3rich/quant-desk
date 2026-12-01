@@ -119,7 +119,7 @@ test("模拟账户：决策表每行单元格数必须等于表头列数", async
     await ctx.window.simLoad(3);
     const d = ctx.window.document;
     const tables = [...d.querySelectorAll('[data-panel="target"] table')];
-    assert.ok(tables.length >= 3, "目标持仓面板应有持仓/决策/委托三张表");
+    assert.ok(tables.length >= 3, "模拟账户面板应有持仓/决策/委托三张表");
     for (const t of tables) {
       const { head, rows } = cellCounts(t);
       for (const n of rows) {
@@ -160,6 +160,119 @@ test("模拟账户：待确认卡片在 hybrid 模式且有挂起单时可见", 
     assert.equal(d.querySelectorAll("#simPendBody tr").length, 1, "待确认 1 行");
     // 理由要全展开（闸门可能命中多条，截断会让人只看第一条就批准）
     assert.match(d.querySelector("#simPendBody").textContent, /空仓首次建仓/);
+  } finally {
+    close(ctx);
+  }
+});
+
+/* ---------------- AI 复核（下单复核 / 持仓复查 / 做T） ---------------- */
+
+test("模拟账户：AI 三个开关能回填，且提交时带嵌套 llm 而不是被拍平", async () => {
+  const acc = JSON.parse(JSON.stringify(ACCOUNT));
+  acc.params.llm = { check: true, positions: false, t0: true };
+  const ov = { ...JSON.parse(JSON.stringify(OVERVIEW)), current: acc, accounts: [acc] };
+  const ctx = makePage({ api: (u) => (u.includes("/api/sim/overview") ? ov : { ok: true }) });
+  try {
+    await ctx.window.simLoad(3);
+    const d = ctx.window.document;
+    assert.equal(d.querySelector("#simLlmCheck").checked, true, "下单复核应回显勾选");
+    assert.equal(d.querySelector("#simLlmPos").checked, false, "持仓复查应回显未勾选");
+    assert.equal(d.querySelector("#simLlmT0").checked, true, "做T建议应回显勾选");
+    // 后端对 params.llm 做二级合并，所以前端必须一直传三个键；
+    // 漏传会让「只改一个开关」把另外两个重置成默认（关闭）。
+    // 这里逐个取值比较而不是 deepEqual：jsdom 里造出来的对象跟 Node 不是同一个
+    // realm，原型不同会让 deepStrictEqual 在值完全相同时也判失败。
+    const llm = ctx.window.simFormNums().params.llm;
+    assert.equal(typeof llm, "object", "params.llm 必须是嵌套对象，不能被拍平成 params.llm_check");
+    assert.deepEqual([llm.check, llm.positions, llm.t0], [true, false, true],
+      "三个开关要各自带上自己的值");
+    assert.equal(Object.keys(llm).length, 3, "只该有 check/positions/t0 三个键");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("模拟账户：持仓复查结果画成一行一只，且清仓/减仓有区分", async () => {
+  const ctx = makePage({ api: apiFor });
+  try {
+    ctx.window.simAiRender("positions", {
+      ok: true, model: "deepseek-v4-flash",
+      items: {
+        "600000": { action: "hold", reason: "银行权重 1.1%，低于行业上限，无需动" },
+        "000001": { action: "trim", reason: "同行业已占 9.8%，接近上限", trigger: "行业集中度" },
+        "300750": { action: "exit", reason: "跌破成本 8%，且模型排名掉出前 20" },
+      },
+    });
+    const d = ctx.window.document;
+    const rows = d.querySelectorAll("#simAiSum .sim-ai-row");
+    assert.equal(rows.length, 3, "三只票三行");
+    const txt = d.querySelector("#simAiSum").textContent;
+    assert.match(txt, /持仓复查/, "标题要说明只出建议、不会自动下单");
+    assert.match(txt, /持有/, "hold 显示持有");
+    assert.match(txt, /减仓/, "trim 显示减仓");
+    assert.match(txt, /清掉/, "exit 显示清掉");
+    assert.match(txt, /行业集中度/, "触发原因要带上");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("模拟账户：做T建议只对 action=t0 的票给价位，且显示可卖股数", async () => {
+  const ctx = makePage({ api: apiFor });
+  try {
+    ctx.window.simAiRender("t0", {
+      ok: true,
+      items: {
+        "600000": { action: "t0", sell_above: 10.86, buy_below: 10.62, avail: 500,
+                    reason: "早盘冲高到日内高点附近" },
+        "000001": { action: "none", reason: "振幅 1.2%，做T空间不够覆盖成本" },
+      },
+    });
+    const d = ctx.window.document;
+    const rows = [...d.querySelectorAll("#simAiSum .sim-ai-row")];
+    assert.equal(rows.length, 2);
+    assert.match(rows[0].textContent, /可做 T/);
+    assert.match(rows[0].textContent, /10\.86/, "卖价");
+    assert.match(rows[0].textContent, /10\.62/, "买价");
+    assert.match(rows[0].textContent, /500/, "可卖股数（T+1 现算，不是持仓总量）");
+    assert.match(rows[1].textContent, /不动/, "不该做T的票不能显示价位");
+    assert.doesNotMatch(rows[1].textContent, /卖 ≥/, "不动就不给价位");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("模拟账户：决策摘要带上 AI 复核只数与建议不买数", async () => {
+  const ov = JSON.parse(JSON.stringify(OVERVIEW));
+  const plan = ov.decisions.find((x) => x.kind === "plan");
+  plan.payload.llm = {
+    ok: true, model: "deepseek-v4-flash",
+    items: { "300750": { verdict: "keep", reason: "排名第 1，仓位仅 4%" },
+             "600000": { verdict: "drop", reason: "银行行业已占 10%，敞口叠加" } },
+  };
+  const ctx = makePage({ api: (u) => (u.includes("/api/sim/overview") ? ov : { ok: true }) });
+  try {
+    await ctx.window.simLoad(3);
+    const sum = ctx.window.document.querySelector("#simDecSum").textContent;
+    // 不写「通过 2 只」——只判断边界票，说「全部通过」会让人误以为全量复核过
+    assert.match(sum, /AI 复核/, "摘要要有 AI 复核结论");
+    assert.match(sum, /建议不买/, "要显示被否掉的只数");
+    assert.match(sum, /已转待确认/, "否掉不等于删单，要说清去了哪");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("模拟账户：AI 复核失败时摘要给出原因而不是静默", async () => {
+  const ov = JSON.parse(JSON.stringify(OVERVIEW));
+  const plan = ov.decisions.find((x) => x.kind === "plan");
+  plan.payload.llm = { ok: false, error: "TimeoutError: 90s" };
+  const ctx = makePage({ api: (u) => (u.includes("/api/sim/overview") ? ov : { ok: true }) });
+  try {
+    await ctx.window.simLoad(3);
+    const sum = ctx.window.document.querySelector("#simDecSum").textContent;
+    assert.match(sum, /AI 复核未完成/, "失败要说出来，否则委托少了会被当成模型没选中");
+    assert.match(sum, /TimeoutError/, "带上错误类型方便定位");
   } finally {
     close(ctx);
   }

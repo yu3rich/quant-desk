@@ -81,7 +81,7 @@
         </button>
         <button class="tab nav-item" data-tab="target">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 13h12M3.5 10.5V6M7 10.5V3.5M10.5 10.5V7.5M14 10.5V5"/></svg>
-          <span>目标持仓</span>
+          <span>模拟账户</span>
         </button>
       </div>
       <div class="nav-group">
@@ -660,7 +660,7 @@
     </section>
 
 
-    <!-- ===================== 目标持仓 ===================== -->
+    <!-- ===================== 模拟账户（模拟盘） ===================== -->
     <section class="panel" data-panel="target">
       <!-- ===== 账户栏 ===== -->
       <div class="card">
@@ -840,62 +840,22 @@
           <label><input type="checkbox" id="simGExit"> 清仓某只抛给人</label>
           <label><input type="checkbox" id="simGNew"> 新开仓抛给人</label>
         </div>
-      </div>
-
-      <!-- ===== 手动差额单预览（保留原能力，默认折叠） ===== -->
-      <details class="card sim-fold">
-        <summary>手动差额单预览 <span class="hint">不落委托，只算给你看</span></summary>
-        <div class="tg-form">
-          <label class="field"><span>总资产（元）</span><input id="tgCapital" type="number" min="0" step="1000" value="0" data-tip="填 0 表示用账本里的总资产"></label>
-          <label class="field"><span>权重方式</span>
-            <select id="tgMode">
-              <option value="equal">等权</option>
-              <option value="score">打分加权</option>
-              <option value="vol_target">波动率倒数</option>
-              <option value="risk_fixed">固定风险预算</option>
-              <option value="rp">风险平价</option>
-              <option value="hrp">层次风险平价</option>
-              <option value="kelly">分数 Kelly</option>
-            </select>
-          </label>
-          <label class="field"><span>单票上限 %</span><input id="tgMaxW" type="number" min="1" max="100" step="1" value="12"></label>
-          <label class="field"><span>单行业上限 %</span><input id="tgIndCap" type="number" min="5" max="100" step="5" value="30"></label>
-          <label class="field"><span>换手上限 %</span><input id="tgTurn" type="number" min="0" max="200" step="10" value="60"></label>
-          <label class="field"><span>单笔风险 %</span><input id="tgRisk" type="number" min="0.1" max="10" step="0.1" value="1"
-            data-tip="固定风险预算用；也是实盘体检里风险预算的基准"></label>
-          <label class="field"><span>ATR 倍数</span><input id="tgAtr" type="number" min="1" max="5" step="0.5" value="2"
-            data-tip="2×ATR 作为波动参考距离，不是止损指令"></label>
-          <label class="field"><span>Topk</span><input id="tgTopk" type="number" min="0" max="100" step="1" value="0"
-            data-tip="Topk-Drop 的目标持仓数；0 表示按候选数"></label>
-          <label class="field"><span>每日换手只数</span><input id="tgDrop" type="number" min="0" max="50" step="1" value="0"
-            data-tip="Topk-Drop：每天最多换几只；0 表示不启用"></label>
+        <h3 class="sim-sec">AI 复核 <i class="q" tabindex="0" role="button"
+          data-tip-name="AI 复核在做什么"
+          data-tip="只判断边界票：模型排名第一与最后一只、仓位最大的三只、已有异议的。全量判断的边际信息量低，成本却是线性的。结论说「不买」时转成待确认抛给你，不会直接删单——一次误判少买一只，和系统自己决定不买，是两种不同的责任边界。只复核买单：卖单是执行既定目标持仓，拦掉卖单的风险比拦买单大。"
+          aria-label="说明">?</i></h3>
+        <div class="sim-flags">
+          <label><input type="checkbox" id="simLlmCheck"> 下单复核（每轮跑，慢 1~2 分钟）</label>
+          <label><input type="checkbox" id="simLlmPos"> 持仓复查</label>
+          <label><input type="checkbox" id="simLlmT0"> 做T建议（仅盘中）</label>
         </div>
         <div class="btn-row">
-          <button class="btn sec sm" id="btnTgLoad">用最近一次选股</button>
-          <button class="btn sm" id="btnTgRun">生成目标持仓</button>
+          <button class="btn sec sm" id="btnSimAiPos" data-tip="对当前持仓逐只判断该继续持有、减仓还是清掉；只出建议，不生成委托">复查持仓</button>
+          <button class="btn sec sm" id="btnSimAiT0" data-tip="A股T+1只能做反T：先卖底仓、盘中低点买回。只给价位区间，不下单">做T建议</button>
         </div>
-        <div class="tg-sum" id="tgSum">还没有生成。点「用最近一次选股」，或先在选股工作台跑一次。</div>
+        <div class="tg-sum" id="simAiSum"></div>
+      </div>
 
-        <div class="grid2" style="margin-top:12px">
-          <div>
-            <div class="scr-table-head"><div><h3>买入</h3><p class="cap">按成交额降序</p></div><span class="hint" id="tgBuySum"></span></div>
-            <div class="scroll"><table class="pool-table"><thead><tr><th>代码</th><th>名称</th><th class="num">股数</th><th class="num">价格</th><th class="num">金额</th></tr></thead><tbody id="tgBuyBody"></tbody></table></div>
-            <div class="empty" id="tgBuyEmpty">无买入</div>
-          </div>
-          <div>
-            <div class="scr-table-head"><div><h3>卖出</h3><p class="cap">含 T+1 可卖提示</p></div><span class="hint" id="tgSellSum"></span></div>
-            <div class="scroll"><table class="pool-table"><thead><tr><th>代码</th><th>名称</th><th class="num">股数</th><th class="num">价格</th><th class="num">金额</th></tr></thead><tbody id="tgSellBody"></tbody></table></div>
-            <div class="empty" id="tgSellEmpty">无卖出</div>
-          </div>
-        </div>
-
-        <div class="scr-table-head" style="margin-top:12px"><div><h3>全部目标持仓</h3><p class="cap">权重是目标权重，不是当前权重；「不动」表示差额小于最小交易额，为省最低佣金跳过。</p></div></div>
-        <div class="scroll"><table class="pool-table"><thead><tr><th>#</th><th>代码</th><th>名称</th><th>行业</th><th class="num">目标权重</th><th class="num">ATR%</th><th class="num">风险金额</th><th class="num">当前股数</th><th class="num">目标股数</th><th>操作</th><th>说明</th></tr></thead><tbody id="tgBody"></tbody></table></div>
-        <div class="empty" id="tgEmpty">还没有目标持仓</div>
-
-        <div class="scr-table-head" style="margin-top:12px"><div><h3>行业分布</h3><p class="cap">单行业上限按目标金额占比约束；超限会在生成时被压低并回补给其他行业。</p></div></div>
-        <div id="tgIndBody" class="tg-ind"></div>
-      </details>
     </section>
 
     <!-- ===================== 回测总览 ===================== -->
@@ -1898,6 +1858,7 @@
         </div>
         <div class="rt-bar-r">
           <span class="rt-hist" id="rtHist">历史成交 —</span>
+          <button class="btn sec sm" id="btnRtPlan" data-tip="用账本当前持仓 + 最近一次选股生成一份目标持仓计划并存档；「计划-执行偏差」拿它跟真实成交比">生成计划</button>
           <button class="btn sm" id="btnRtSync">同步账户</button>
           <button class="btn sec sm" id="btnRtHist">拉取历史</button>
           <button class="btn sec sm" id="btnRtCfg">账户设置</button>

@@ -39,7 +39,13 @@ import store
 PARAM_DEFAULT = {"mode": "equal", "max_w": 0.10, "ind_cap": 0.30,
                  "turnover_cap": 0.60, "min_trade": 2000, "lot": 100,
                  "cash_floor": 0.03, "topk": 10, "n_drop": 0,
-                 "risk_pct": 0.01, "atr_mult": 2.0, "kelly_scale": 0.25}
+                 "risk_pct": 0.01, "atr_mult": 2.0, "kelly_scale": 0.25,
+                 # AI 复核：三个开关分开，因为它们的代价和风险完全不同
+                 #   check    下单复核（每轮都跑，会拖慢一轮 1~2 分钟）
+                 #   positions 持仓复查（只在手动点的时候跑）
+                 #   t0       做T建议（盘中，只出建议不下单）
+                 # 全部默认关：未配置 LLM 时它们什么也不做，开了也不该是默认态
+                 "llm": {"check": False, "positions": False, "t0": False}}
 
 # 持股偏向：全部映射到现有漏斗/组合参数，不引入新模型
 STYLE_DEFAULT = {"no_industry": [],          # 禁配行业（如 ["银行","房地产"]）
@@ -222,6 +228,15 @@ def update(patch: dict) -> dict:
         if isinstance(patch.get(k), dict):
             body[k] = {**(old.get(k) or {}), **{kk: vv for kk, vv in patch[k].items()
                                                 if kk in allowed}}
+    # params.llm 是嵌套 dict：只传 {check:true} 时，positions / t0 必须沿用旧值。
+    # 顶层合并会把整个 llm 换掉，页面上表现为「开了下单复核，做T建议自己关了」。
+    if isinstance(body.get("params"), dict) and isinstance(patch.get("params"), dict):
+        pl = patch["params"].get("llm")
+        if isinstance(pl, dict):
+            body["params"]["llm"] = {**(PARAM_DEFAULT["llm"]),
+                                     **((old.get("params") or {}).get("llm") or {}),
+                                     **{kk: bool(vv) for kk, vv in pl.items()
+                                        if kk in PARAM_DEFAULT["llm"]}}
     try:
         store.sim_account_put(body)
     except ValueError as e:
@@ -249,6 +264,11 @@ def positions_of(aid: int, date: str = "") -> list[dict]:
     codes = [p["code"] for p in pos]
     pmap = price_map(codes, date)
     names = _names(codes)
+    try:
+        import industry
+        indmap = industry.load_map()
+    except Exception:
+        indmap = {}
     out = []
     for p in pos:
         px = pmap.get(p["code"]) or p["cost"]
@@ -261,6 +281,9 @@ def positions_of(aid: int, date: str = "") -> list[dict]:
                     "pnl": round(mv - cost_amt, 2),
                     "pnl_pct": round((px / p["cost"] - 1) * 100, 2) if p["cost"] > 0 else 0.0,
                     "realized": round(p["realized"], 2), "fees": round(p["fees"], 2),
+                    # 行业要给出去：AI 复核判断「同行业已重仓 / 重复押注」靠的就是它，
+                    # 只给代码和权重的话 LLM 只能瞎猜。
+                    "industry": indmap.get(p["code"], ""),
                     # 模拟盘不区分 T+1 可卖：撮合总是先卖后买，
                     # 当天买入的票当天不会被卖，约束天然成立。
                     "avail": qty})
@@ -522,6 +545,22 @@ def plan(aid: int, as_of: str = "", force: bool = False, record: bool = True) ->
         if not o:
             continue
         orders.append(o)
+    # ---- AI 复核（可选，默认关）----
+    # 只复核**买单**：卖单是执行既定目标持仓（减仓/清仓），LLM 拦卖单的风险
+    # 比拦买单大得多 —— 该减的没减掉，风险是留在账上的。
+    # 结论为 drop 时**转人工确认**，不是直接删单：一次误判少买一只，
+    # 和「系统自己决定不买」是两种完全不同的责任边界。
+    llm_res: dict = {}
+    if (a.get("params") or {}).get("llm", {}).get("check"):
+        try:
+            import simreview
+            llm_res = simreview.review_orders(a, cand,
+                                              [o for o in orders if o["side"] == "buy"],
+                                              cur, as_of)
+            _apply_llm_drop(orders, llm_res)
+        except Exception as e:                         # noqa: BLE001
+            # LLM 挂了不能让整轮调仓失败：主流程照常，只在页面标注「本轮没复核」
+            llm_res = {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:160])}
     if record:
         # 目标权重一并存下：决策表有「目标权重」一列，不存就只能空着或让前端
         # 用「委托股数×参考价/资金」反算 —— 反算出来的数和组合优化给的权重
@@ -549,11 +588,38 @@ def plan(aid: int, as_of: str = "", force: bool = False, record: bool = True) ->
                                                         "need_human": o["need_human"],
                                                         "human_reason": o["human_reason"]}
                                                        for o in orders],
-                                            "auto_mode": a.get("auto_mode")}})
+                                            "auto_mode": a.get("auto_mode"),
+                                            "llm": {k: v for k, v in llm_res.items()
+                                                    if k != "items"} | {"items": llm_res.get("items") or {}}}})
     return {"ok": True, "as_of": as_of, "account": state(aid), "target": res,
             "picks": cand, "orders": orders, "picked": picked,
             "need_human": sum(1 for o in orders if o["need_human"]),
-            "auto_mode": a.get("auto_mode")}
+            "auto_mode": a.get("auto_mode"), "llm": llm_res}
+
+
+def _apply_llm_drop(orders: list[dict], llm_res: dict) -> int:
+    """把 AI 判为 drop 的委托转成待确认，返回转了几笔。
+
+    **不删单**：删掉之后「为什么没买」在页面上就没有任何痕迹了，
+    事后复盘时既看不到模型想买、也看不到 AI 拦了 —— 那是审计黑洞。
+    转成待确认还有个好处：人可以直接批准，AI 的意见变成一次提醒而不是一道闸门。
+
+    只处理 status 还不是 pending_confirm 的：已经是待确认的单不该被覆盖理由
+    （人工模式下的「全部确认」比 AI 的理由更优先，人已经在看了）。
+    """
+    if not (llm_res.get("ok") and not llm_res.get("skipped")):
+        return 0
+    n = 0
+    for o in orders:
+        v = (llm_res.get("items") or {}).get(o["code"]) or {}
+        if v.get("verdict") != "drop" or o.get("status") == "pending_confirm":
+            continue
+        note = "AI 复核建议不买：%s" % (v.get("reason") or "未给理由")
+        store.sim_order_update(o["id"], {"status": "pending_confirm", "need_human": 1,
+                                         "human_reason": note})
+        o["status"], o["need_human"], o["human_reason"] = "pending_confirm", 1, note
+        n += 1
+    return n
 
 
 def _ctx(a: dict, st: dict, res: dict, picked: dict, as_of: str) -> dict:

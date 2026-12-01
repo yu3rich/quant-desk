@@ -2009,36 +2009,30 @@ def factors_api():
         return fail(e)
 
 
-@app.route("/api/portfolio", methods=["GET", "POST"])
-def portfolio_api():
-    """目标持仓：等权/打分加权 + 单票/行业上限 + 差额头寸 + 成本估算。"""
+
+@app.route("/api/plan/generate", methods=["POST"])
+def plan_generate():
+    """按「账本当前持仓 + 最近一次落盘候选」生成一份目标持仓计划并存档。
+
+    这是原「目标持仓」试算器**唯一还在被使用**的能力：实盘页的「计划-执行偏差」
+    要拿一份计划去跟之后的真实成交比对。试算页面删掉后，入口挪到实盘页，
+    免得 plan 表从此没人写、那张卡永久空白。
+    """
     try:
-        if request.method == "GET":
-            cur_list, ov = portfolio.current_positions()
-            # 前端要显示「账本持仓 N 只」，以前只返回了 day/total/mv/cash，
-            # 于是那行永远是「0 只」。
-            cur = dict(ov or {})
-            cur["positions"] = len(cur_list or [])
-            return jsonify({"ok": True, "config": portfolio.cfg(), "current": cur})
-        b = request.get_json(silent=True) or {}
-        if str(b.get("action") or "") == "config":
-            return jsonify(portfolio.save(b.get("config") or {}))
-        picks = b.get("picks") or LAST_RUN.get("rows") or []
+        picks = LAST_RUN.get("rows") or []
         if not picks:
-            # 没有本次运行结果时，退回最近一个落盘批次（重启后也能算）
-            try:
-                last = review.picks_log(limit=1)
-                batches = last.get("batches") or []
-                if batches:
-                    picks = batches[0].get("picks") or []
-                    picks = [{"code": x["code"], "name": x["name"],
-                              "industry": x["industry"], "score": x.get("score"),
-                              "close_real": x.get("rec_real") or x.get("rec_close")}
-                             for x in picks]
-            except Exception:
-                picks = []
-        return jsonify(portfolio.target(picks, capital=float(b.get("capital") or 0),
-                                        patch=b.get("config") or None))
+            last = review.picks_log(limit=1)
+            for b in (last.get("batches") or [])[:1]:
+                picks = [{"code": x["code"], "name": x["name"],
+                          "industry": x["industry"], "score": x.get("score"),
+                          "close_real": x.get("rec_real") or x.get("rec_close")}
+                         for x in (b.get("picks") or [])]
+        if not picks:
+            return jsonify({"ok": False,
+                            "error": "还没有选股结果，先去「选股工作台」跑一次"})
+        # capital=0：用账本里的总资产；current=None：用最近一份账本持仓
+        r = portfolio.target(picks, capital=0, save_plan=True)
+        return jsonify(r)
     except Exception as e:
         return fail(e)
 
@@ -2046,7 +2040,7 @@ def portfolio_api():
 # --------------------------------------------------------------------------
 # 模拟账户（sim_*）：多账户自动交易 + 人工干预
 #
-# 与 /api/portfolio 的区别：那个算「一次目标持仓」，这里管「一个持续存在的账户」。
+# 原来是「目标持仓」页的一次性试算（/api/portfolio），现在收敛成账户体系：
 # 所有写操作都落 sim_* 表，不碰实盘账本，也不 import emtlink 的下单接口。
 # --------------------------------------------------------------------------
 
@@ -2139,6 +2133,66 @@ def sim_nav():
     try:
         b = request.get_json(silent=True) or {}
         return jsonify(simtrade.nav_update(int(b.get("id") or 0), str(b.get("date") or "")))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/sim/review", methods=["POST"])
+def sim_review():
+    """AI 复核：scope=positions 持仓复查 / scope=t0 做T建议。
+
+    这两个都**只出建议，不生成委托**：持仓复查说要清仓，也只是在页面上标出来，
+    真正的减仓要等下一轮 plan 按目标持仓生成。做 T 更是只给价位区间。
+
+    做 T 必须盘中才有意义：A 股 T+1，只能「反 T」（先卖底仓、尾盘买回）。
+    开盘前快照里 price 是昨收、open/high/low 全是 0，那种数据算不出任何东西，
+    所以这里显式拒绝，而不是拿昨收价硬编一个建议出来。
+    """
+    try:
+        b = request.get_json(silent=True) or {}
+        aid = int(b.get("id") or 0)
+        scope = str(b.get("scope") or "positions")
+        a = store.sim_account_get(aid)
+        if not a:
+            return jsonify({"ok": False, "error": "账户不存在"})
+        import simreview
+        pos = simtrade.positions_of(aid)
+        as_of = store.data_day()
+        if scope != "t0":
+            return jsonify(simreview.review_positions(a, pos, as_of))
+        # ---- 做 T ----
+        import spot
+        q = spot.load() or {}
+        if not q:
+            return jsonify({"ok": False, "error": "还没有实时快照，先在数据中枢刷新一次"})
+        day = str((q.get(next(iter(q))) or {}).get("time") or "")[:8]
+        if not day or day < as_of.replace("-", ""):
+            # 快照比数据日旧：拿它算做 T 等于用过期价
+            return jsonify({"ok": False, "error": "实时快照未更新到 %s，暂不做做T判断" % as_of})
+        # 可卖量按 T+1：当日买入的部分不能卖，只认昨日及以前的净持仓
+        cur = store.conn()
+        for p in pos:
+            r = cur.execute(
+                "SELECT COALESCE(SUM(CASE WHEN side='buy' THEN qty ELSE -qty END),0) "
+                "FROM sim_fill WHERE account_id=? AND code=? AND date<?",
+                (aid, p["code"], as_of)).fetchone()
+            p["avail"] = max(0, int(r[0] or 0))
+        quotes = {}
+        for p in pos:
+            s = q.get(p["code"]) or {}
+            try:
+                quotes[p["code"]] = {"price": float(s.get("price") or 0),
+                                     "open": float(s.get("open") or 0),
+                                     "high": float(s.get("high") or 0),
+                                     "low": float(s.get("low") or 0),
+                                     "pct": float(s.get("pct") or 0)}
+            except Exception:
+                continue
+        # open<=0 说明当天还没有盘中数据（开盘前/停牌），做 T 无从谈起
+        if not any(v.get("open", 0) > 0 for v in quotes.values()):
+            return jsonify({"ok": False,
+                            "error": "实时快照里没有盘中数据（未开盘或未更新），做T建议只在盘中有效"})
+        return jsonify(simreview.t0_hint(a, pos, quotes, as_of))
     except Exception as e:
         return fail(e)
 

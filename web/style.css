@@ -2140,14 +2140,6 @@ input[type=date]:focus::-webkit-calendar-picker-indicator{opacity:1}
 .tg-sum{font-size:var(--fs-2);color:var(--ink2);line-height:1.9;padding:8px 12px;border-radius:9px;
   background:var(--inset);border:1px solid var(--line2)}
 .tg-sum b{color:var(--ink);font-weight:650}
-.tg-ind{display:flex;flex-direction:column;gap:4px;margin-top:4px}
-.tg-ind-row{display:grid;grid-template-columns:104px 1fr 52px;align-items:center;gap:8px;
-  font-size:var(--fs-2)}
-.tg-ind-k{color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.tg-ind-bar{height:9px;border-radius:5px;background:var(--canvas);overflow:hidden}
-.tg-ind-bar i{display:block;height:100%;border-radius:5px;
-  background:linear-gradient(90deg,#9dc0f5,var(--blue));transition:width .35s cubic-bezier(.22,.8,.28,1)}
-.tg-ind-row b{text-align:right;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums}
 
 /* ---------- 因子体检 ---------- */
 .fc-sum{font-size:var(--fs-2);color:var(--ink2);line-height:1.8;padding:8px 12px;border-radius:9px;
@@ -2267,8 +2259,7 @@ input[type=date]:focus::-webkit-calendar-picker-indicator{opacity:1}
 @media (max-width:900px){
   .attr-wrap{grid-template-columns:1fr}
   .tg-form .field{flex:1 1 45%}
-  .tg-ind-row{grid-template-columns:78px 1fr 46px}
-  .fc-table th:nth-child(2),.fc-table td:nth-child(2){display:none}
+    .fc-table th:nth-child(2),.fc-table td:nth-child(2){display:none}
 }
 
 /* ================= 数字排印 =================
@@ -2347,15 +2338,16 @@ th.num,td.num,.num{text-align:right}
 /* 理由列：闸门可能命中多条，全展开而不是截断——截断会让人只看第一条就批准 */
 .sim-why{max-width:280px;line-height:1.5;color:var(--ink2);font-size:var(--fs-1)}
 .sim-why b{color:var(--amber);font-weight:600}
-/* 折叠卡片：summary 去掉默认三角，换成右侧提示 */
-.sim-fold>summary{cursor:pointer;font-size:var(--fs-3);font-weight:650;color:var(--ink);
-  padding:2px 0;list-style:none;display:flex;align-items:center;gap:8px}
-.sim-fold>summary::-webkit-details-marker{display:none}
-.sim-fold>summary::before{content:"▸";color:var(--ink3);font-size:var(--fs-2);
-  transition:transform .15s}
-.sim-fold[open]>summary::before{transform:rotate(90deg)}
-.sim-fold[open]>summary{margin-bottom:8px}
 /* 空仓/未运行时的提示条：比一行灰字更容易被看见，但不用整屏遮罩 */
 .sim-note{font-size:var(--fs-2);color:var(--ink2);line-height:1.8;padding:8px 12px;
   border-radius:9px;background:var(--inset);border:1px solid var(--line);margin-top:8px}
 .sim-note b{color:var(--ink)}
+
+/* AI 复核结果：一行一只票，动作胶囊 + 理由。理由 flex 换行而不是截断 ——
+   只给动作不给理由的话，人还是得自己再判断一遍，等于没做。 */
+.sim-ai-head{font-size:var(--fs-2);font-weight:600;color:var(--ink2);margin:8px 0 4px}
+.sim-ai-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;padding:4px 0;
+  border-top:1px solid var(--line);font-size:var(--fs-2)}
+.sim-ai-row b{font-variant-numeric:tabular-nums;color:var(--ink)}
+.sim-ai-why{color:var(--ink2);flex:1 1 240px;line-height:1.5;min-width:0}
+.sim-ai-px{color:var(--ink2);font-variant-numeric:tabular-nums lining-nums}

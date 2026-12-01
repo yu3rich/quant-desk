@@ -1996,7 +1996,7 @@ function rtRiskPaint(b) {
       (dev.planned_buy || 0) + "/" + (dev.planned_sell || 0) + "，实际 " +
       (dev.done_buy || 0) + "/" + (dev.done_sell || 0);
   } else {
-    plan = "计划-执行 · 还没有目标持仓计划；在「目标持仓」生成一次后，这里会对比计划与实际成交。";
+    plan = "计划-执行 · 还没有目标持仓计划；点右上角「生成计划」后，这里会对比计划与实际成交。";
   }
 
   box.innerHTML = kpi + chart + '<div class="rt-plan">' + plan + "</div>";
@@ -2157,6 +2157,20 @@ function rtVs(b) {
 }
 
 /* ---- 动作 ---- */
+/** 生成一份目标持仓计划存档（实盘「计划-执行偏差」的对照基准）。
+ *  原「目标持仓」页的试算器已删，这个能力搬到这里：不带表单，
+ *  直接用账本持仓 + 最近一次选股，避免又长出一套并行的参数口径。 */
+async function rtPlanGen() {
+  const btn = $("#btnRtPlan");
+  if (btn) { btn.disabled = true; btn.textContent = "生成中…"; }
+  const r = await post("/api/plan/generate", {});
+  if (btn) { btn.disabled = false; btn.textContent = "生成计划"; }
+  if (!r || !r.ok) { toast((r && r.error) || "生成失败", "warn"); return; }
+  toast("计划已存档：目标 " + (r.n_target || 0) + " 只 · 买入 " +
+    fmtMoney(r.buy_amount) + " · 卖出 " + fmtMoney(r.sell_amount), "ok");
+  rtLoad();      // 立刻回读，让「计划-执行偏差」那一行跟着更新
+}
+
 async function rtSync() {
   const st = RT.data && RT.data.status;
   if (st && !st.configured) { rtCfgOpen(); return; }
@@ -5166,21 +5180,21 @@ const ABOUT_DOC = [
         "打开**数据中枢 → 数据链**，看四段数据（名单 / 日线 / 估值 / 快照）是否都到「应到交易日」；缺哪段就点哪段的刷新。",
         "进**选股工作台**，确认候选范围与 TopN，点「开始选股」，等右上角状态灯转完。",
         "在候选榜点任意一行的名称，跳到**单股分析**，看因子分位、多空辩论与风险参考位。",
-        "去**目标持仓**填总资产、选一种权重方式，生成差额单（只算不报）。",
+        "进**模拟账户**点「新建账户」，从纯现金起步；之后每天收盘后自动选股、次日开盘撮合，净值曲线自己长出来。",
         "有实盘账户时，进**实盘复盘**点「同步账户」拉一次快照；体检与日记从那天起才有数据。"
       ] },
       { note: "本工具**全程不下单**：不引入任何下单或撤单接口。实盘只读取资金、持仓、委托与成交，任何按钮都不会提交委托。" }
     ]
   },
   {
-    id: "map", title: "页面地图", tag: "15 页",
+    id: "map", title: "页面地图", tag: "16 页",
     blocks: [
       { p: "左侧导航按用途分五组，每页只做一件事。下面的顺序就是推荐的使用顺序。" },
       { h: "研究" },
       { kv: [
         ["选股工作台", "候选范围 + 参数 → 24 因子 → 模型打分 → 漏斗 → 行业上限 → 候选榜。上方三栏是本期候选与参数、行业分布、T+N 后验；下方左侧候选榜、右侧空头辩护。"],
         ["选股记录", "每期候选按 as_of 存档，可回看当时的分、因子与 LLM 理由；附 60 期归因，看历史上选出来的票后来怎么走。"],
-        ["目标持仓", "把候选名单变成「每只买多少股」：7 种权重方式、单票/单行业上限、换手上限、Topk-Drop，最后给差额单与费用估算。"],
+        ["模拟账户", "多账户自动量化交易：每账户自己的持股偏向 → 选股 → 目标持仓 → 委托 → 次日开盘撮合 → 净值曲线。三档模式（全自动 / 命中阈值才确认 / 全部人工），可引入 AI 复核。"],
         ["单股分析", "一只股票的横截面位置：真实价、模型分与排名、24 个因子分位、多空辩论、五节报告、风险与价位参考、同行估值区间。每次分析自动存档，可删。"]
       ] },
       { h: "验证" },
@@ -5271,9 +5285,9 @@ const ABOUT_DOC = [
     ]
   },
   {
-    id: "target", title: "目标持仓与仓位算法", tag: "7 种权重",
+    id: "target", title: "模拟账户与仓位算法", tag: "7 种权重",
     blocks: [
-      { p: "选股回答「买什么」，目标持仓回答「每只买多少」。输出的是目标持仓与差额单，不是订单。" },
+      { p: "选股回答「买什么」，目标持仓回答「每只买多少」。模拟账户在此基础上再往前一步：把目标持仓变成委托，次日开盘价撮合，逐日累计净值。整个过程不接券商、不下真实委托。" },
       { kv: [
         ["等权", "每只一样多。最简单，也最容易解释。"],
         ["打分加权", "按分数的横截面 z 值做 softmax，避免最高分那只吃掉全部权重。"],
@@ -5360,7 +5374,7 @@ const ABOUT_DOC = [
         ["分数全一样 / 明显失真", "通常是快照落后或只剩单只股票。重建横截面快照后重跑。"],
         ["模型显示过期", "训练超过 35 天或特征版本变化会提示；去数据中枢重新构造训练集并训练。"],
         ["AI 解读变成「本地模板」", "LLM 未配置、调用失败或输出被截断。先点「测试连通」，再重试。"],
-        ["计划-执行一直是空的", "还没生成过目标持仓；先在目标持仓页生成一次，之后有成交才会出现对比。"],
+        ["计划-执行一直是空的", "还没生成过目标持仓计划；先在实盘页点「生成计划」，之后有成交才会出现对比。"],
         ["风险预算走势只有一天", "这张日表从启用后开始累积，不会回填历史。"],
         ["页面数字和券商不一致", "本系统用后复权价算收益，券商显示的是真实成交价；对比时看百分比而不是绝对价。"]
       ] }
@@ -6841,8 +6855,6 @@ function fcDrawCorr() {
   c.resize();   // 面板可能刚显示出来，容器宽度是渲染那一刻才准的
 }
 
-/* ---------------- 目标持仓（P1-4） ---------------- */
-const TG = { data: null };
 
 /* ---------------- 模拟账户（模拟盘）：多账户自动交易 ----------------
    默认全自动：收盘后按各账户自己的持股偏向生成委托，次日开盘价撮合，中间不需要人。
@@ -6973,7 +6985,13 @@ function simPending(pend) {
 function simChart(nav) {
   const el = $("#simNavChart");
   if (!el || !window.echarts) return;
-  if (!SIM.chart) SIM.chart = echarts.init(el);
+  // 必须登记进 S.charts：ECharts 初始化时会把 wrapper 的宽度写成固定 px，
+  // 没登记就没人调 resize，窗口变窄后 wrapper 还停在初始化时的 1113px，
+  // 整页被撑出几百像素横向滚动条（切页时的 resizeIn 也认这个表）。
+  if (!SIM.chart) {
+    SIM.chart = echarts.init(el);
+    S.charts.simNavChart = SIM.chart;
+  }
   if (!nav.length) {
     SIM.chart.clear();
     SIM.chart.setOption({
@@ -7077,6 +7095,20 @@ function simDecision(d) {
   const sd = p.style_dropped || {};
   const sdTxt = Object.keys(sd).filter((k) => sd[k] > 0)
     .map((k) => k + " 剔除 " + sd[k]).join(" · ");
+  // AI 复核结论：判断了几只、建议不买几只。不显示「通过 N 只」——
+  // 只判断边界票，说「全部通过」会让人以为全量都复核过了。
+  const lr = p.llm || {};
+  const lri = lr.items || {};
+  const nJudge = Object.keys(lri).length;
+  const nDrop = Object.keys(lri).filter((k) => (lri[k] || {}).verdict === "drop").length;
+  let llmTxt = "";
+  if (lr.error) {
+    llmTxt = '<span class="hint" style="color:var(--amber)">AI 复核未完成：' +
+      esc(String(lr.error).slice(0, 80)) + "</span>";
+  } else if (nJudge) {
+    llmTxt = 'AI 复核 <b>' + nJudge + "</b> 只边界票 · 建议不买 <b>" + nDrop +
+      "</b> 只" + (nDrop ? "（已转待确认）" : "");
+  }
   if (sum) {
     sum.innerHTML = "信号日 <b>" + esc(last.as_of || "—") + "</b> · 候选 <b>" + picks.length +
       "</b> 只 · 目标仓位 <b>" + simMoney(tgt.invested) + "</b> · 换手 <b>" +
@@ -7086,6 +7118,7 @@ function simDecision(d) {
       (p.auto_mode ? '<br><span class="hint">本轮按「' +
         esc((d.labels && d.labels.auto_modes && d.labels.auto_modes[p.auto_mode]) ||
           p.auto_mode) + "」生成委托</span>" : "") +
+      (llmTxt ? "<br>" + llmTxt : "") +
       (mtxt ? "<br>" + mtxt : "");
   }
   if ($("#simDecAt")) $("#simDecAt").textContent = last.at ? ("生成于 " + last.at) : "";
@@ -7171,6 +7204,10 @@ function simFillForm(cur, labels) {
   chk("#simGFirst", g.first_build);
   chk("#simGExit", g.full_exit);
   chk("#simGNew", g.new_position);
+  const ll = p.llm || {};
+  chk("#simLlmCheck", ll.check);
+  chk("#simLlmPos", ll.positions);
+  chk("#simLlmT0", ll.t0);
   if ($("#simSum")) {
     $("#simSum").innerHTML = "<b>" + esc(cur.name) + "</b> · 建于 " +
       esc(String(cur.created || "").slice(0, 10)) + " · 初始 " + simMoney(cur.initial_capital) +
@@ -7202,7 +7239,11 @@ function simFormNums() {
       ind_cap: Math.min(1, Math.max(0.05, num("#simIndCap", 30) / 100)),
       turnover_cap: Math.max(0, num("#simTurn", 60) / 100),
       cash_floor: Math.min(0.5, Math.max(0, num("#simCashFloor", 3) / 100)),
-      min_trade: Math.max(0, num("#simMinTrade", 2000))
+      min_trade: Math.max(0, num("#simMinTrade", 2000)),
+      // 三个开关分开传：后端对 params.llm 做二级合并，只传变动的那个也不会把别的关掉
+      llm: { check: !!($("#simLlmCheck") || {}).checked,
+             positions: !!($("#simLlmPos") || {}).checked,
+             t0: !!($("#simLlmT0") || {}).checked }
     },
     guards: {
       max_order_pct: Math.max(0, num("#simGOrder", 0)),
@@ -7334,196 +7375,64 @@ async function simApproveAll(btn) {
   });
 }
 
-function tgCfg() {
-  const maxW = (Number(($("#tgMaxW") || {}).value) || 5) / 100;
-  const indCap = (Number(($("#tgIndCap") || {}).value) || 30) / 100;
-  if (!(maxW > 0 && maxW < 1)) return null;
-  return {
-    mode: ($("#tgMode") || {}).value || "equal",
-    max_w: maxW,
-    ind_cap: indCap > 0 ? indCap : 1,
-    turnover_cap: (Number(($("#tgTurn") || {}).value) || 0) / 100,
-    risk_pct: (Number(($("#tgRisk") || {}).value) || 1) / 100,
-    atr_mult: Number(($("#tgAtr") || {}).value) || 2,
-    topk: Number(($("#tgTopk") || {}).value) || 0,
-    n_drop: Number(($("#tgDrop") || {}).value) || 0
-  };
+/* ---------------- AI 复核：持仓复查 / 做T建议 ----------------
+   两者都只出建议、不生成委托。持仓复查说要清仓也只是标出来，
+   真正的减仓等下一轮 plan 按目标持仓生成；做T更是只给价位区间。
+   做T在开盘前拿不到盘中价（快照里 open/high/low 全是 0），后端会直接拒绝 ——
+   页面上要如实显示「盘中才有」，不要用昨收价假装算出一个结论。 */
+async function simAi(scope, btn) {
+  if (!SIM.aid) { toast("先建一个账户", "err"); return; }
+  await withBusy(btn, async () => {
+    sysTaskStart("sim-ai", scope === "t0" ? "AI 做T建议" : "AI 复查持仓");
+    let r = null;
+    try {
+      r = await api("/api/sim/review", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: SIM.aid, scope }), timeout: 240000
+      });
+    } finally { sysTaskEnd("sim-ai"); }
+    simAiRender(scope, r);
+  });
 }
 
-async function tgFill() {
-  const r = await api("/api/portfolio");
-  if (!r || !r.ok) return;
-  const c = r.config || {};
-  if ($("#tgMode")) $("#tgMode").value = c.mode || "equal";
-  hubSet("tgMaxW", Math.round((c.max_w || 0.05) * 100));
-  hubSet("tgIndCap", Math.round((c.ind_cap || 0.3) * 100));
-  hubSet("tgTurn", Math.round((c.turnover_cap || 0.6) * 100));
-  hubSet("tgRisk", ((c.risk_pct || 0.01) * 100).toFixed(1));
-  hubSet("tgAtr", c.atr_mult || 2);
-  hubSet("tgTopk", c.topk || 0);
-  hubSet("tgDrop", c.n_drop || 0);
-  const cur = r.current || {};
-  // 账本里只有几千块时不拿它当默认值：A 股一手 100 股，几千块连一只都买不满，
-  // 生成出来会是一屏「无法建仓」，看着像坏了。留空让用户自己填计划投入金额。
-  const usable = Number(cur.total || 0) >= 20000;
-  if (usable) hubSet("tgCapital", Math.round(cur.total));
-  const sum = $("#tgSum");
-  if (sum && !TG.data) {
-    if (usable) {
-      sum.textContent = "账本最近持仓日 " + cur.day + " · " + (cur.positions || 0) +
-        " 只 · 总资产 " + fmtMoney(cur.total) + "。正在按最近一次选股生成目标持仓…";
-      // 一进来就是空的没意义：直接按「最近一次落盘候选」算一遍，不弹提示
-      tgRun(null, false, true);
-    } else {
-      sum.innerHTML = "<b>先把「总资产」填成你的计划投入金额。</b>" +
-        (cur.day ? "账本里最近一笔是 " + esc(cur.day) + "，总资产只有 " + fmtMoney(cur.total) + " 元——" +
-          "按一手 100 股算，这个规模连一只 20 元的票都买不满 5%。" : "") +
-        "填好之后点「生成目标持仓」，右边会给出每只买多少股、卖多少股和大概的费用。";
-    }
-  }
-}
-
-async function tgRun(btn, useScreen, silent) {
-  if (!silent && !numOk(["tgCapital", "tgMaxW", "tgIndCap", "tgTurn",
-    "tgRisk", "tgAtr", "tgTopk", "tgDrop"])) {
-    toast("先修正标红的参数，再生成目标持仓", "err");
+function simAiRender(scope, r) {
+  const box = $("#simAiSum");
+  if (!box) return;
+  if (!r || !r.ok) {
+    box.innerHTML = '<span class="hint">' + esc((r && r.error) || "AI 复核失败") + "</span>";
     return;
   }
-  const work = async () => {
-    const cfg = tgCfg();
-    if (!cfg) { toast("单票上限要在 1%~99% 之间", "err"); return; }
-    const picks = (useScreen && SCR.candidates.length) ? SCR.candidates : null;
-    if (!silent) sysTaskStart("portfolio", "计算目标持仓");
-    let r;
-    try {
-      r = await post("/api/portfolio", {
-        capital: Number(($("#tgCapital") || {}).value) || 0,
-        config: cfg, picks: picks
-      });
-    } finally { if (!silent) sysTaskEnd("portfolio"); }
-    if (!r || !r.ok) {
-      if (!silent) toast("生成失败：" + ((r && r.error) || "未知错误"), "err");
-      const sum = $("#tgSum");
-      if (sum) sum.textContent = "生成失败：" + ((r && r.error) || "未知错误") +
-        "（多半是没有候选：先在选股工作台跑一次）";
-      return;
-    }
-    TG.data = r;
-    tgRender(r);
-    // 口径记下来：下次进来表单还是这套参数，不用每次重填。
-    // 只写一次——过去生成前后各 POST 一遍，同一份配置发了两趟。
-    try { await post("/api/portfolio", { action: "config", config: cfg }); } catch (e) {}
-    if (!silent) {
-      toast("目标持仓：" + r.n_target + " 只 · 换手 " + r.turnover + "% · 费用 " +
-        fmtMoney(r.fee) + "（" + r.fee_bps + " bp）", "ok");
-    }
-  };
-  return btn ? withBusy(btn, work) : work();
-}
-
-function tgRender(r) {
-  const sum = $("#tgSum");
-  if (sum) {
-    const bits = [
-      "权重 <b>" + esc(r.mode_label || r.mode || "—") + "</b>",
-      "总资产 <b>" + fmtMoney(r.capital) + "</b>",
-      "目标 <b>" + r.n_target + "</b> 只",
-      "买入 <b>" + fmtMoney(r.buy_amount) + "</b>",
-      "卖出 <b>" + fmtMoney(r.sell_amount) + "</b>",
-      "费用 <b>" + fmtMoney(r.fee) + "</b>（" + r.fee_bps + " bp）",
-      "换手 <b>" + r.turnover + "%</b>",
-      "剩余现金 <b>" + fmtMoney(r.cash_left) + "</b>（" + r.cash_pct + "%）"
-    ];
-    let extra = "";
-    // Kelly 回退必须显式说明：否则选了「分数 Kelly」却按等权算，页面看不出差别
-    if (r.kelly && r.kelly.available === false) {
-      extra = '<p class="note" style="margin:6px 0 0;color:var(--amber)">Kelly 未启用：' +
-        esc(r.kelly.reason || "缺少胜率/盈亏比") + "，本次已按等权计算。</p>";
-    } else if (r.kelly && r.kelly.available) {
-      extra = '<p class="note" style="margin:6px 0 0">Kelly 上限 <b>' +
-        num(r.kelly.f * 100, 1) + "%</b>（胜率 " + num(r.kelly.win_rate, 1) +
-        "% / 盈亏比 " + num(r.kelly.pl_ratio, 2) + " · 来源 " +
-        esc(r.kelly.source || "—") + "）</p>";
-    }
-    if (r.turnover_trimmed) {
-      extra += '<p class="note" style="margin:6px 0 0;color:var(--amber)">换手上限生效：原始换手 ' +
-        r.turnover_before_cap + "% 超上限，已按比例向当前持仓收缩（老仓不会被一次性清空）。</p>";
-    }
-    if (r.max_w_hit) {
-      extra += '<p class="note" style="margin:4px 0 0">有 ' + r.max_w_hit +
-        " 只触及单票上限 " + Math.round(r.max_w * 100) + "%，超出的权重已回补给其他票。</p>";
-    }
-    if (r.binding_note) {
-      extra += '<p class="note" style="margin:4px 0 0">' + esc(r.binding_note) + "</p>";
-    }
-    if (r.unbuyable) {
-      extra += '<p class="note" style="margin:4px 0 0;color:var(--amber)">有 ' + r.unbuyable +
-        " 只的目标金额买不到一手（高价股 × 单票上限 × 总资产三者撞上），已单列在表末。" +
-        "要么加大总资产，要么把单票上限调高。</p>";
-    }
-    const cref = r.current && r.current.day
-      ? '<span class="dim"> · 当前持仓取自账本 ' + esc(r.current.day) + "（" + r.current.positions + " 只）</span>"
-      : '<span class="dim"> · 没有账本持仓，差额单＝全部买入</span>';
-    sum.innerHTML = bits.join(" · ") + cref + extra;
+  if (r.skipped) {
+    box.innerHTML = '<span class="hint">' + esc(r.note || "未启用 AI 复核，跳过") + "</span>";
+    return;
   }
-
-  const fill = (id, empty, list, kind) => {
-    const body = $("#" + id);
-    if (!body) return;
-    body.innerHTML = (list || []).map((x) => {
-      // 差额单里股数在 delta 上（卖出是负数），不是 shares/qty —— 这两个字段只有
-      // 账本持仓才有，直接读会全是 0。
-      const sh = Math.abs(Number(x.delta) || 0) || Number(x.shares || x.qty) || 0;
-      const nm = kind === "sell"
-        ? '<span class="' + (x.note && x.note.indexOf("T+1") >= 0 ? "fc-hl" : "") + '">' +
-          esc(x.note || "可卖") + "</span>"
-        : '<span class="dim">—</span>';
-      return "<tr><td>" + esc(x.code) + "</td><td>" + esc(x.name || "") + "</td>" +
-        '<td class="ta-r">' + sh.toLocaleString("zh-CN") + "</td>" +
-        '<td class="ta-r">' + num(x.price, 2) + "</td>" +
-        '<td class="ta-r">' + fmtMoney(x.amount || 0) + "</td>" +
-        (kind === "sell" ? "<td>" + nm + "</td>" : "") + "</tr>";
-    }).join("");
-    const emp = $("#" + empty);
-    if (emp) emp.style.display = (list || []).length ? "none" : "block";
-  };
-  fill("tgBuyBody", "tgBuyEmpty", r.buys, "buy");
-  fill("tgSellBody", "tgSellEmpty", r.sells, "sell");
-  if ($("#tgBuySum")) $("#tgBuySum").textContent = (r.buys || []).length + " 笔 · " + fmtMoney(r.buy_amount);
-  if ($("#tgSellSum")) $("#tgSellSum").textContent = (r.sells || []).length + " 笔 · " + fmtMoney(r.sell_amount);
-
-  const body = $("#tgBody");
-  if (body) {
-    body.innerHTML = (r.rows || []).map((x, i) => {
-      const cls = x.action === "买入" ? "buy" : (x.action === "卖出" ? "sell" : "");
-      return "<tr><td>" + (i + 1) + "</td><td>" + esc(x.code) + "</td><td>" + esc(x.name || "") + "</td>" +
-        '<td class="fc-g">' + esc(x.industry || "—") + "</td>" +
-        '<td class="ta-r">' + num(x.weight, 2) + "%</td>" +
-        '<td class="ta-r">' + (x.atr_pct == null ? "—" : num(x.atr_pct, 2) + "%") + "</td>" +
-        '<td class="ta-r">' + (x.risk_amt == null ? "—" : fmtMoney(x.risk_amt)) + "</td>" +
-        '<td class="ta-r">' + (x.cur_qty || 0).toLocaleString("zh-CN") + "</td>" +
-        '<td class="ta-r">' + (x.target_qty || 0).toLocaleString("zh-CN") + "</td>" +
-        '<td class="' + cls + '">' + esc(x.action || "") + "</td>" +
-        '<td class="fc-g">' + esc(x.note || "") + "</td></tr>";
-    }).join("");
-    const emp = $("#tgEmpty");
-    if (emp) emp.style.display = (r.rows || []).length ? "none" : "block";
+  const items = r.items || {};
+  const codes = Object.keys(items);
+  if (!codes.length) {
+    box.innerHTML = '<span class="hint">没有需要判断的票</span>';
+    return;
   }
-
-  const ind = $("#tgIndBody");
-  if (ind) {
-    // 目标金额为 0 的行业（一手都买不起）不画：一条 0% 的空条只会占地方
-    const rows = (r.industries || []).filter((x) => Number(x.weight) > 0);
-    const max = Math.max.apply(null, rows.map((x) => Number(x.weight) || 0)) || 1;
-    ind.innerHTML = rows.map((x) => {
-      const over = r.ind_cap && x.weight / 100 > r.ind_cap + 0.005;
-      return '<div class="tg-ind-row" data-tip="' + esc(x.industry) + " · " + fmtMoney(x.amount) + '">' +
-        '<span class="tg-ind-k">' + esc(x.industry) + "</span>" +
-        '<span class="tg-ind-bar"><i style="width:' + (Number(x.weight) / max * 100).toFixed(1) + "%" +
-        (over ? ";background:var(--amber)" : "") + '"></i></span>' +
-        '<b class="' + (over ? "fc-hl" : "") + '">' + num(x.weight, 1) + "%</b></div>";
-    }).join("") || '<p class="hint">暂无</p>';
-  }
+  const head = scope === "t0"
+    ? "做T建议（反T：先卖底仓、盘中低点买回，持仓不变）"
+    : "持仓复查（只出建议，不会自动生成委托）";
+  const rows = codes.map((c) => {
+    const it = items[c] || {};
+    if (scope === "t0") {
+      const on = it.action === "t0";
+      return '<div class="sim-ai-row"><b>' + esc(c) + "</b>" +
+        '<span class="pill ' + (on ? "warn" : "no") + '">' + (on ? "可做 T" : "不动") + "</span>" +
+        (on ? '<span class="sim-ai-px">卖 ≥ ' + simNum(it.sell_above, 2) +
+          " · 买 ≤ " + simNum(it.buy_below, 2) + " · 可卖 " + numText(it.avail, 0) + " 股</span>" : "") +
+        '<span class="sim-ai-why">' + esc(it.reason || "") + "</span></div>";
+    }
+    const act = it.action === "exit" ? ["清掉", "bad"] : it.action === "trim" ? ["减仓", "warn"] : ["持有", "no"];
+    return '<div class="sim-ai-row"><b>' + esc(c) + "</b>" +
+      '<span class="pill ' + act[1] + '">' + act[0] + "</span>" +
+      '<span class="sim-ai-why">' + esc(it.reason || "") +
+      (it.trigger ? "（触发：" + esc(it.trigger) + "）" : "") + "</span></div>";
+  }).join("");
+  box.innerHTML = '<div class="sim-ai-head">' + esc(head) +
+    (r.model ? ' · <span class="hint">' + esc(r.model) + "</span>" : "") + "</div>" + rows;
 }
 
 /* ---------------- 选股记录：归因 / 幸存者 / 漏斗 / A-B ---------------- */
@@ -8415,7 +8324,7 @@ async function pkArchiveLoad(batch) {
 }
 
 const TAB_TITLES = {
-  screen: "选股工作台", stock: "单股分析", picks: "选股记录", target: "目标持仓",
+  screen: "选股工作台", stock: "单股分析", picks: "选股记录", target: "模拟账户",
   gate: "验收门槛",
   overview: "回测总览", kline: "行情走势", factors: "因子体检", scan: "参数扫描",
   hub: "数据中枢", ind: "行业与强度",
@@ -8432,7 +8341,7 @@ const TAB_GROUPS = {
 /* 分组键：决定顶栏状态标签与回测参数条是否出现。
    行情走势归在「行情与数据」组（原来挂在「验证」下，但它只是看盘，不依赖回测参数），
    所以单独给 market 键，不弹参数条。
-   目标持仓复用 picks 键：它读的就是选股结果，顶栏该显示同一份状态。
+   模拟账户复用 picks 键：它读的就是选股结果，顶栏该显示同一份状态。
    验收门槛给独立的 gate 键：它在「验证」组里，但用的是自己的训练/测试窗口参数，
    不该弹回测参数条（代码/策略/区间那一条与它无关）。 */
 const TAB_GROUP_KEY = {
@@ -8458,7 +8367,7 @@ function ensureTabData(name) {
   if (name === "factors" && !FC.data) fcLoad();
   // 验收门槛：进页面读「上一次结果 + 是否正在跑」，不自动重跑（一次要重训 5 个窗口）
   if (name === "gate") gtLoad();
-  if (name === "target") { simLoad(); tgFill(); }
+  if (name === "target") simLoad();
   if (name === "pool" && !POOL_LOADED.done) {
     POOL_LOADED.done = true;
     loadAccount(); uniLoad(); bulkStatus(); uniRunsLoad();
@@ -9046,9 +8955,7 @@ function bind() {
     const tr = e.target.closest("tr[data-fc]");
     if (tr) fcPick(tr.dataset.fc);
   });
-  // 目标持仓：一个读服务端「最近一次落盘」，一个优先用工作台当前候选
-  if ($("#btnTgLoad")) $("#btnTgLoad").addEventListener("click", (e) => tgRun(e.currentTarget, false));
-  if ($("#btnTgRun")) $("#btnTgRun").addEventListener("click", (e) => tgRun(e.currentTarget, true));
+  // 模拟账户：委托与决策都从服务端 sim_* 表读，不再用工作台当前候选
   // 选股记录的四张分析卡
   if ($("#btnPkAttr")) $("#btnPkAttr").addEventListener("click", (e) => pkAttrLoad(e.currentTarget));
   if ($("#btnPkSurv")) $("#btnPkSurv").addEventListener("click", (e) => pkAttrLoad(e.currentTarget));
@@ -9062,6 +8969,8 @@ function bind() {
   if ($("#simAcc")) $("#simAcc").addEventListener("change", (e) => simLoad(Number(e.currentTarget.value)));
   if ($("#btnSimPlan")) $("#btnSimPlan").addEventListener("click", (e) => simPlan(e.currentTarget));
   if ($("#btnSimMatch")) $("#btnSimMatch").addEventListener("click", (e) => simMatch(e.currentTarget));
+  if ($("#btnSimAiPos")) $("#btnSimAiPos").addEventListener("click", (e) => simAi("positions", e.currentTarget));
+  if ($("#btnSimAiT0")) $("#btnSimAiT0").addEventListener("click", (e) => simAi("t0", e.currentTarget));
   if ($("#btnSimSave")) $("#btnSimSave").addEventListener("click", (e) => simSave(e.currentTarget));
   if ($("#btnSimNew")) $("#btnSimNew").addEventListener("click", () => {
     const r = $("#simNewRow");
@@ -9291,6 +9200,7 @@ function bind() {
   $("#btnIndReload").addEventListener("click", (e) => indLoad(e.currentTarget));
   $("#btnIndAddPool").addEventListener("click", indAddPool);
   // 实盘复盘
+  if ($("#btnRtPlan")) $("#btnRtPlan").addEventListener("click", rtPlanGen);
   $("#btnRtSync").addEventListener("click", rtSync);
   $("#btnRtHist").addEventListener("click", () => {
     goHub("real");
