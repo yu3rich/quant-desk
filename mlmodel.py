@@ -140,8 +140,14 @@ def _train_impl(params: dict | None = None, only_keys: list[str] | None = None) 
     horizon = int(dsm.get("horizon") or 10)
     step = int(dsm.get("step") or 5)
     gap = max(1, int(math.ceil((horizon + step) / float(step))))
-    gap = min(gap, max(1, len(days) // 5))
+    # 绝不允许为了「多留几期训练数据」把 purge 压小（P1-5）。压到 1 期 = step 个交易日，
+    # 在 horizon=10 / step=5 时只隔开 5 天，训练集尾部的标签窗口直接跨进验证期，
+    # 等于拿验证期的未来收益训练 —— 静默污染，比训练失败危险得多。
     cut = max(1, int(len(days) * 0.75))
+    if cut - gap < 1:
+        return {"ok": False, "error": "横截面期数不足：%d 期在隔离带 %d 期（horizon=%d、step=%d）之后"
+                                     "无法保留训练集，请拉长区间或减小采样步长" %
+                (len(days), gap, horizon, step)}
     tr_end = max(1, cut - gap)
     tr_days, va_days = set(days[:tr_end]), set(days[cut:])
     tr, va = ds[ds["_daykey"].isin(tr_days)], ds[ds["_daykey"].isin(va_days)]
@@ -182,15 +188,7 @@ def _train_impl(params: dict | None = None, only_keys: list[str] | None = None) 
         dtrain = lgb.Dataset(Xtr, label=ytr.to_numpy(), free_raw_data=False)
         dvalid = lgb.Dataset(Xva, label=yva.to_numpy(), reference=dtrain,
                              free_raw_data=False)
-        lgbm_p = {
-            "objective": "regression", "metric": "l2", "verbosity": -1,
-            "learning_rate": float(p["learning_rate"]), "num_leaves": int(p["num_leaves"]),
-            "min_data_in_leaf": int(p["min_child_samples"]),
-            "feature_fraction": float(p["colsample_bytree"]),
-            "bagging_fraction": float(p["subsample"]), "bagging_freq": 1,
-            "lambda_l1": float(p["lambda_l1"]), "lambda_l2": float(p["lambda_l2"]),
-            "num_threads": 2, "seed": 42,
-        }
+        lgbm_p = _lgb_params(p)
         booster = lgb.train(lgbm_p, dtrain, num_boost_round=int(p["n_estimators"]),
                             valid_sets=[dvalid],
                             callbacks=[lgb.early_stopping(40, verbose=False),
@@ -343,6 +341,90 @@ def _train_impl(params: dict | None = None, only_keys: list[str] | None = None) 
         meta.update(_ridge_meta())
     _write_meta(meta)
     return meta
+
+
+def _lgb_params(p: dict) -> dict:
+    """LightGBM 参数字典：训练（写盘）与 walk-forward（内存）共用一份，避免两套口径。"""
+    return {
+        "objective": "regression", "metric": "l2", "verbosity": -1,
+        "learning_rate": float(p["learning_rate"]), "num_leaves": int(p["num_leaves"]),
+        "min_data_in_leaf": int(p["min_child_samples"]),
+        "feature_fraction": float(p["colsample_bytree"]),
+        "bagging_fraction": float(p["subsample"]), "bagging_freq": 1,
+        "lambda_l1": float(p["lambda_l1"]), "lambda_l2": float(p["lambda_l2"]),
+        "num_threads": 2, "seed": 42,
+    }
+
+
+def fit_predict(train: pd.DataFrame, test: pd.DataFrame, keys: list[str],
+                params: dict | None = None, target_col: str = "y_target",
+                valid: pd.DataFrame | None = None) -> dict:
+    """在内存里训练一次并预测，**不写 MODEL_PATH**。
+
+    为什么单独一份而不是复用 _train_impl：walk-forward 每个窗口都要重训，
+    若沿用写盘路径，滚动一次就把线上正在用的模型覆盖 5 次 —— 研究动作污染生产状态。
+    这里只做纯计算，返回预测值与训练信息；口径（裁剪分位、超参、early stopping）
+    与 _train_impl 保持一致，两条路径的差异只有「落不落盘」。
+    """
+    p = {"n_estimators": 400, "learning_rate": 0.04, "num_leaves": 31,
+         "min_child_samples": 100, "subsample": 0.85, "colsample_bytree": 0.8,
+         "lambda_l1": 1.0, "lambda_l2": 5.0}
+    p.update({k: v for k, v in (params or {}).items() if k in p})
+    keys = [k for k in keys if k in train.columns]
+    if not keys or train.empty or test.empty:
+        return {"ok": False, "error": "训练集/测试集为空或没有可用因子列"}
+    Xtr = _matrix(train, keys)
+    Xte = _matrix(test, keys)
+    Xva = _matrix(valid, keys) if (valid is not None and not valid.empty) else None
+    lo, hi = Xtr.quantile(0.005), Xtr.quantile(0.995)
+    Xtr, Xte = Xtr.clip(lo, hi, axis=1), Xte.clip(lo, hi, axis=1)
+    if Xva is not None:
+        Xva = Xva.clip(lo, hi, axis=1)
+    ytr = pd.to_numeric(train[target_col], errors="coerce")
+    keep = ytr.notna()
+    Xtr, ytr = Xtr.loc[keep], ytr[keep].astype(float)
+    if Xtr.empty:
+        return {"ok": False, "error": "训练集标签全为空"}
+
+    if LGB_OK:
+        dtrain = lgb.Dataset(Xtr, label=ytr.to_numpy(), free_raw_data=False)
+        rounds = int(p["n_estimators"])
+        callbacks = [lgb.log_evaluation(0)]
+        if Xva is not None:
+            yva = pd.to_numeric(valid[target_col], errors="coerce")
+            k2 = yva.notna()
+            if int(k2.sum()) >= 30:
+                dvalid = lgb.Dataset(Xva.loc[k2], label=yva[k2].astype(float).to_numpy(),
+                                     reference=dtrain, free_raw_data=False)
+                callbacks.insert(0, lgb.early_stopping(40, verbose=False))
+            else:
+                dvalid = None
+        else:
+            dvalid = None
+        booster = lgb.train(_lgb_params(p), dtrain, num_boost_round=rounds,
+                            valid_sets=[dvalid] if dvalid is not None else [],
+                            callbacks=callbacks)
+        pred = booster.predict(Xte)
+        imp = booster.feature_importance(importance_type="gain")
+        total = float(imp.sum()) or 1.0
+        importance = {k: round(float(v) / total, 4)
+                      for k, v in sorted(zip(keys, imp), key=lambda kv: -kv[1])}
+        return {"ok": True, "pred": pred, "engine": "lightgbm",
+                "best_iteration": int(booster.best_iteration or rounds),
+                "importance": importance, "params": p}
+
+    # 无 LightGBM 时降级岭回归：闭式解，结果确定，样本外结论同样成立
+    mu, sd = Xtr.mean(), Xtr.std(ddof=0).replace(0, 1.0)
+    Z = ((Xtr - mu) / sd).to_numpy()
+    Z = np.hstack([np.ones((len(Z), 1)), Z])
+    lam = 10.0
+    w = np.linalg.solve(Z.T @ Z + lam * np.eye(Z.shape[1]), Z.T @ ytr.to_numpy())
+    Zt = ((Xte - mu) / sd).to_numpy()
+    pred = np.hstack([np.ones((len(Zt), 1)), Zt]) @ w
+    importance = {k: round(float(abs(v)) / (float(np.abs(w[1:]).sum()) or 1.0), 4)
+                  for k, v in sorted(zip(keys, w[1:]), key=lambda kv: -abs(kv[1]))}
+    return {"ok": True, "pred": pred, "engine": "ridge-fallback",
+            "best_iteration": 0, "importance": importance, "params": p}
 
 
 def _write_meta_ridge(w, mu, sd):

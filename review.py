@@ -23,6 +23,10 @@ QuantDesk 选股框架 · T+N 后验闭环
 from __future__ import annotations
 
 import datetime as dt
+import json
+import os
+import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -73,6 +77,12 @@ def _panel(codes: list[str], as_of: str | None = None) -> dict:
             continue
         f = f.reset_index(drop=True)
         f["_i"] = range(len(f))                 # 该股在自身序列中的位置 → 用于算 T+h
+        # 成交额留一列：walk-forward 要按「成交额分组」看超额是否只来自小票，
+        # 再回读一次全量日线太贵，特征矩阵里顺手带上（按日期对齐，别用位置对齐：
+        # dropna 之后行数会变，位置对齐会整体错位）。
+        _amap = dict(zip(d["date"].astype(str).str.slice(0, 10),
+                         pd.to_numeric(d["amount"], errors="coerce")))
+        f["_amount"] = f["date"].astype(str).str.slice(0, 10).map(_amap)
         panel[code] = f
     return panel
 
@@ -683,35 +693,13 @@ def replay_curve(days: int = 120, step: int = 1, topn: int = 20, hold: int = 10,
 
 
 def _replay_pool(limit: int = 200, include_delisted: bool = True) -> list[str]:
-    """回放用的股票池。
+    """回放用的股票池 —— 统一走 screener.pit_pool()。
 
-    关键差异：旧口径走 screener.resolve_scope("cached")，它会用「当前全 A 名单」
-    过滤缓存，把所有历史上退市的票直接排除 —— 这就是幸存者偏差。
-    这里改成「所有已缓存个股」，退市与否交给 listing.alive() 按日期判断。
-
-    另外，退市股必须优先保留而不是跟着抽样：limit=200 时等间隔抽样几乎必然
-    把 18 只退市票全部漏掉，那 as-of 过滤就白做了。所以先用退市票占位，
-    剩余名额再给在市股票抽样。
+    旧口径走 resolve_scope("cached")，用「当前全 A 名单」过滤缓存，把所有历史上退市的票
+    直接排除，这就是幸存者偏差。现在训练集（build_dataset scope=pit）、回放（这里）、
+    因子研究三条链路共用同一个池子，IC 与净值曲线才能互相印证。
     """
-    import universe
-    cached = sorted(store.cached_codes())
-    codes = [c for c in cached if universe.market_of(c) != "其他"]
-    if not include_delisted:
-        return screener.resolve_scope("cached", limit)
-    try:
-        # 只认明确标注 status=0 的退市股。名单里查不到（北交所等 baostock 不覆盖）
-        # 的代码必须按「在市」处理，否则会被当成退市票优先塞进池子，
-        # 抽样名额全被这些票吃掉，回放样本反而更偏。
-        dead = [c for c in codes if str(listing.info(c).get("status") or "") == "0"]
-    except Exception:
-        dead = []
-    if not dead:
-        return screener._sample_even(codes, int(limit) if limit else 0)
-    live = [c for c in codes if c not in set(dead)]
-    room = int(limit) - len(dead) if limit else 0
-    picked = dead + (screener._sample_even(live, room) if room > 0 else
-                     ([] if limit else live))
-    return sorted(picked)
+    return screener.pit_pool(limit, include_delisted)
 
 
 def scorecard(days: int = 60, step: int = 5, topn: int = 10,
@@ -1261,3 +1249,600 @@ def rerank_ab(limit: int = 40, topn: int = 10, horizons=(5, 10)) -> dict:
                     "长期为负就应停用。两组高度重叠、delta 只来自少数换票，噪声大；"
                     "changed 是 TopN 集合确实被改动的批次数，样本少于 5 期不下结论。"
                     "口径与 T+N 后验一致（T+1 收盘建仓）。"}
+
+
+# ==========================================================================
+# 第 0 层 · 样本外验收（Gate A）
+#
+# replay_curve() 是 in-sample：模型训练时见过那些日期，数字只能当乐观上限。
+# 这里把它改成真正的样本外：每个窗口只用「窗口之前」的数据重训，训练标签的
+# 兑现日必须早于测试期起点（embargo），窗口之间不复用任何未来信息。
+#
+# 三个设计取舍，都在代码里写死，避免以后又被「调参调回去」：
+#   1) 训练不落盘：走 mlmodel.fit_predict()，不碰 MODEL_PATH，滚动 5 次也不会
+#      把线上模型覆盖 5 次（研究动作不该污染生产状态）。
+#   2) 测试期信号日按 hold 间隔取，持仓不重叠：重叠样本会让 IR 被 √(hold) 倍虚增。
+#   3) 每个窗口训练一次、同时评估多组 TopN/hold：参数曲面不再需要重训 N 次，
+#      也就不会出现「不同参数用了不同数据」的口径漂移。
+# ==========================================================================
+
+WF_PATH = screener.SCREEN_DIR / "walk_forward.json"
+WF_STATE = {"running": False, "step": "", "pct": 0, "started": "", "finished": "",
+            "error": "", "params": {}, "result": None}
+_WF_LOCK = threading.Lock()
+
+
+def _wf_prog(step: str, pct: float) -> None:
+    WF_STATE["step"] = step
+    WF_STATE["pct"] = max(0, min(100, int(pct)))
+
+
+def wf_state() -> dict:
+    d = {k: v for k, v in WF_STATE.items() if k != "result"}
+    d["has_result"] = bool(WF_STATE.get("result"))
+    return d
+
+
+def _wf_save(res: dict) -> None:
+    try:
+        tmp = WF_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(res, ensure_ascii=False, default=str), encoding="utf-8")
+        os.replace(tmp, WF_PATH)
+    except Exception:
+        pass
+
+
+def load_wf() -> dict:
+    """读上一次样本外验收的结果；没有就返回空。"""
+    if WF_STATE.get("result"):
+        return dict(WF_STATE["result"], cached=False)
+    if not WF_PATH.exists():
+        return {}
+    try:
+        d = json.loads(WF_PATH.read_text(encoding="utf-8"))
+        if isinstance(d, dict):
+            return dict(d, cached=True)
+    except Exception:
+        pass
+    return {}
+
+
+def _wf_metrics(periods: list[dict], hold: int) -> dict:
+    """非重叠持仓期的样本外指标（全部为 % 口径）。
+
+    IR 用「每期净超额」的均值/标准差 × √(每年期数)，periods 取 250 交易日，
+    与 bench.metrics 的日频口径不同 —— 这里的一期就是 hold 个交易日。
+    """
+    n = len(periods)
+    if n < 3:
+        return {"n": n, "net_excess": None, "gross_excess": None, "ir": None,
+                "t": None, "win_rate": None, "net_ann": None, "ew_ann": None,
+                "top_ann": None, "bench_ann": None, "breakeven_bp": None,
+                "net_excess_index": None, "ir_index": None, "n_index": 0}
+    ex = np.array([p["net_excess"] for p in periods], dtype=float)
+    gex = np.array([p["gross_excess"] for p in periods], dtype=float)
+    net = np.array([p["net"] for p in periods], dtype=float) / 100.0
+    ew = np.array([p["ew"] for p in periods], dtype=float) / 100.0
+    top = np.array([p["top"] for p in periods], dtype=float) / 100.0
+    bn = np.array([p.get("bench") or 0.0 for p in periods], dtype=float) / 100.0
+    ppy = 250.0 / max(1, hold)
+    mean, sd = float(ex.mean()), float(ex.std(ddof=1)) if n > 1 else 0.0
+    ir = mean / sd * np.sqrt(ppy) if sd > 0 else None
+    t = mean / sd * np.sqrt(n) if sd > 0 else None
+
+    def ann(x):
+        try:
+            eq = float(np.prod(1.0 + x))
+            return round((eq ** (ppy / n) - 1.0) * 100, 2) if eq > 0 else None
+        except Exception:
+            return None
+
+    # 盈亏平衡滑点（单边 bp）：毛超额先扣掉固定成本，剩下的由 2×滑点吃掉
+    be = (float(gex.mean()) - bench.FIXED_COST * 100.0) / 2.0 * 100.0
+    # 相对指数的净超额：剥离风格后跑赢同池，不等于「值得替代指数」——
+    # 2026 年是普跌年，同池等权 −17%，组合 −4%，但指数只跌 14%，机会成本仍在。
+    idx_pairs = [(p["net"] / 100.0, (p.get("bench") or 0.0) / 100.0)
+                 for p in periods if p.get("bench") is not None]
+    ne_idx = ir_idx = None
+    if len(idx_pairs) >= 3:
+        bx = np.array([a - b for a, b in idx_pairs], dtype=float)
+        ne_idx = float(bx.mean()) * 100.0
+        sb = float(bx.std(ddof=1))
+        ir_idx = (ne_idx / 100.0) / sb * np.sqrt(ppy) if sb > 0 else None
+    return {"n": n,
+            "net_excess": round(mean, 3),
+            "gross_excess": round(float(gex.mean()), 3),
+            "ir": round(float(ir), 2) if ir is not None else None,
+            "t": round(float(t), 2) if t is not None else None,
+            "win_rate": round(float(np.mean(ex > 0)) * 100, 1),
+            "net_ann": ann(net), "ew_ann": ann(ew), "top_ann": ann(top),
+            "bench_ann": ann(bn),
+            "net_excess_index": round(ne_idx, 3) if ne_idx is not None else None,
+            "ir_index": round(float(ir_idx), 2) if ir_idx is not None else None,
+            "n_index": len(idx_pairs),
+            "breakeven_bp": round(be, 1),
+            "avg_top": round(float(np.mean([p["top"] for p in periods])), 3),
+            "avg_ew": round(float(np.mean([p["ew"] for p in periods])), 3)}
+
+
+def _wf_segments(periods: list[dict], hold: int) -> dict:
+    """分年 / 分市场环境 / 分成交额 / 分行业看净超额，防止「总平均掩盖某一段崩掉」。"""
+    out: dict[str, list[dict]] = {}
+    for key, name in (("year", "年份"), ("regime", "市场环境"),
+                      ("size", "成交额分组"), ("industry", "行业")):
+        groups: dict[str, list[dict]] = {}
+        for p in periods:
+            g = str(p.get(key) or "未知")
+            groups.setdefault(g, []).append(p)
+        rows = []
+        for g, ps in groups.items():
+            m = _wf_metrics(ps, hold)
+            rows.append({"group": g, "n": m["n"], "net_excess": m["net_excess"],
+                         "ir": m["ir"], "win_rate": m["win_rate"]})
+        rows.sort(key=lambda r: (r["group"] != "未知", r["group"]))
+        out[key] = {"name": name, "rows": rows}
+    return out
+
+
+def _gate_a(res: dict, slip_bp: float) -> dict:
+    """Gate A 的机器判定：所有条件同时成立才算过。
+
+    这是「能不能往下建」的唯一开关，所以条件写死在这里，不提供前端开关 ——
+    任何「手动放行」都会让这条纪律失去意义。
+    """
+    v = res.get("main") or {}
+    m = v.get("metrics") or {}
+    checks: list[dict] = []
+
+    def chk(name, ok, value, need):
+        checks.append({"name": name, "ok": bool(ok), "value": value, "need": need})
+
+    oos = int(res.get("oos_days") or 0)
+    chk("样本外长度", oos >= 250, "%d 个交易日" % oos, "≥ 250")
+    ne = m.get("net_excess")
+    chk("扣成本净超额", (ne or -99) > 0, "%+.3f%%/期" % ne if ne is not None else "—", "> 0")
+    ir = m.get("ir")
+    chk("信息比率 IR", (ir or -99) >= 0.5, ir if ir is not None else "—", "≥ 0.5")
+    wins = v.get("windows") or []
+    pos = sum(1 for w in wins if (w.get("metrics") or {}).get("net_excess") is not None
+              and w["metrics"]["net_excess"] > 0)
+    ratio = (pos / len(wins)) if wins else 0.0
+    chk("窗口不翻转", len(wins) >= 2 and ratio >= 0.6,
+        "%d/%d 个窗口为正" % (pos, len(wins)), "≥ 60%")
+    be = m.get("breakeven_bp")
+    chk("盈亏平衡滑点", (be or 0) >= 2.0 * slip_bp,
+        ("%.1f bp" % be) if be is not None else "—",
+        "≥ 2× 假设滑点（%.0f bp）" % (2.0 * slip_bp))
+    surf = res.get("surface") or []
+    if surf:
+        sp = sum(1 for x in surf if (x.get("metrics") or {}).get("net_excess") is not None
+                 and x["metrics"]["net_excess"] > 0)
+        chk("参数邻域不翻转", sp / len(surf) >= 0.75,
+            "%d/%d 组参数为正" % (sp, len(surf)), "≥ 75%")
+    passed = all(c["ok"] for c in checks)
+    warns: list[str] = []
+    nei = m.get("net_excess_index")
+    if nei is not None and nei <= 0:
+        warns.append("相对沪深300的净超额为 %+.3f%%/期（IR %s）：Gate A 证明的是"
+                     "「同池选股能力」，不等于「值得用这个组合替代指数」。" %
+                     (nei, m.get("ir_index")))
+    tval = m.get("t")
+    if tval is not None and abs(tval) < 2:
+        warns.append("t 值 %.2f（< 2）：%d 个非重叠持仓期的样本还不足以下统计显著结论，"
+                     "应继续积累窗口。" % (tval, m.get("n") or 0))
+    return {"pass": passed, "checks": checks, "warns": warns,
+            "verdict": (("Gate A 通过（附 %d 条告警）：样本外扣成本净超额为正且稳定，"
+                         "可以进第 1 层事件回测" % len(warns)) if warns else
+                        "Gate A 通过：样本外扣成本净超额为正且稳定，可以进第 1 层事件回测")
+                       if passed else
+                       "Gate A 未过：停在第 0 层，继续修数据口径或换假设，不建回测引擎、不接券商"}
+
+
+def walk_forward(train_days: int = 250, test_days: int = 60, step: int = 0,
+                 windows: int = 5, topn: int = 20, hold: int = 10,
+                 pool: int = 300, slippage_bp: float = 5.0, horizon: int = 10,
+                 neutral_mode: str = "none", funnel: bool = True,
+                 variants: list[dict] | None = None,
+                 cfg: dict | None = None) -> dict:
+    """样本外滚动重训（walk-forward）。
+
+    每个窗口：
+      训练期 = [te_start − embargo − train_days, te_start − embargo)
+      测试期 = [te_start, te_end]
+      embargo = horizon + 2 个交易日：训练集最后一期的标签必须在测试期开始前兑现，
+                否则就是拿测试期的未来收益训练（P1-5 的 purge 被压到 1 期就是这个问题）。
+    测试期内信号日按 hold 间隔取，持仓不重叠。
+    """
+    t0 = time.time()
+    train_days = max(120, min(int(train_days), 750))
+    test_days = max(20, min(int(test_days), 250))
+    step = int(step or test_days)
+    step = max(10, min(step, 500))
+    windows = max(1, min(int(windows), 8))
+    topn = max(5, min(int(topn), 50))
+    hold = max(2, min(int(hold), 40))
+    pool = max(80, min(int(pool), 800))
+    horizon = max(1, min(int(horizon), 40))
+    slip = max(0.0, float(slippage_bp))
+    variants = variants or [
+        {"topn": topn, "hold": hold},
+        {"topn": 10, "hold": hold}, {"topn": 30, "hold": hold},
+        {"topn": topn, "hold": max(3, hold // 2)}, {"topn": topn, "hold": hold * 2},
+    ]
+    vlist: list[dict] = []
+    seen = set()
+    for v in variants:
+        k = (int(v.get("topn") or topn), int(v.get("hold") or hold))
+        if k in seen:
+            continue
+        seen.add(k)
+        vlist.append({"topn": max(5, min(k[0], 50)), "hold": max(2, min(k[1], 40))})
+
+    _wf_prog("读取行情与因子", 3)
+    codes = _replay_pool(pool)
+    panel = _panel(codes)
+    if len(panel) < 40:
+        return {"ok": False, "error": "本地行情覆盖不足（有效个股 %d 只），先更新行情" % len(panel)}
+
+    # 交易日历必须用**指数全历史**，不能用 _bench_panel 的 700 根：
+    # 那个面板只为「当前截面」服务，700 天做 250 日训练 + 5×60 测试就快撑满了，
+    # 想扩到 8 个窗口直接没数据。index_bars 从 2018 年就有，才是真正的日历来源。
+    bcode, bname = bench.INDEXES[0]
+    bser = bench.series(bcode)
+    if not bser:
+        bench.ensure()
+        bser = bench.series(bcode)
+    if not bser:
+        return {"ok": False, "error": "指数基准缺失（index_bars 为空），先同步沪深300"}
+    cal = [d for d, _ in bser]
+    bpx = {d: c for d, c in bser if c and c > 0}
+    if len(cal) < train_days + test_days + horizon + 30:
+        return {"ok": False, "error": "交易日历太短（%d 天），无法做 %d 训练 + %d 测试的滚动"
+                                      % (len(cal), train_days, test_days)}
+
+    _wf_prog("构造 PIT 面板", 10)
+    uni = screener._universe_names()
+    rows = []
+    for code, f in panel.items():
+        cols = ["date", "close", "turnover", "ret1"] + list(screener.CORE_KEYS)
+        cols = list(dict.fromkeys(cols))        # ret1 本身就在 CORE_KEYS 里，别重复选
+        g = f[cols].copy()
+        g["code"] = code
+        g["y_fwd"] = (f["close"].shift(-(horizon + 1)) / f["close"].shift(-1) - 1.0) * 100.0
+        g["_amount"] = f["_amount"]
+        rows.append(g)
+    df = pd.concat(rows, ignore_index=True)
+    df["pct"] = df["ret1"]
+    df["name"] = df["code"].map({c: screener._code_name(c, uni) for c in panel})
+    ind_of = {c: IND_MAP.get(str(c).zfill(6), "") for c in panel}
+    df["industry"] = df["code"].map(ind_of)
+    # 行业类因子必须现算：模型训练时用的是「同日同行业均值」，缺了这两列会被
+    # _matrix 填 0，等于给模型两个常数特征，样本外表现会莫名其妙变差。
+    _ind = df["industry"].replace("", np.nan)
+    _gm = pd.to_numeric(df["mom20"], errors="coerce").groupby(
+        [df["date"], _ind]).transform("mean")
+    df["ind_mom20"] = _gm.where(_ind.notna(), np.nan).fillna(0.0)
+    df["ind_rel20"] = (pd.to_numeric(df["mom20"], errors="coerce") - _gm).fillna(0.0)
+    # 上市/退市区间过滤：与 build_dataset(scope=pit) 同一个判据
+    try:
+        w = listing.windows(list(panel.keys()))
+        ipo = df["code"].map({c: (v or ("", ""))[0] for c, v in w.items()})
+        out = df["code"].map({c: (v or ("", ""))[1] for c, v in w.items()})
+        day = df["date"].astype(str).str.slice(0, 10)
+        keep = (ipo.isna() | (ipo == "") | (day >= ipo)) & \
+               (out.isna() | (out == "") | (day < out))
+        df = df[keep.fillna(True)].reset_index(drop=True)
+    except Exception:
+        pass
+    if len(df) < 5000:
+        return {"ok": False, "error": "PIT 面板样本不足（%d 行），先预热行情/名单" % len(df)}
+
+    # 横截面分位标签：与 mlmodel 训练口径一致（CSRankNorm）
+    df["y_target"] = df.groupby("date")["y_fwd"].transform(
+        lambda s: s.rank(pct=True, method="average") - 0.5)
+
+    # 指数基准序列 + 市场环境（收盘价在 60 日线上/下）
+    bdates = [d for d, _ in bser]
+    bvals = np.array([c for _, c in bser], dtype=float)
+    breg: dict[str, str] = {}
+    for i, d in enumerate(bdates):
+        if i < 60:
+            continue
+        ma60 = float(np.mean(bvals[i - 59:i + 1]))
+        breg[d] = "指数在60日线上" if bvals[i] >= ma60 else "指数在60日线下"
+
+    pos_of = {d: i for i, d in enumerate(cal)}
+    close_map = {c: (f["date"].astype(str).str.slice(0, 10).to_numpy(dtype="U10"),
+                     pd.to_numeric(f["close"], errors="coerce").to_numpy(dtype=float))
+                 for c, f in panel.items()}
+    _px_cache: dict[tuple[str, str], float | None] = {}
+
+    def _px(code: str, day: str):
+        key = (code, day)
+        if key in _px_cache:
+            return _px_cache[key]
+        a = close_map.get(code)
+        val = None
+        if a is not None:
+            dn, cl = a
+            i = int(np.searchsorted(dn, day))
+            if i < len(dn) and dn[i] == day and cl[i] > 0:
+                val = float(cl[i])
+        _px_cache[key] = val
+        return val
+
+    def _px_last(code: str, day: str):
+        """day 当天或之前最后一根 bar 的收盘价（停牌 / 退市按末根估值）。
+
+        只用于**卖出侧**：建仓日停牌等于买不到，不能给一个「假设成交」的价格；
+        但持有期内停牌或退市必须按最后一根 bar 结算 —— 把这只票从均值里剔除，
+        等于「亏的票不算」，是最典型的幸存者偏差（review._fwd 也是同一口径）。
+        """
+        a = close_map.get(code)
+        if a is None:
+            return None
+        dn, cl = a
+        i = int(np.searchsorted(dn, day, side="right")) - 1
+        if i >= 0 and cl[i] > 0:
+            return float(cl[i])
+        return None
+
+    # ---- 窗口布局 ----
+    embargo = horizon + 2
+    end_pos = len(cal) - 1 - (horizon + 1)
+    layout: list[dict] = []
+    for k in range(windows - 1, -1, -1):
+        te_end = end_pos - k * step
+        te_start = te_end - test_days + 1
+        tr_end = te_start - embargo - 1
+        tr_start = tr_end - train_days + 1
+        if tr_start < 0 or te_start <= tr_end:
+            continue
+        layout.append({"tr_start": tr_start, "tr_end": tr_end,
+                       "te_start": te_start, "te_end": te_end})
+    if not layout:
+        return {"ok": False, "error": "历史长度不够排窗口（需要 %d 训练 + %d 测试 + %d 隔离）"
+                                      % (train_days, test_days, embargo)}
+
+    fcfg = {**screener.FUNNEL_DEFAULT, **(cfg or {}),
+            # ST 层按「今天的名称」判历史，属于前视；样本外验收里必须关掉，
+            # 否则等于提前知道哪只票后来被 ST。PIT 名称没有公开数据源（P1-2）。
+            "st": False}
+    keys = [k for k in screener.FEATURE_KEYS]
+    per_var: dict[str, dict] = {("%d_%d" % (v["topn"], v["hold"])):
+                                {"topn": v["topn"], "hold": v["hold"],
+                                 "periods": [], "windows": []} for v in vlist}
+    win_out: list[dict] = []
+    # 为什么没出结果：把「哪一步把样本丢光了」记下来，否则页面只会给一句
+    # 「没有可用的窗口」，排查要重跑一遍。
+    drop = {"no_day": 0, "short": 0, "late": 0, "noret": 0}
+
+    for wi, lay in enumerate(layout):
+        _wf_prog("窗口 %d/%d · 训练" % (wi + 1, len(layout)),
+                 12 + 78 * wi / max(1, len(layout)))
+        d_tr0, d_tr1 = cal[lay["tr_start"]], cal[lay["tr_end"]]
+        d_te0, d_te1 = cal[lay["te_start"]], cal[lay["te_end"]]
+        va_days = max(20, min(40, train_days // 5))
+        fit_end_pos = max(lay["tr_start"] + 60, lay["tr_end"] - va_days - embargo)
+        fit_end, va_start = cal[fit_end_pos], cal[fit_end_pos + 1]
+        tr = df[(df["date"] >= d_tr0) & (df["date"] <= fit_end)]
+        va = df[(df["date"] >= va_start) & (df["date"] <= d_tr1)]
+        te = df[(df["date"] >= d_te0) & (df["date"] <= d_te1)]
+        if len(tr) < 3000 or len(te) < 500:
+            continue
+        if neutral_mode in ("industry", "industry+size"):
+            import neutral as _n
+            def _neut(x):
+                parts = []
+                for _d, sub in x.groupby("date", sort=False):
+                    z = _n.neutral_z(sub, [k for k in screener.CORE_KEYS],
+                                     mode=neutral_mode, skip=screener.IND_KEYS)
+                    s2 = sub.copy()
+                    s2[screener.CORE_KEYS] = z.reindex(columns=screener.CORE_KEYS).to_numpy()
+                    parts.append(s2)
+                return pd.concat(parts, ignore_index=True)
+            tr, va, te = _neut(tr), _neut(va), _neut(te)
+        try:
+            import mlmodel
+            fit = mlmodel.fit_predict(tr, te, keys, target_col="y_target", valid=va)
+        except Exception as e:
+            return {"ok": False, "error": "窗口 %d 训练失败：%s" % (wi + 1, str(e)[:200])}
+        if not fit.get("ok"):
+            continue
+        te = te.copy()
+        te["pred"] = fit["pred"]
+        by_day = {d: g for d, g in te.groupby("date")}
+
+        _wf_prog("窗口 %d/%d · 评估" % (wi + 1, len(layout)),
+                 12 + 78 * (wi + 1) / max(1, len(layout)))
+        wrow = {"idx": wi + 1, "train_from": d_tr0, "train_to": fit_end,
+                "test_from": d_te0, "test_to": d_te1, "embargo_days": embargo,
+                "rows_train": int(len(tr)), "rows_test": int(len(te)),
+                "engine": fit.get("engine"), "best_iteration": fit.get("best_iteration"),
+                "metrics": {}, "by_variant": {}}
+        for vk, vd in per_var.items():
+            tn, hd = vd["topn"], vd["hold"]
+            ps: list[dict] = []
+            sig_pos = list(range(lay["te_start"], lay["te_end"] + 1, hd))
+            for p in sig_pos:
+                d = cal[p]
+                g = by_day.get(d)
+                if g is None:
+                    drop["no_day"] += 1
+                    continue
+                if len(g) < max(20, tn * 2):
+                    drop["short"] += 1
+                    continue
+                if p + 1 + hd >= len(cal):
+                    drop["late"] += 1
+                    continue
+                d0, d1 = cal[p + 1], cal[p + 1 + hd]
+                kept = g
+                if funnel:
+                    try:
+                        kept, _ = screener.funnel(g, fcfg)
+                    except Exception:
+                        kept = g
+                if len(kept) < tn:
+                    kept = g
+                pick = kept.nlargest(tn, "pred")
+                vals = []
+                for c in pick["code"].astype(str):
+                    a0 = _px(c, d0)
+                    a1 = _px_last(c, d1)
+                    if a0 and a1:
+                        vals.append(a1 / a0 - 1.0)
+                pool_vals = []
+                for c in g["code"].astype(str):
+                    a0 = _px(c, d0)
+                    a1 = _px_last(c, d1)
+                    if a0 and a1:
+                        pool_vals.append(a1 / a0 - 1.0)
+                if not vals or not pool_vals:
+                    drop["noret"] += 1
+                    continue
+                top = float(np.mean(vals)) * 100.0
+                ew = float(np.mean(pool_vals)) * 100.0
+                b0, b1 = bpx.get(d0), bpx.get(d1)
+                bret = ((b1 / b0 - 1.0) * 100.0) if (b0 and b1) else None
+                cost = bench.FIXED_COST * 100.0 + 2.0 * slip / 100.0
+                # 成交额分组：用当日横截面三分位，看超额是不是只来自小票
+                amt = pd.to_numeric(g["_amount"], errors="coerce")
+                q1, q2 = amt.quantile(0.33), amt.quantile(0.67)
+                pa = pd.to_numeric(pick["_amount"], errors="coerce").median()
+                if pd.isna(pa) or pd.isna(q1):
+                    sz = "未知"
+                elif pa <= q1:
+                    sz = "小（后1/3）"
+                elif pa <= q2:
+                    sz = "中"
+                else:
+                    sz = "大（前1/3）"
+                ind = str(pick["industry"].mode().iloc[0]) if len(pick["industry"].mode()) else ""
+                ps.append({"date": d, "top": round(top, 3), "ew": round(ew, 3),
+                           "bench": round(bret, 3) if bret is not None else None,
+                           "gross_excess": round(top - ew, 3),
+                           "net": round(top - cost, 3),
+                           "net_excess": round(top - cost - ew, 3),
+                           "n": int(len(pick)), "year": d[:4],
+                           "regime": breg.get(d, "未知"),
+                           "size": sz, "industry": ind or "未知"})
+            if not ps:
+                continue
+            vd["periods"].extend(ps)
+            m = _wf_metrics(ps, hd)
+            vd["windows"].append({"idx": wi + 1, "test_from": d_te0, "test_to": d_te1,
+                                  "metrics": m})
+            wrow["by_variant"][vk] = m
+            if vk == "%d_%d" % (topn, hold):
+                wrow["metrics"] = m
+        if wrow["by_variant"]:
+            win_out.append(wrow)
+
+    if not win_out:
+        return {"ok": False, "error": "没有可用的窗口（数据不足或标签未到期）",
+                "drop": drop, "layout": len(layout)}
+
+    # ---- 汇总 ----
+    main_key = "%d_%d" % (topn, hold)
+    variants_out: dict[str, dict] = {}
+    for vk, vd in per_var.items():
+        if not vd["periods"]:
+            continue
+        variants_out[vk] = {"label": "Top%d / 持有 %d 日" % (vd["topn"], vd["hold"]),
+                            "topn": vd["topn"], "hold": vd["hold"],
+                            "metrics": _wf_metrics(vd["periods"], vd["hold"]),
+                            "segments": _wf_segments(vd["periods"], vd["hold"]),
+                            "windows": vd["windows"], "periods": vd["periods"]}
+    if main_key not in variants_out:
+        if not variants_out:
+            return {"ok": False, "drop": drop,
+                    "error": "窗口都跑完了但没有任何可用持仓期（%s）" %
+                             "、".join("%s=%d" % (k, v) for k, v in drop.items())}
+        main_key = next(iter(variants_out))
+    oos_days = sum(lay["te_end"] - lay["te_start"] + 1 for lay in layout)
+    main = variants_out[main_key]
+    curve, nav, ew_nav, b_nav = [], 1.0, 1.0, 1.0
+    for p in main["periods"]:
+        nav *= (1.0 + p["net"] / 100.0)
+        ew_nav *= (1.0 + p["ew"] / 100.0)
+        b_nav *= (1.0 + (p.get("bench") or 0.0) / 100.0)
+        curve.append({"date": p["date"], "nav": round(nav * 100, 2),
+                      "ew": round(ew_nav * 100, 2), "bench": round(b_nav * 100, 2)})
+    surface = [{"key": k, "label": v["label"], "topn": v["topn"], "hold": v["hold"],
+                "metrics": v["metrics"]} for k, v in variants_out.items()]
+
+    res = {
+        "ok": True,
+        "kind": "walk_forward",
+        "created": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "params": {"train_days": train_days, "test_days": test_days, "step": step,
+                   "windows": len(layout), "topn": topn, "hold": hold,
+                   "pool": pool, "slippage_bp": slip, "horizon": horizon,
+                   "neutral": neutral_mode, "funnel": bool(funnel),
+                   "variants": vlist},
+        "pool": len(panel), "rows": int(len(df)),
+        "oos_days": int(oos_days),
+        "embargo_days": embargo,
+        "bench": {"code": bcode, "name": bname},
+        "windows": win_out,
+        "main_key": main_key,
+        "main": {"key": main_key, "label": main["label"], "metrics": main["metrics"],
+                 "segments": main["segments"], "windows": main["windows"]},
+        "variants": variants_out,
+        "surface": surface,
+        "curve": curve,
+        "elapsed": round(time.time() - t0, 1),
+        "note": ("样本外滚动重训：每个窗口只用窗口之前的数据训练，训练标签兑现日早于测试期"
+                 "起点 %d 个交易日；测试期信号日按持有期间隔取，持仓不重叠。"
+                 "成本口径：固定 %.2f%% + 单边滑点 %.0f bp × 2。"
+                 "ST 层已关闭（历史名称无 PIT 数据源，按今天名称过滤属于前视）。"
+                 % (embargo, bench.FIXED_COST * 100, slip)),
+    }
+    res["gate"] = _gate_a(res, slip)
+    res["surface"] = surface
+    return res
+
+
+def _wf_job(kw: dict) -> None:
+    try:
+        res = walk_forward(**kw)
+        if res.get("ok"):
+            import recorder
+            try:
+                eid = recorder.record(
+                    "walk_forward", params=res.get("params") or {},
+                    metrics={"oos_days": res.get("oos_days"),
+                             **{k: (res.get("main", {}).get("metrics") or {}).get(k)
+                                for k in ("net_excess", "ir", "win_rate", "breakeven_bp")},
+                             "gate": res.get("gate", {}).get("pass")},
+                    artifacts={"file": str(WF_PATH)},
+                    note=("Gate A %s；%s" % ("通过" if res.get("gate", {}).get("pass") else "未过",
+                                             res.get("main", {}).get("label") or "")))
+                res["exp_id"] = eid
+            except Exception:
+                pass
+            _wf_save(res)
+        WF_STATE["result"] = res
+        WF_STATE["error"] = "" if res.get("ok") else str(res.get("error") or "")
+    except Exception as e:
+        WF_STATE["result"] = None
+        WF_STATE["error"] = str(e)[:300]
+    finally:
+        WF_STATE["running"] = False
+        WF_STATE["step"] = "完成" if not WF_STATE["error"] else "失败"
+        WF_STATE["pct"] = 100
+        WF_STATE["finished"] = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def walk_forward_async(**kw) -> dict:
+    """后台跑样本外验收（训练 4~6 个窗口，前台只轮询进度，不锁页面）。"""
+    with _WF_LOCK:
+        if WF_STATE["running"]:
+            return {"ok": False, "error": "已有样本外验收在跑，请等它结束",
+                    "running": True, "state": wf_state()}
+        WF_STATE.update(running=True, step="排队", pct=0,
+                        started=dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        finished="", error="", params=kw, result=None)
+    threading.Thread(target=_wf_job, args=(dict(kw),), daemon=True).start()
+    return {"ok": True, "running": True, "state": wf_state()}

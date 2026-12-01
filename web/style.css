@@ -2282,3 +2282,47 @@ th.num,td.num,.num{text-align:right}
 .unit{font-style:normal;font-weight:500;color:var(--ink3);
   font-size:var(--fs-1);margin-left:2px;font-variant-numeric:proportional-nums}
 .mk-tq-time{letter-spacing:.01em}
+
+/* ================= 验收门槛（Gate A） =================
+   这一页只回答一个问题：扣完成本、换到没见过的日期，超额还在不在。
+   所以版式优先级是「结论 → 证据 → 细节」：结论用一条彩色 verdict 条，
+   证据用 KPI + 检查项网格，细节才进表格与图。 */
+.gt-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.gt-params{display:flex;gap:16px;flex-wrap:wrap;margin:8px 0 0;
+  font-size:var(--fs-1);color:var(--ink3)}
+.gt-params b{color:var(--ink2);font-weight:650}
+.gt-prog{display:flex;align-items:center;gap:8px;margin:12px 0 0;
+  font-size:var(--fs-1);color:var(--ink2)}
+.gt-prog[hidden]{display:none}
+.gt-prog-bar{flex:1 1 auto;height:4px;border-radius:2px;background:var(--inset);overflow:hidden}
+.gt-prog-bar i{display:block;height:100%;width:0;background:var(--blue);
+  border-radius:2px;transition:width .3s ease}
+.gt-verdict{margin:12px 0 0;padding:12px 16px;border-radius:8px;background:var(--inset);
+  border-left:3px solid var(--line);font-size:var(--fs-2);color:var(--ink2);line-height:1.6}
+.gt-verdict.ok{background:var(--green-soft);border-left-color:var(--down);color:var(--ink)}
+.gt-verdict.bad{background:var(--red-soft);border-left-color:var(--up);color:var(--ink)}
+.gt-verdict.wait{background:var(--amber-soft);border-left-color:var(--amber);color:var(--ink)}
+#gtKpis{margin:12px 0 0}
+#gtKpis:empty{display:none}
+.gt-checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));
+  gap:8px;margin:12px 0 0}
+.gt-checks:empty{display:none}
+.gt-chk{display:flex;gap:8px;align-items:baseline;font-size:var(--fs-2);
+  color:var(--ink2);padding:8px;background:var(--inset);border-radius:6px}
+.gt-chk b{font-weight:700;flex:0 0 auto}
+.gt-chk.ok b{color:var(--down)}
+.gt-chk.no b{color:var(--up)}
+.gt-chk .v{margin-left:auto;color:var(--ink);white-space:nowrap}
+.gt-chk .need{color:var(--ink3);font-size:var(--fs-1);white-space:nowrap}
+.gt-warn{margin:12px 0 0;font-size:var(--fs-2);color:var(--ink2)}
+.gt-warn:empty{display:none}
+.gt-warn div{padding:8px 12px;border-radius:6px;background:var(--amber-soft);
+  color:var(--amber);margin-top:8px;line-height:1.6}
+.gt-chart{height:260px;margin-top:8px}
+.gt-seg{gap:16px}
+.gt-seg h4{margin:0 0 8px;font-size:var(--fs-2);color:var(--ink2);font-weight:650}
+.gt-seg table{font-size:var(--fs-1)}
+.gt-seg td,.gt-seg th{padding:4px 8px}
+#gtWin td,#gtWin th,#gtSurf td,#gtSurf th,#gtExp td,#gtExp th{padding:4px 8px}
+#gtExp td.note-cell{white-space:normal;min-width:180px;max-width:320px;color:var(--ink3)}
+#gtSurf td.gt-cell{text-align:right;font-weight:650}

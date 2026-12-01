@@ -3877,7 +3877,11 @@ async function screenDataset(btn) {
     try {
       r = await post("/api/screen/dataset", {
         start: d.start, end: d.end, horizon: p.horizon, step: p.step,
-        max_symbols: p.max_symbols, scope: p.scope,
+        max_symbols: p.max_symbols,
+        // 训练集固定走 PIT 池（含已退市、按上市/退市区间过滤）。
+        // 用当前名单训练＝只学「活到今天的股票长什么样」，是幸存者偏差的根因。
+        // 候选范围（cached/pool/all）只影响选股，不该影响训练口径。
+        scope: "pit",
         neutral: neutralForTrain, label_mode: p.label_mode
       });
     } finally { sysTaskEnd("dataset"); }
@@ -3885,6 +3889,7 @@ async function screenDataset(btn) {
     const lm = r.label_mode === "rank" ? "横截面分位标签"
       : r.label_mode === "industry" ? "行业内超额标签" : "全市场超额标签";
     toast("训练集：" + r.rows + " 行 / " + r.cross_sections + " 期 / " + r.symbols + " 只 · " +
+      "PIT 剔除 " + (r.pit_dropped || 0) + " 行 · " +
       (NEUTRAL_LABEL[r.neutral] || "—") + " · " + lm +
       (r.neutral_note ? "（" + r.neutral_note + "）" : ""), "ok");
     await screenStatus();
@@ -7351,6 +7356,276 @@ function pkRerankAbRender(r, boxId) {
   }).join("") + '<p class="note" style="margin:8px 0 0">' + esc(r.note || "") + "</p>";
 }
 
+/* ---------------- 验收门槛（Gate A）：样本外滚动重训 ----------------
+   这一页不回答「回放赚了多少」，只回答「换到没见过的日期、扣完成本，超额还在不在」。
+   所以所有数字都带口径：每期净超额（相对同池等权）、IR、盈亏平衡滑点、窗口翻转数。
+   跑一次是后台任务（5 个窗口重训），前台只轮询进度，不锁页面。 */
+const GATE = { timer: null, res: null, data: null, running: false };
+
+function gtN(v, d) {
+  return (v == null || !Number.isFinite(Number(v))) ? "—" : numText(v, d);
+}
+function gtS(v, d, suffix) {
+  if (v == null || !Number.isFinite(Number(v))) return "—";
+  return (Number(v) > 0 ? "+" : "") + numText(v, d) + (suffix || "");
+}
+function gtParams(res) {
+  const box = $("#gtParams");
+  if (!box) return;
+  const p = (res && res.params) || {};
+  const it = (k, v) => "<span>" + k + " <b>" + v + "</b></span>";
+  box.innerHTML = [
+    it("训练", gtN(p.train_days, 0) + " 日"),
+    it("测试", gtN(p.test_days, 0) + " 日"),
+    it("窗口", gtN(p.windows, 0) + " 个"),
+    it("主口径", "Top" + gtN(p.topn, 0) + " / 持有 " + gtN(p.hold, 0) + " 日"),
+    it("滑点", gtN(p.slippage_bp, 0) + " bp"),
+    it("隔离带", gtN(res && res.embargo_days, 0) + " 日"),
+    it("池", gtN(res && res.pool, 0) + " 只"),
+  ].join("");
+}
+function gtProgress(st) {
+  const wrap = $("#gtProg"), bar = $("#gtProgFill"), txt = $("#gtProgText");
+  if (!wrap) return;
+  const running = !!(st && st.running);
+  wrap.hidden = !running && !(st && st.pct && st.pct < 100);
+  if (bar) bar.style.width = Math.max(0, Math.min(100, Number((st && st.pct) || 0))) + "%";
+  if (txt) txt.textContent = running
+    ? ((st.step || "运行中") + " · " + Math.round(Number(st.pct || 0)) + "%")
+    : (st && st.error ? ("失败：" + st.error) : "完成");
+}
+function gtIdle(st) {
+  const v = $("#gtVerdict");
+  if (!v) return;
+  v.className = "gt-verdict hint";
+  const d = GATE.data || {};
+  v.innerHTML = "还没有跑过样本外验收。当前数据日 <b>" + esc(d.data_day || "—") +
+    "</b>（" + gtN(d.bars, 0) + " 根日线，指纹 " + esc(d.hash || "—") +
+    "）。点右上角「运行样本外验收」，约 15～60 秒。";
+  const pill = $("#gtPill");
+  if (pill) { pill.textContent = "未运行"; pill.className = "pill no"; }
+  ["#gtKpis", "#gtChecks", "#gtWarns"].forEach((s) => { const el = $(s); if (el) el.innerHTML = ""; });
+}
+function gtRender(res) {
+  const g = res.gate || {}, m = (res.main && res.main.metrics) || {};
+  const pill = $("#gtPill");
+  if (pill) {
+    pill.textContent = g.pass ? "Gate A 通过" : "Gate A 未过";
+    pill.className = "pill " + (g.pass ? "yes" : "up");
+  }
+  const v = $("#gtVerdict");
+  if (v) {
+    v.className = "gt-verdict " + (g.pass ? "ok" : "bad");
+    v.innerHTML = "<b>" + esc(g.verdict || "") + "</b>　<span class=\"note\">跑于 " +
+      esc(res.created || "—") + " · 耗时 " + gtN(res.elapsed, 1) + " 秒 · " +
+      esc((res.bench || {}).name || "") + "</span>";
+  }
+  gtParams(res);
+  const kpi = (k, n, s, cls) => '<div class="kpi"><div class="k">' + k + '</div><div class="n ' +
+    (cls || "") + '">' + n + '</div><div class="s">' + s + "</div></div>";
+  const kp = $("#gtKpis");
+  if (kp) {
+    kp.innerHTML =
+      kpi("样本外交易日", gtN(res.oos_days, 0) + " 天", "≥ 250 才够下结论") +
+      kpi("净超额（每期）", gtS(m.net_excess, 3) + "%", "扣成本 · 相对同池等权", signCls(m.net_excess)) +
+      kpi("信息比率 IR", gtN(m.ir, 2), "每期超额均值 / 标准差 × √年化期数", signCls(m.ir)) +
+      kpi("盈亏平衡滑点", gtN(m.breakeven_bp, 1) + " bp", "再高就没有超额");
+  }
+  const ck = $("#gtChecks");
+  if (ck) {
+    ck.innerHTML = (g.checks || []).map((c) =>
+      '<div class="gt-chk ' + (c.ok ? "ok" : "no") + '"><b>' + (c.ok ? "✓" : "✗") +
+      "</b><span>" + esc(c.name) + '</span><span class="v">' + esc(String(c.value)) +
+      '</span><span class="need">' + esc(c.need) + "</span></div>").join("");
+  }
+  const wn = $("#gtWarns");
+  if (wn) {
+    wn.innerHTML = (g.warns || []).map((w) => "<div>" + esc(w) + "</div>").join("");
+  }
+  gtChart(res);
+  gtWin(res);
+  gtSurf(res);
+  gtSeg(res);
+}
+function gtChart(res) {
+  const el = $("#gtChart");
+  if (!el || !res.curve || !res.curve.length) return;
+  chart("gtChart").setOption({
+    tooltip: { trigger: "axis" },
+    legend: { data: ["组合（扣成本）", "同池等权", "沪深300"], top: 0, itemWidth: 14, itemHeight: 8,
+      textStyle: { color: "#525c6b", fontSize: 11 } },
+    grid: { left: 46, right: 16, top: 32, bottom: 24 },
+    xAxis: { type: "category", data: res.curve.map((x) => x.date), boundaryGap: false,
+      axisLabel: { formatter: (v) => String(v).slice(2), color: "#8a939f", fontSize: 10 } },
+    yAxis: { type: "value", scale: true, name: "净值", nameTextStyle: { color: "#8a939f", fontSize: 10 },
+      axisLabel: { color: "#8a939f", fontSize: 10 }, splitLine: { lineStyle: { color: "#eef1f5" } } },
+    dataZoom: [{ type: "inside" }],
+    series: [
+      { name: "组合（扣成本）", type: "line", data: res.curve.map((x) => x.nav), showSymbol: false,
+        lineStyle: { width: 2, color: "#1c5fd8" } },
+      { name: "同池等权", type: "line", data: res.curve.map((x) => x.ew), showSymbol: false,
+        lineStyle: { width: 1.4, color: "#9aa5b4", type: "dashed" } },
+      { name: "沪深300", type: "line", data: res.curve.map((x) => x.bench), showSymbol: false,
+        lineStyle: { width: 1.2, color: "#c6cfdd" } }
+    ]
+  }, true);
+}
+function gtWin(res) {
+  const t = $("#gtWin");
+  if (!t) return;
+  const rows = (res.windows || []).map((w) => {
+    const m = w.metrics || {};
+    return "<tr><td>#" + w.idx + "</td><td>" + esc(w.train_from) + " → " + esc(w.train_to) +
+      "</td><td>" + esc(w.test_from) + " → " + esc(w.test_to) +
+      '</td><td class="ta-r">' + gtN(m.n, 0) + '</td><td class="ta-r ' + signCls(m.net_excess) +
+      '">' + gtS(m.net_excess, 3) + '%</td><td class="ta-r">' + gtN(m.ir, 2) +
+      '</td><td class="ta-r">' + gtN(m.win_rate, 1) + "%</td></tr>";
+  }).join("");
+  t.innerHTML = '<thead><tr><th>窗口</th><th>训练区间</th><th>测试区间</th>' +
+    '<th class="ta-r">期数</th><th class="ta-r">净超额/期</th><th class="ta-r">IR</th>' +
+    '<th class="ta-r">胜率</th></tr></thead><tbody>' + rows + "</tbody>";
+}
+function gtSurf(res) {
+  const t = $("#gtSurf");
+  if (!t || !res.surface || !res.surface.length) return;
+  const tops = [...new Set(res.surface.map((x) => x.topn))].sort((a, b) => a - b);
+  const holds = [...new Set(res.surface.map((x) => x.hold))].sort((a, b) => a - b);
+  const map = {};
+  res.surface.forEach((x) => { map[x.topn + "_" + x.hold] = x; });
+  const head = "<thead><tr><th>持有期 \\ TopN</th>" +
+    tops.map((n) => '<th class="ta-r">Top' + n + "</th>").join("") + "</tr></thead>";
+  const body = holds.map((h) => "<tr><td>持有 " + h + " 日</td>" + tops.map((n) => {
+    const x = map[n + "_" + h];
+    if (!x) return '<td class="gt-cell">—</td>';
+    const m = x.metrics || {};
+    return '<td class="gt-cell ' + signCls(m.net_excess) + '" data-tip="' +
+      esc("Top" + n + " / 持有 " + h + " 日：净超额 " + gtS(m.net_excess, 3) + "%/期，IR " +
+          gtN(m.ir, 2) + "，胜率 " + gtN(m.win_rate, 1) + "%，盈亏平衡滑点 " +
+          gtN(m.breakeven_bp, 1) + "bp") + '">' + gtS(m.net_excess, 3) + "%</td>";
+  }).join("") + "</tr>").join("");
+  t.innerHTML = head + "<tbody>" + body + "</tbody>";
+}
+function gtSeg(res) {
+  const box = $("#gtSeg");
+  if (!box) return;
+  const segs = (res.main && res.main.segments) || {};
+  const keys = ["year", "regime", "size", "industry"];
+  box.innerHTML = keys.map((k) => {
+    const s = segs[k];
+    if (!s || !s.rows || !s.rows.length) return "";
+    const rows = s.rows.map((r) => "<tr><td>" + esc(r.group) + '</td><td class="ta-r">' + gtN(r.n, 0) +
+      '</td><td class="ta-r ' + signCls(r.net_excess) + '">' + gtS(r.net_excess, 3) +
+      '%</td><td class="ta-r">' + gtN(r.ir, 2) + "</td></tr>").join("");
+    return "<div><h4>" + esc(s.name) + '</h4><table><thead><tr><th>分组</th>' +
+      '<th class="ta-r">期数</th><th class="ta-r">净超额/期</th><th class="ta-r">IR</th>' +
+      "</tr></thead><tbody>" + rows + "</tbody></table></div>";
+  }).join("");
+}
+const GT_KIND = { train: "训练", dataset: "训练集", walk_forward: "样本外验收", test: "测试" };
+function gtExpKey(r) {
+  const m = r.metrics || {};
+  if (r.kind === "walk_forward") {
+    return "净超额 " + gtS(m.net_excess, 3) + "%/期 · IR " + gtN(m.ir, 2) +
+      " · " + (m.gate ? "通过" : "未过");
+  }
+  if (r.kind === "dataset") {
+    return gtN(m.rows, 0) + " 行 · " + gtN(m.cross_sections, 0) + " 期 · PIT 剔除 " +
+      gtN(m.pit_dropped, 0) + " 行";
+  }
+  return "RankIC " + gtN(m.rank_ic, 4) + " · Top20 超额 " + gtN(m.top20_excess, 3) + "%";
+}
+async function gtExpLoad() {
+  const t = $("#gtExp");
+  if (!t) return;
+  let r;
+  try { r = await api("/api/exp/list?limit=30"); }
+  catch (e) { t.innerHTML = '<tbody><tr><td class="hint">读取失败：' + esc(String(e)) + "</td></tr></tbody>"; return; }
+  if (!r || !r.ok) {
+    t.innerHTML = '<tbody><tr><td class="hint">' + esc((r && r.error) || "读取失败") + "</td></tr></tbody>";
+    return;
+  }
+  if (!r.items || !r.items.length) {
+    t.innerHTML = '<tbody><tr><td class="hint">还没有实验记录。跑一次训练或样本外验收就会落一行。</td></tr></tbody>';
+    return;
+  }
+  const rows = r.items.map((x) => {
+    const st = x.stale || {};
+    const badge = st.stale
+      ? '<span class="pill bad" data-tip="' + esc((st.reasons || []).join("；")) + '">已失效</span>'
+      : '<span class="pill yes">有效</span>';
+    return "<tr><td>" + esc(String(x.created || "").slice(5, 16)) + "</td><td>" +
+      esc(GT_KIND[x.kind] || x.kind || "—") + "</td><td>" +
+      esc(String(x.git_sha || "").slice(0, 7) || "—") + "</td><td>" +
+      esc(String(x.data_hash || "").slice(0, 8) || "—") + "</td><td>" +
+      esc(gtExpKey(x)) + "</td><td>" + badge +
+      '</td><td class="note-cell">' + esc(x.note || "") + "</td></tr>";
+  }).join("");
+  t.innerHTML = "<thead><tr><th>时间</th><th>类型</th><th>代码</th><th>数据</th>" +
+    "<th>关键指标</th><th>状态</th><th>备注</th></tr></thead><tbody>" + rows + "</tbody>";
+}
+function gtPoll(on) {
+  if (GATE.timer) { clearInterval(GATE.timer); GATE.timer = null; }
+  if (!on) return;
+  const tick = async () => {
+    let r;
+    try { r = await api("/api/review/walk-forward"); }
+    catch (e) { return; }
+    if (!r || !r.ok) return;
+    const st = r.state || {};
+    gtProgress(st);
+    if (!st.running) {
+      clearInterval(GATE.timer);
+      GATE.timer = null;
+      GATE.running = false;
+      sysTaskEnd("gate-wf");
+      if (r.result && r.result.ok) {
+        GATE.res = r.result;
+        gtRender(r.result);
+        toast("样本外验收完成：" + (r.result.gate && r.result.gate.pass ? "Gate A 通过" : "Gate A 未过"),
+          r.result.gate && r.result.gate.pass ? "ok" : "err");
+      } else if (st.error) {
+        const v = $("#gtVerdict");
+        if (v) { v.className = "gt-verdict bad"; v.textContent = "运行失败：" + st.error; }
+        toast("样本外验收失败：" + st.error, "err");
+      }
+      gtExpLoad();
+    }
+  };
+  tick();
+  GATE.timer = setInterval(tick, 3000);
+}
+async function gtLoad() {
+  let r;
+  try { r = await api("/api/review/walk-forward"); }
+  catch (e) { return; }
+  if (!r || !r.ok) return;
+  GATE.data = r.data || {};
+  if (r.state && r.state.running) {
+    GATE.running = true;
+    gtProgress(r.state);
+    gtPoll(true);
+  } else if (r.result && r.result.ok) {
+    GATE.res = r.result;
+    gtRender(r.result);
+  } else {
+    gtIdle(r.state);
+  }
+  gtExpLoad();
+}
+async function gtRun(btn) {
+  const work = async () => {
+    let r;
+    try { r = await post("/api/review/walk-forward", {}); }
+    catch (e) { r = { ok: false, error: String(e) }; }
+    if (!r || !r.ok) { toast("启动失败：" + ((r && r.error) || "未知错误"), "err"); return; }
+    GATE.running = true;
+    sysTaskStart("gate-wf", "样本外验收");
+    gtProgress((r.state) || { running: true, pct: 1, step: "排队" });
+    gtPoll(true);
+  };
+  return btn ? withBusy(btn, work) : work();
+}
+
 /* ---------------- 选股工作台：空头辩护 ---------------- */
 
 function bearPaintPill() {
@@ -7651,6 +7926,7 @@ async function pkArchiveLoad(batch) {
 
 const TAB_TITLES = {
   screen: "选股工作台", stock: "单股分析", picks: "选股记录", target: "目标持仓",
+  gate: "验收门槛",
   overview: "回测总览", kline: "行情走势", factors: "因子体检", scan: "参数扫描",
   hub: "数据中枢", ind: "行业与强度",
   pool: "股票池与行情", real: "实盘复盘", journal: "复盘日记",
@@ -7658,7 +7934,7 @@ const TAB_TITLES = {
 };
 const TAB_GROUPS = {
   screen: "选股", stock: "选股", picks: "选股", target: "选股",
-  overview: "验证", factors: "验证", scan: "验证",
+  gate: "验证", overview: "验证", factors: "验证", scan: "验证",
   kline: "行情与数据", pool: "行情与数据", ind: "行情与数据", hub: "行情与数据",
   real: "实盘", journal: "实盘",
   terms: "其他", about: "其他"
@@ -7666,10 +7942,12 @@ const TAB_GROUPS = {
 /* 分组键：决定顶栏状态标签与回测参数条是否出现。
    行情走势归在「行情与数据」组（原来挂在「验证」下，但它只是看盘，不依赖回测参数），
    所以单独给 market 键，不弹参数条。
-   目标持仓复用 picks 键：它读的就是选股结果，顶栏该显示同一份状态。 */
+   目标持仓复用 picks 键：它读的就是选股结果，顶栏该显示同一份状态。
+   验收门槛给独立的 gate 键：它在「验证」组里，但用的是自己的训练/测试窗口参数，
+   不该弹回测参数条（代码/策略/区间那一条与它无关）。 */
 const TAB_GROUP_KEY = {
   screen: "screen", stock: "screen", picks: "picks", target: "picks",
-  overview: "verify", kline: "market", factors: "data", scan: "verify",
+  gate: "gate", overview: "verify", kline: "market", factors: "data", scan: "verify",
   hub: "data", ind: "data", pool: "data", real: "real", journal: "real",
   terms: "other", about: "other"
 };
@@ -7688,6 +7966,8 @@ function ensureTabData(name) {
     setTimeout(pkAttrAuto, 600);
   }
   if (name === "factors" && !FC.data) fcLoad();
+  // 验收门槛：进页面读「上一次结果 + 是否正在跑」，不自动重跑（一次要重训 5 个窗口）
+  if (name === "gate") gtLoad();
   if (name === "target") tgFill();
   if (name === "pool" && !POOL_LOADED.done) {
     POOL_LOADED.done = true;
@@ -8286,6 +8566,9 @@ function bind() {
   if ($("#btnPkBench")) $("#btnPkBench").addEventListener("click", (e) => pkBenchRun(e.currentTarget));
   if ($("#btnPkAb")) $("#btnPkAb").addEventListener("click", (e) => pkAbRun(e.currentTarget));
   if ($("#btnPkRerankAb")) $("#btnPkRerankAb").addEventListener("click", (e) => pkRerankAbRun(e.currentTarget));
+  // 验收门槛（Gate A）
+  if ($("#btnGateRun")) $("#btnGateRun").addEventListener("click", (e) => gtRun(e.currentTarget));
+  if ($("#btnGateExp")) $("#btnGateExp").addEventListener("click", (e) => withBusy(e.currentTarget, gtExpLoad));
   // 选股页的空头辩护
   if ($("#btnBearRun")) $("#btnBearRun").addEventListener("click", (e) => bearRun(e.currentTarget));
   if ($("#btnBearAb")) $("#btnBearAb").addEventListener("click", (e) => bearAb(e.currentTarget));

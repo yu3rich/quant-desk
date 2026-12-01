@@ -51,7 +51,13 @@ ul{margin:8px 0;padding-left:20px;color:var(--ink2)}
 li{margin:5px 0}
 .note{font-size:12px;color:var(--ink3)}
 footer{text-align:center;color:var(--ink3);font-size:12px;padding:10px 0 30px}
-@media(max-width:760px){.kpis{grid-template-columns:repeat(2,1fr)}.grid2{grid-template-columns:1fr}.wrap{padding:18px 12px 50px}section,header{padding:18px}}
+/* 窄屏：第一列 nowrap 会把表格撑出视口，必须放开换行；长 code token 也要允许断词。 */
+@media(max-width:760px){.kpis{grid-template-columns:repeat(2,1fr)}.grid2{grid-template-columns:1fr}.wrap{padding:18px 12px 50px}section,header{padding:18px}
+  table{font-size:12px}
+  th,td{padding:7px 6px}
+  td:first-child{white-space:normal}
+  code{word-break:break-word}
+  pre{font-size:11.5px;padding:10px 12px}}
 </style>
 </head>
 <body>
@@ -84,10 +90,19 @@ footer{text-align:center;color:var(--ink3);font-size:12px;padding:10px 0 30px}
   <h2>1. 确定的错误 · P0（会改变结论或决策）</h2>
 
   <div class="issue">
-    <div class="hd"><span class="tag t0">P0-1</span><b>训练集的幸存者偏差：三条链路只有它没修</b><span class="loc">screener.py:904-927 / 1258</span></div>
+    <div class="hd"><span class="tag t0">P0-1</span><b>训练集的幸存者偏差：三条链路只有它没修</b><span class="tag ok">12-01 已修</span><span class="loc">screener.pit_pool / pit_filter</span></div>
     <p><code>build_dataset()</code> 用 <code>resolve_scope()</code> 取样本，而该函数明确「选股只取<b>当前</b>全 A 名单内的个股」——历史上后来退市、借壳、改码的股票被整体排除在训练样本之外。与之对照，<code>review._replay_pool(include_delisted=True)</code>（review.py:685）与 <code>factors._build()</code>（factors.py:111、131）都已经用 <code>listing.alive(code, date)</code> 按日期过滤退市股。</p>
     <p>结果：模型只在「活到今天的股票」上学排序，验证 IC / Top10 超额被系统性抬高；而回测用的是含退市股的真实池，<b>两者口径不一致，IC 与回放结果不可互相印证</b>。11-20 的《对标 vnpy / TradingAgents》P0-1 提出过这个问题，回放侧修了，训练侧漏了。</p>
     <div class="fix"><b>修法：</b><code>build_dataset</code> 改用「样本日可见的股票池」：<code>listing</code> 已有 <code>ipo_date / out_date / status</code>，按 <code>ipo_date ≤ day &lt; out_date</code> 逐日过滤；退市股行情由 <code>prewarm_delisted()</code> 补。预期训练指标会下调，这是变诚实而不是变差。</div>
+    <div class="fix"><b>落地（12-01）：</b>新增 <code>screener.pit_pool()</code>（从 <code>review._replay_pool</code> 上移）与 <code>pit_filter()</code>；
+    <code>resolve_scope("pit")</code>、<code>build_dataset(scope="pit")</code> 为默认。<b>关键细节：退市票先占名额再给在市股票抽样</b> ——
+    <code>limit=300</code> 的等间隔抽样几乎必然把几十只退市票全漏掉，as-of 过滤就白做了。
+    meta 里带 <code>pit_dropped / codes_after_pit</code>，前端建训练集时直接回显剔除行数。
+    <b>净效应实测</b>（固定同一个 PIT 池，只切换含/不含退市股）：RankIC 0.1038 vs 0.0991（<b>+0.0047</b>），
+    Top20 超额 +0.016% vs +0.015%/期（<b>+0.002%，几乎无差</b>）。所以 PIT 的意义不是「提升 IC」，
+    而是让训练口径与回测口径一致 —— 旧口径下 IC 与回放结果本来就不该互相印证。
+    <b>重训已做</b>：786 只 / 171,557 行（退市股 64 只 / 11,286 行，占 6.6%），<code>rank_ic 0.1118</code>；
+    旧模型留在 <code>data/backup_model_20261201/</code>。<b>遗留</b>：本地缓存只有 69 只退市股，覆盖度受限于 <code>prewarm_delisted()</code> 是否跑全。</div>
   </div>
 
   <div class="issue">
@@ -131,7 +146,7 @@ footer{text-align:center;color:var(--ink3);font-size:12px;padding:10px 0 30px}
     <tr><td><span class="tag t1">P1-2</span></td><td><code>screener.py:1115, 284-304</code><br><code>screener.py:1307-1324</code></td><td>漏斗「基本面」层用的是 <code>attach_market_cap()</code> 挂的<b>最新</b> PE/PB/市值；训练侧反而明确用 <code>mv_history</code> 按样本日前 8 天匹配来防前视。</td><td>估值层开启时是用 T 日之后的估值过滤 T 日候选。应校验估值数据日 == 快照数据日，否则整层按「未知放行」（与其他漏斗层一致）。</td></tr>
     <tr><td><span class="tag t1">P1-3</span></td><td><code>screener.py:1117</code><br><code>mlmodel.py:498-501</code></td><td>快照 <code>base_score</code> 固定按 <code>NEUTRAL_DEFAULT="industry"</code> 算；当前模型训练口径 <code>neutral=none</code>。<code>score_snapshot</code> 只在列缺失时补算，不纠正已有值。</td><td>界面并列的「模型分 / 基准分」用了两种口径却当作可比。应同口径重算，或在表头明确标注两者不可直接比较。</td></tr>
     <tr><td><span class="tag t1">P1-4</span></td><td><code>mlmodel.py:388-398</code></td><td>打分缓存指纹只取 <code>MODEL_PATH.mtime</code>；岭回归降级的权重在 <code>ridge.json</code>，<code>MODEL_PATH</code> 不变。</td><td>降级模式下重训模型后缓存不失效，继续返回旧分数。按 <code>meta["engine"]</code> 选择对应文件的 mtime。</td></tr>
-    <tr><td><span class="tag t1">P1-5</span></td><td><code>mlmodel.py:142-146</code></td><td><code>gap = min(gap, len(days)//5)</code>：期数少（如 8 期）时 purge 被压到 1 个截面 = 5 个交易日 &lt; horizon 10。</td><td>训练集尾部的标签窗口与验证期重叠。gap 下限应按 horizon 换算交易日；样本不足时拒绝训练并提示，而不是悄悄削弱隔离。</td></tr>
+    <tr><td><span class="tag t1">P1-5</span><br><span class="tag ok">12-01 已修</span></td><td><code>mlmodel.py:142-146</code></td><td><code>gap = min(gap, len(days)//5)</code>：期数少（如 8 期）时 purge 被压到 1 个截面 = 5 个交易日 &lt; horizon 10。<br><b>已改</b>：删掉这行压缩，改为 <code>cut - gap &lt; 1</code> 时直接返回错误（「横截面期数不足…请拉长区间或减小采样步长」）。<b>静默污染比训练失败危险得多</b>；<code>walk_forward</code> 另走 <code>embargo = horizon + 2</code> 的独立路径。</td><td>训练集尾部的标签窗口与验证期重叠。gap 下限应按 horizon 换算交易日；样本不足时拒绝训练并提示，而不是悄悄削弱隔离。</td></tr>
     <tr><td><span class="tag t1">P1-6</span></td><td><code>llm.py:290-294</code><br><code>review.py:1080-1163</code><br><code>app.js:3474, 3491</code></td><td>LLM 重排只改渲染顺序（<code>rank_llm</code>），不写回落盘候选；<code>review.llm_ab()</code> 只检验空头辩护的 keep/drop，<b>没有「重排前 vs 重排后 TopN 收益」的 A/B</b>。提示词里 <code>score</code> 还一词两义（输入是模型分、输出要求 0-100 分）。</td><td>AI 判断没有进入可验证的决策闭环，「有没有用」无法证伪。应把重排名次按 <code>(as_of, recorded_at)</code> 落盘，新增 <code>rerank_ab()</code>；并改名 <code>model_score</code> / <code>judge_score</code>。</td></tr>
     <tr><td><span class="tag t1">P1-7</span></td><td><code>llm.py:290-294, 408-413</code></td><td>AI 只看到 14 个量价字段；没有估值、行业暴露、漏斗淘汰原因、模型不确定性、数据日滞后。</td><td>所谓「判断」更接近用语言复述因子。补充上下文，并把「禁止给买卖建议」与实际用途（相对排序）写清楚；<code>bear_case</code> 的 ≥3 条理由也需要代码校验。</td></tr>
   </table>

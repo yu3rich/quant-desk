@@ -506,6 +506,14 @@ def _code_name(code: str, uni: dict[str, dict]) -> str:
             return n
     except Exception:
         pass
+    # 已退市 / 改码的票不在当前全 A 名单里，但训练集与回放需要它的名字（ST 层要用）。
+    try:
+        import listing
+        n2 = str(listing.info(code).get("name") or "")
+        if n2:
+            return n2
+    except Exception:
+        pass
     return code
 
 
@@ -901,12 +909,70 @@ def _sample_even(codes: list[str], limit: int) -> list[str]:
     return [codes[min(n - 1, int(i * step))] for i in range(limit)]
 
 
+def pit_pool(limit: int = 0, include_delisted: bool = True) -> list[str]:
+    """「point-in-time 股票池」：本地缓存里的全部个股，不按当前名单过滤。
+
+    为什么不能复用 resolve_scope("cached")：它用「今天还在交易的全 A 名单」过滤缓存，
+    把历史上退市 / 被借壳的票整体排除。用它训练模型或回放历史，等于只让「活到今天的
+    样本」进入统计 —— 这就是幸存者偏差，也是 P0-1 的根因。
+
+    退市股必须优先保留而不是跟着抽样：limit=300 时等间隔抽样几乎必然把几十只退市票
+    全部漏掉，as-of 过滤就白做了。所以先给退市票占位，剩余名额再给在市股票抽样。
+    """
+    import store
+    import universe
+    cached = sorted(store.cached_codes())
+    codes = [c for c in cached if universe.market_of(c) != "其他"]
+    if not include_delisted:
+        return _sample_even(codes, int(limit) if limit else 0)
+    try:
+        import listing
+        # 只认明确标注 status=0 的退市股。名单里查不到（北交所等 baostock 不覆盖）
+        # 的代码必须按「在市」处理，否则会被当成退市票优先塞进池子。
+        dead = [c for c in codes if str(listing.info(c).get("status") or "") == "0"]
+    except Exception:
+        dead = []
+    if not dead:
+        return _sample_even(codes, int(limit) if limit else 0)
+    live = [c for c in codes if c not in set(dead)]
+    room = int(limit) - len(dead) if limit else 0
+    picked = dead + (_sample_even(live, room) if room > 0 else
+                     ([] if limit else live))
+    return sorted(picked)
+
+
+def pit_filter(ds: pd.DataFrame) -> pd.DataFrame:
+    """按上市/退市区间剔除「当时还不在市 / 已经退市」的行。
+
+    日期用 ISO 字符串比较（与 listing 口径一致）。名单里查不到 ipo/out 的代码
+    一律放行 —— 未知不误杀，否则北交所与新股会被整段抹掉。
+    """
+    if ds is None or ds.empty:
+        return ds
+    try:
+        import listing
+        w = listing.windows(list(ds["code"].astype(str).unique()))
+    except Exception:
+        return ds
+    if not w:
+        return ds
+    ipo = ds["code"].astype(str).map({c: (v or ("", ""))[0] for c, v in w.items()})
+    out = ds["code"].astype(str).map({c: (v or ("", ""))[1] for c, v in w.items()})
+    day = ds["date"].astype(str).str.slice(0, 10)
+    ok = (ipo.isna() | (ipo == "") | (day >= ipo)) & \
+         (out.isna() | (out == "") | (day < out))
+    return ds[ok.fillna(True)]
+
+
 def resolve_scope(scope: str, limit: int = 0) -> list[str]:
     """scope: cached（有本地行情缓存） / pool（股票池） / all（全 A 名单，仍只取有缓存的）
+              / pit（历史池，含退市，训练与回放用）
 
     limit=0 表示不抽样、用全市场；正数才等间隔抽样。默认全市场，避免用户
     以为「样本池」等于全部 A 股，实际却只算了 1500 只。
     """
+    if scope == "pit":
+        return pit_pool(limit)
     uni = _universe_names()
     import store
     cached = store.cached_codes()
@@ -1231,7 +1297,7 @@ def load_snapshot() -> tuple[pd.DataFrame | None, dict]:
 
 def build_dataset(start: str = "20220101", end: str | None = None,
                   horizon: int = 10, step: int = 5,
-                  max_symbols: int = 800, scope: str = "cached",
+                  max_symbols: int = 800, scope: str = "pit",
                   neutral_mode: str = "none",
                   label_mode: str = "rank",
                   entry_lag: int = 1) -> dict:
@@ -1295,6 +1361,15 @@ def build_dataset(start: str = "20220101", end: str | None = None,
     if not records:
         return {"ok": False, "error": "样本为空：需要更长历史或更小的采样步长"}
     ds = pd.concat(records, ignore_index=True)
+
+    # PIT 过滤（P0-1）：训练集必须与回放用同一个「当时在市」口径，否则模型学到的是
+    # 「活到今天的股票长什么样」。退市股行情由 listing.prewarm_delisted() 补，
+    # 没补到的代码按「未知放行」处理，不误杀。
+    pit_dropped = 0
+    if scope == "pit":
+        before = len(ds)
+        ds = pit_filter(ds).reset_index(drop=True)
+        pit_dropped = int(before - len(ds))
 
     # 行业归属（当前映射回填历史，属近似；分类变动本身是低频事件）
     try:
@@ -1385,6 +1460,7 @@ def build_dataset(start: str = "20220101", end: str | None = None,
     cross = ds.groupby("_daykey").size()
     meta = {"ok": True, "generated": _now_iso(), "start": start, "end": end,
             "horizon": horizon, "step": step, "scope": scope,
+            "pit": scope == "pit", "pit_dropped": pit_dropped,
             "max_symbols": int(max_symbols or 0),
             "symbols": len(records), "rows": int(len(ds)),
             "cross_sections": int(len(cross)),
@@ -1400,9 +1476,14 @@ def build_dataset(start: str = "20220101", end: str | None = None,
             "size_cover": size_cover,
             "feature_version": FEATURE_VERSION,
             "features": FEATURE_KEYS,
+            "codes_after_pit": int(ds["code"].nunique()),
             "industry_cover": round(float(neutral._ind_series(ds).ne("").mean()) * 100, 1),
             "file": str(DATASET_CSV),
-            "note": "标签使用未来数据仅用于训练；推理快照不含任何未来信息。行业归属用当前映射回填，属近似。"
+            "note": ("训练池按上市/退市区间做过 PIT 过滤（scope=pit，剔除 %d 行不在市样本）。"
+                     % pit_dropped if scope == "pit" else
+                     "训练池用当前名单（scope=%s），含幸存者偏差，仅用于对照。" % scope)
+                    + "标签使用未来数据仅用于训练；推理快照不含任何未来信息。"
+                    + "行业归属用当前映射回填，属近似（P1-2 未修）。"
                     + (neutral_note + "。" if neutral_note else "")}
     _json_write(DATASET_META, meta)
     return meta

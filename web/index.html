@@ -57,7 +57,7 @@
         <h1>QuantDesk</h1>
         <p class="v">本地 A 股研究工作台</p>
       </div>
-      <!-- 窄屏专用：15 个页签平铺会把首屏挤掉近三分之一，改成汉堡 + 侧滑抽屉 -->
+      <!-- 窄屏专用：16 个页签平铺会把首屏挤掉近三分之一，改成汉堡 + 侧滑抽屉 -->
       <button class="nav-toggle" id="navToggle" type="button"
               aria-label="打开导航" aria-expanded="false" aria-controls="nav">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>
@@ -86,6 +86,10 @@
       </div>
       <div class="nav-group">
         <div class="nav-lbl">验证</div>
+        <button class="tab nav-item" data-tab="gate">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 13.5 4v4.2c0 3-2.3 5.3-5.5 6-3.2-.7-5.5-3-5.5-6V4z"/><path d="M5.6 7.9l1.7 1.7 3.2-3.4"/></svg>
+          <span>验收门槛</span>
+        </button>
         <button class="tab nav-item" data-tab="overview">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 13V3M2 13h12M5 10l3-4 3 2 3-5"/></svg>
           <span>回测总览</span>
@@ -583,6 +587,75 @@
           <button class="btn sec sm" id="btnPkRerankAb">计算</button>
         </div>
         <div id="pkRerankAb" class="hint">需要至少一批「已调用 LLM 重排」的选股记录，且该批已到期。</div>
+      </div>
+    </section>
+
+
+    <!-- ===================== 验收门槛（Gate A） ===================== -->
+    <section class="panel" data-panel="gate">
+      <div class="card">
+        <div class="scr-table-head">
+          <div>
+            <h3>样本外验收（Gate A）<span class="pill no" id="gtPill">未运行</span><i class="q"
+              tabindex="0" role="button" data-tip-name="这一页在验什么"
+              data-tip="每个窗口只用窗口之前的数据重训模型，训练标签的兑现日必须早于测试期起点（隔离带），窗口之间不复用任何未来信息。看的不是「回放赚了多少」，而是「扣完成本、换到没见过的日期，超额还在不在」。不过就停在这一层，不建回测引擎、不接券商。"
+              aria-label="说明">?</i></h3>
+            <p class="caption">滚动重训 · 扣成本净超额 · 参数邻域稳定性</p>
+          </div>
+          <div class="gt-actions">
+            <button class="btn sec sm" id="btnGateExp">刷新实验记录</button>
+            <button class="btn sm" id="btnGateRun">运行样本外验收</button>
+          </div>
+        </div>
+        <div class="gt-params" id="gtParams"></div>
+        <div class="gt-prog" id="gtProg" hidden>
+          <div class="gt-prog-bar"><i id="gtProgFill"></i></div>
+          <span id="gtProgText">准备中…</span>
+        </div>
+        <div class="gt-verdict hint" id="gtVerdict">还没有跑过样本外验收。点右上角「运行样本外验收」，约 15～60 秒。</div>
+        <div class="kpis" id="gtKpis"></div>
+        <div class="gt-checks" id="gtChecks"></div>
+        <div class="gt-warn" id="gtWarns"></div>
+      </div>
+
+      <div class="card">
+        <div class="scr-table-head">
+          <div><h3>样本外净值</h3>
+            <p class="caption">扣成本组合 vs 同池等权 vs 沪深300 · 每点是一期（持有期不重叠）</p></div>
+        </div>
+        <div id="gtChart" class="chart gt-chart"></div>
+      </div>
+
+      <div class="card">
+        <div class="scr-table-head">
+          <div><h3>窗口明细</h3>
+            <p class="caption">每个窗口都是独立重训 · 训练与测试之间留隔离带</p></div>
+        </div>
+        <div class="scr-table-wrap"><table id="gtWin"><tbody><tr><td class="hint">未运行。</td></tr></tbody></table></div>
+      </div>
+
+      <div class="card">
+        <div class="scr-table-head">
+          <div><h3>参数曲面</h3>
+            <p class="caption">TopN × 持有期：净超额符号是否稳定 · 单参数微调就翻转＝拟合噪音</p></div>
+        </div>
+        <div class="scr-table-wrap"><table id="gtSurf"><tbody><tr><td class="hint">未运行。</td></tr></tbody></table></div>
+      </div>
+
+      <div class="card">
+        <div class="scr-table-head">
+          <div><h3>分段归因</h3>
+            <p class="caption">分年 / 市场环境 / 成交额 / 行业 · 防止总平均掩盖某一段崩掉</p></div>
+        </div>
+        <div class="grid2 gt-seg" id="gtSeg"><p class="hint">未运行。</p></div>
+      </div>
+
+      <div class="card">
+        <div class="scr-table-head">
+          <div><h3>实验记录</h3>
+            <p class="caption">训练 / 训练集 / 样本外验收各一行 · 数据指纹或因子版本一变就标失效</p></div>
+        </div>
+        <div class="scr-table-wrap"><table id="gtExp"><tbody><tr><td class="hint">正在读取…</td></tr></tbody></table></div>
       </div>
     </section>
 

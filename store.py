@@ -123,6 +123,14 @@ CREATE TABLE IF NOT EXISTS risk_daily(
 -- 目标持仓计划：生成时存档，用来对比之后实际成交（计划-执行偏差）
 CREATE TABLE IF NOT EXISTS plan(
   id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, as_of TEXT, payload TEXT);
+-- 实验记录（Gate A 的可复现底座）：一次训练 / 一次样本外回放 / 一次参数曲面各一行。
+-- 没有它，页面上的「净超额 −9.25%」回答不了「哪份数据、哪份模型、哪组参数跑出来的」，
+-- 因子口径一改，旧结论也不会自动失效。data_hash 与 feature_version 就是失效判据。
+CREATE TABLE IF NOT EXISTS experiments(
+  id TEXT PRIMARY KEY, kind TEXT, created TEXT, git_sha TEXT, data_hash TEXT,
+  feature_version INTEGER, params TEXT, metrics TEXT, artifacts TEXT, note TEXT);
+CREATE INDEX IF NOT EXISTS experiments_created ON experiments(created DESC);
+CREATE INDEX IF NOT EXISTS experiments_kind ON experiments(kind, created DESC);
 """
 
 
@@ -1109,6 +1117,73 @@ def plan_latest() -> dict:
     except Exception:
         payload = {}
     return {"id": r[0], "at": r[1], "as_of": r[2], "payload": payload}
+
+
+# --------------------------------------------------------------------------
+# 实验记录：训练 / 回放 / 参数曲面各一行，用来回答「这个数字是谁跑出来的」
+# --------------------------------------------------------------------------
+
+_EXP_COLS = ("id", "kind", "created", "git_sha", "data_hash",
+             "feature_version", "params", "metrics", "artifacts", "note")
+
+
+def _exp_row(r) -> dict:
+    d = dict(zip(_EXP_COLS, r))
+    for k in ("params", "metrics", "artifacts"):
+        try:
+            d[k] = json.loads(d.get(k) or "{}")
+        except Exception:
+            d[k] = {}
+    return d
+
+
+def exp_put(rec: dict) -> str:
+    """写一条实验记录，返回 id。
+
+    id 由「时间 + 参数指纹」构成，重复跑同一组参数会得到不同 id（时间不同），
+    但参数指纹相同 —— 这样既能保留每次运行，又能在页面上看出「同一组参数跑了两遍」。
+    """
+    c = conn()
+    eid = str(rec.get("id") or "").strip()
+    if not eid:
+        eid = dt.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + str(rec.get("kind") or "exp")[:8]
+    c.execute(
+        "INSERT OR REPLACE INTO experiments"
+        "(id,kind,created,git_sha,data_hash,feature_version,params,metrics,artifacts,note)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (eid, str(rec.get("kind") or ""),
+         str(rec.get("created") or dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+         str(rec.get("git_sha") or ""), str(rec.get("data_hash") or ""),
+         int(rec.get("feature_version") or 0),
+         json.dumps(rec.get("params") or {}, ensure_ascii=False, default=_jsonable),
+         json.dumps(rec.get("metrics") or {}, ensure_ascii=False, default=_jsonable),
+         json.dumps(rec.get("artifacts") or {}, ensure_ascii=False, default=_jsonable),
+         str(rec.get("note") or "")))
+    c.commit()
+    return eid
+
+
+def exp_list(limit: int = 30, kind: str = "") -> list[dict]:
+    """按时间倒序列出实验；kind 为空则不过滤。"""
+    sql = "SELECT " + ",".join(_EXP_COLS) + " FROM experiments"
+    args: list = []
+    if kind:
+        sql += " WHERE kind=?"
+        args.append(kind)
+    sql += " ORDER BY created DESC, id DESC LIMIT ?"
+    args.append(max(1, min(int(limit or 30), 300)))
+    return [_exp_row(r) for r in conn().execute(sql, args)]
+
+
+def exp_get(eid: str) -> dict | None:
+    r = conn().execute("SELECT " + ",".join(_EXP_COLS) +
+                       " FROM experiments WHERE id=?", (str(eid),)).fetchone()
+    return _exp_row(r) if r else None
+
+
+def exp_latest(kind: str = "") -> dict | None:
+    rows = exp_list(1, kind)
+    return rows[0] if rows else None
 
 
 # --------------------------------------------------------------------------

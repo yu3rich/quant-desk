@@ -48,8 +48,8 @@ test("导航分组：选股 / 验证 / 行情与数据 / 实盘 / 其他", () =>
     assert.deepEqual(groups.map((g) => g.label),
       ["选股", "验证", "行情与数据", "实盘", "其他"]);
     assert.deepEqual(groups[0].tabs, ["screen", "stock", "picks", "target"]);
-    assert.deepEqual(groups[1].tabs, ["overview", "scan", "factors"],
-      "行情走势不该留在验证组");
+    assert.deepEqual(groups[1].tabs, ["gate", "overview", "scan", "factors"],
+      "验收门槛属于验证组，且排在最前：它是后面所有验证的前置开关");
     assert.deepEqual(groups[2].tabs, ["kline", "pool", "ind", "hub"],
       "看盘/股票池/行业/数据维护归一组");
     for (const g of groups) {

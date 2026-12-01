@@ -43,6 +43,7 @@ import portfolio
 import datapack
 import capital
 import stockview
+import recorder
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -1623,14 +1624,25 @@ def screen_dataset():
     """构造多期横截面训练样本（标签使用未来收益，仅供模型训练）。"""
     try:
         b = request.get_json(silent=True) or {}
-        return jsonify(screener.build_dataset(
+        r = screener.build_dataset(
             start=str(b.get("start") or "20220101"),
             end=b.get("end") or dt.date.today().strftime("%Y%m%d"),
             horizon=int(b.get("horizon") or 10), step=int(b.get("step") or 5),
             max_symbols=int(b.get("max_symbols") or 800),
-            scope=str(b.get("scope") or "cached"),
+            scope=str(b.get("scope") or "pit"),
             neutral_mode=str(b.get("neutral") or "none"),
-            label_mode=str(b.get("label_mode") or "rank")))
+            label_mode=str(b.get("label_mode") or "rank"))
+        if r.get("ok"):
+            recorder.record(
+                "dataset", params={k: r.get(k) for k in
+                                   ("start", "end", "horizon", "step", "scope",
+                                    "max_symbols", "label_mode", "neutral")},
+                metrics={"rows": r.get("rows"), "symbols": r.get("symbols"),
+                         "cross_sections": r.get("cross_sections"),
+                         "pit_dropped": r.get("pit_dropped")},
+                artifacts={"file": r.get("file") or ""},
+                note="训练集构造：scope=%s，PIT 剔除 %s 行" % (r.get("scope"), r.get("pit_dropped")))
+        return jsonify(r)
     except Exception as e:
         return fail(e)
 
@@ -1640,7 +1652,20 @@ def screen_train():
     """训练 LightGBM（缺失时自动降级岭回归），时序切分验证。"""
     try:
         b = request.get_json(silent=True) or {}
-        return jsonify(mlmodel.train(b.get("params") or {}))
+        r = mlmodel.train(b.get("params") or {})
+        if r.get("ok"):
+            recorder.record(
+                "train", params={"params": r.get("params") or {},
+                                 "split": {"train_end": r.get("train_end"),
+                                           "valid_start": r.get("valid_start"),
+                                           "purge_days": r.get("purge_days")},
+                                 "rows_train": r.get("rows_train"),
+                                 "rows_valid": r.get("rows_valid")},
+                metrics=r.get("metrics") or {},
+                artifacts={"model": str(getattr(mlmodel, "MODEL_PATH", ""))},
+                note="engine=%s，%s 期训练 / %s 期验证" % (
+                    r.get("engine"), r.get("train_days"), r.get("valid_days")))
+        return jsonify(r)
     except Exception as e:
         return fail(e)
 
@@ -2111,6 +2136,62 @@ def review_bench():
             days=int(a.get("days", 250)), step=int(a.get("step", 1)),
             topn=int(a.get("topn", 20)), hold=int(a.get("hold", 10)),
             pool=int(a.get("pool", 300)), slippage_bp=float(a.get("slippage", 5))))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/review/walk-forward", methods=["GET", "POST"])
+def review_walk_forward():
+    """样本外验收（Gate A）：后台滚动重训，GET 读进度与上一次结果。
+
+    为什么是后台任务：5 个窗口 × 250 日重训 + 参数曲面，实测 1~3 分钟，
+    同步请求会撞前端超时；而且和选股一样，浏览器放弃不代表后端该停。
+    """
+    try:
+        if request.method == "GET":
+            st = review.wf_state()
+            res = {} if st.get("running") else review.load_wf()
+            return jsonify({"ok": True, "state": st, "result": res,
+                            "data": recorder.data_detail()})
+        b = request.get_json(silent=True) or {}
+        kw = {
+            "train_days": int(b.get("train_days") or 250),
+            "test_days": int(b.get("test_days") or 60),
+            "windows": int(b.get("windows") or 5),
+            "topn": int(b.get("topn") or 20),
+            "hold": int(b.get("hold") or 10),
+            "pool": int(b.get("pool") or 300),
+            "slippage_bp": float(b.get("slippage") or 5),
+            "horizon": int(b.get("horizon") or 10),
+            "neutral_mode": str(b.get("neutral") or "none"),
+            "funnel": b.get("funnel", True) not in (False, 0, "0", "false", "False"),
+        }
+        return jsonify(review.walk_forward_async(**kw))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/exp/list")
+def exp_list():
+    """实验记录：谁跑出来的、用的哪份数据、是否已失效。"""
+    try:
+        rows = store.exp_list(limit=int(request.args.get("limit", 40)),
+                              kind=str(request.args.get("kind") or ""))
+        for r in rows:
+            r["stale"] = recorder.stale(r)
+        return jsonify({"ok": True, "items": rows, "data": recorder.data_detail()})
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/exp/<eid>")
+def exp_one(eid):
+    try:
+        r = store.exp_get(eid)
+        if not r:
+            return jsonify({"ok": False, "error": "实验记录不存在"})
+        r["stale"] = recorder.stale(r)
+        return jsonify({"ok": True, "item": r})
     except Exception as e:
         return fail(e)
 
