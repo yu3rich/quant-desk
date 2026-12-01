@@ -67,12 +67,12 @@ footer{text-align:center;color:var(--ink3);font-size:12px;padding:10px 0 30px}
 
 <header>
   <h1>从「研究工作台」到「量化交易」：升级设计</h1>
-  <p class="sub">QuantDesk · 2026-12-01　·　不是功能清单，是「验收 → 回测 → 风控 → 执行」的分层路线与退出条件</p>
+  <p class="sub">QuantDesk · 2026-12-01 起草，16:10 更新为「第 0 层已落地」的实际状态　·　不是功能清单，是「验收 → 回测 → 风控 → 执行」的分层路线与退出条件</p>
   <div class="kpis">
     <div class="kpi"><b>4</b><span>能力层 · 3 道验收闸门</span></div>
     <div class="kpi"><b>+0.66%</b><span>样本外 vs 同池等权（每期，扣成本）</span></div>
     <div class="kpi"><b>1.28</b><span>信息比率 IR（样本外 300 日）</span></div>
-    <div class="kpi"><b>第 0 层</b><span>已动工 · Gate A 压线通过</span></div>
+    <div class="kpi"><b>第 0 层</b><span>5 项已交付 · Gate A 压线通过</span></div>
   </div>
 </header>
 
@@ -99,7 +99,7 @@ footer{text-align:center;color:var(--ink3);font-size:12px;padding:10px 0 30px}
   <table>
     <tr><th>已有</th><th>边界</th></tr>
     <tr><td>980 万根 hfq 日线入 <code>bars</code>、<code>data_day()</code> 众数口径、指数独立 <code>index_bars</code></td><td>行情是复权价，<code>spot.real_price</code> 负责换算真实价；下单必须用真实价，这个换算尚未进入任何执行路径</td></tr>
-    <tr><td>24 因子 → 中性化 → LightGBM → 6 层漏斗 → 行业上限 → TopN</td><td><b>已修 P0-1</b>：<code>build_dataset(scope="pit")</code> 默认走 PIT 池，含已退市股票、按 <code>listing.windows()</code> 过滤上市前/退市后。但<b>线上模型 <code>model.json</code> 仍是 11-25 用旧口径训练的</b>，重训未做</td></tr>
+    <tr><td>24 因子 → 中性化 → LightGBM → 6 层漏斗 → 行业上限 → TopN</td><td><b>已修 P0-1 并已重训</b>：<code>build_dataset(scope="pit")</code> 默认走 PIT 池，含已退市股票、按 <code>listing.windows()</code> 过滤上市前/退市后。线上模型已是 12-01 新口径（786 只 / 171,557 行 / <code>rank_ic 0.1118</code>），旧模型留 <code>data/backup_model_20261201/</code></td></tr>
     <tr><td><code>review.walk_forward()</code>：滚动重训、embargo 12 日、非重叠持仓期</td><td><b>样本外</b>，但训练不落盘（故意不污染线上模型）、ST 层强制关闭（历史名称无 PIT 源）、只覆盖 5 个窗口</td></tr>
     <tr><td><code>review.replay_curve()</code>：T+1 收盘建仓、退市股结算、成本网格</td><td><b>逐期回放、in-sample</b>，现在只作「乐观上限」与新旧口径对照，不再当证据；不是事件驱动撮合，没有订单/部分成交/涨跌停不可成交</td></tr>
     <tr><td><code>bench.metrics() / cost_grid() / breakeven_slippage()</code></td><td><b>已接进主结果</b>：<code>_wf_metrics()</code> 直接给净超额 / IR / 盈亏平衡滑点，<code>_gate_a()</code> 按 2× 滑点判容量</td></tr>
@@ -121,7 +121,8 @@ footer{text-align:center;color:var(--ink3);font-size:12px;padding:10px 0 30px}
     <tr><td>事前风控</td><td><span class="tag t1">半</span></td><td>暴露上限、回撤熔断、日内亏损限额、异常价拦截、重复下单幂等</td><td>纸面 <code>target()</code> 的约束还没有变成「下单前一定会检查」的代码</td></tr>
     <tr><td>实盘对账</td><td><span class="tag t0">无</span></td><td>成交回报落库、资金/持仓对账、断线重连与幂等、审计日志</td><td>没有对账，回测与实盘的偏差永远查不出原因</td></tr>
   </table>
-  <div class="warn"><b>顺序的含义：</b>第 0 层不是「准备工作」，它是<b>决策点</b>。三道闸门任一不过，后面所有层的投入都应归零；这正是 11-30 定下「暂停 P1/P2」的原因，本次升级设计沿用同一纪律。</div>
+  <div class="warn"><b>顺序的含义：</b>第 0 层不是「准备工作」，它是<b>决策点</b>。三道闸门任一不过，后面所有层的投入都应归零；这正是 11-30 定下「暂停 P1/P2」的原因，本次升级设计沿用同一纪律。
+  <b>12-01 的进展</b>：Gate A 已压线通过（附 1 条告警），所以「第 0 层」从待办变成交付；但压线不等于稳固 —— 窗口只有 5 个、t 值 1.41，<b>P1-2 / P2-5 等口径问题仍未修</b>，因此第 1 层暂不动工。</div>
 </section>
 
 <section>
@@ -170,8 +171,8 @@ footer{text-align:center;color:var(--ink3);font-size:12px;padding:10px 0 30px}
     <line x1="736" y1="105" x2="758" y2="105" stroke="var(--ink3)" stroke-width="1.5" marker-end="url(#ar)"></line>
 
     <rect x="12" y="212" width="474" height="62" rx="10" fill="var(--surface)" stroke="var(--stroke)"></rect>
-    <text x="26" y="236" font-size="13" font-weight="700" fill="var(--up)">Gate A · 样本外扣成本净超额 &gt; 0 且 IR ≥ 0.5</text>
-    <text x="26" y="258" font-size="11.5" fill="var(--ink3)">不过 → 停在第 0 层，不建回测引擎，不接券商（当前状态）</text>
+    <text x="26" y="236" font-size="13" font-weight="700" fill="var(--amber)">Gate A · 六项硬条件（净超额&gt;0、IR≥0.5、窗口≥60%…）</text>
+    <text x="26" y="258" font-size="11.5" fill="var(--ink3)">12-01 压线通过（附 1 条告警）→ 可进第 1 层，但先攒窗口</text>
     <rect x="512" y="212" width="474" height="62" rx="10" fill="var(--surface)" stroke="var(--stroke)"></rect>
     <text x="526" y="236" font-size="13" font-weight="700" fill="var(--amber)">Gate B / C · 回测≡模拟盘 · 风控可拦截 · 全链路可审计</text>
     <text x="526" y="258" font-size="11.5" fill="var(--ink3)">不过 → 回第 1/2 层修口径，绝不带着未验证的策略上实盘</text>
@@ -180,8 +181,8 @@ footer{text-align:center;color:var(--ink3);font-size:12px;padding:10px 0 30px}
 </section>
 
 <section>
-  <h2>3. 第 0 层怎么做（下一步真正该动手的部分）</h2>
-  <p>这一层不写新框架，全部落在现有模块上，目标只是把「一个数字」变成「一组可复现、可推翻的数字」。</p>
+  <h2>3. 第 0 层做了什么（12-01 已落地）</h2>
+  <p>这一层没有写新框架，全部落在现有模块上，目标是把「一个数字」变成「一组可复现、可推翻的数字」。五件事都已交付，下面同时写明<b>实测结果</b>与<b>遗留问题</b>。</p>
 
   <div class="layer">
     <div class="hd"><span class="tag t0">0-1</span><b>训练集 PIT 化（先修 P0-1）</b><span class="tag ok">已完成</span><span class="note">screener.pit_pool / pit_filter</span></div>
@@ -244,6 +245,19 @@ footer{text-align:center;color:var(--ink3);font-size:12px;padding:10px 0 30px}
     Top20/5 0.332%、Top20/20 0.636%。Top10 最强但 t 只有 1.35（6 期），Top20/20 只有 3 期，
     <b>结论：方向稳定，强度不可信</b>。</p>
   </div>
+
+  <h3>第 0 层交付清单（12-01）</h3>
+  <table>
+    <tr><th>编号</th><th>交付</th><th>状态</th><th>实测结果 / 关键取舍</th></tr>
+    <tr><td>0-1</td><td>PIT 训练池 <code>pit_pool / pit_filter</code></td><td><span class="tag ok">完成</span></td><td>训练集含退市股 64 只 / 11,286 行（6.6%）。<b>净效应 RankIC +0.0047、Top20 超额 +0.002%/期</b> —— 价值在口径一致，不在提升 IC</td></tr>
+    <tr><td>0-2</td><td>样本外 <code>walk_forward()</code></td><td><span class="tag ok">完成</span></td><td>300 日 / 30 期：净超额 <b>+0.66%/期</b>、IR 1.28、t 1.41、胜率 63.3%；embargo 12 日、持仓不重叠、训练不落盘</td></tr>
+    <tr><td>0-3</td><td>成本后主结果</td><td><span class="tag ok">完成</span></td><td>盈亏平衡滑点 <b>38bp</b>（假设 5bp 的 7.6 倍）；另算相对沪深300 净超额，防止拿同池超额冒充机会成本</td></tr>
+    <tr><td>0-4</td><td><code>experiments</code> 表 + <code>recorder.py</code></td><td><span class="tag ok">完成</span></td><td>三次重跑指标<b>完全一致</b>（0.66 / 1.28 / 1.41 / 38bp），可复现性成立</td></tr>
+    <tr><td>0-5</td><td>参数稳定性曲面</td><td><span class="tag ok">完成</span></td><td>TopN × hold <b>5/5 组全为正</b>（0.332% ~ 1.12%）；每窗口只训练一次，比的是参数不是切分</td></tr>
+    <tr><td>—</td><td><b>遗留</b></td><td><span class="tag t1">未修</span></td><td>P1-2 估值 <code>as_of</code>、P2-5 行业生效区间；<code>prewarm_delisted()</code> 未跑全（缓存仅 69 只退市股）；换手 × 滑点全网格未作为回测输出</td></tr>
+  </table>
+  <p class="note">这张表就是 Gate A 的完整证据链：每个数字都能追到「哪份数据、哪份代码、哪组参数」，
+  也能被 <code>tests_walk_forward.py</code> 的口径测试推翻。</p>
 
   <h3>怎么自己复核这套结论</h3>
   <p>打开工作台 →「验收门槛」页（验证组第一位），点「跑样本外验收」约 10 秒出结果：
@@ -369,9 +383,11 @@ CREATE TABLE risk_events(at TEXT, run_id TEXT, level TEXT, rule TEXT, detail TEX
     <tr><td><span class="tag t0">A</span> 验收门槛</td><td>PIT 训练池、<code>walk_forward()</code>、成本后主结果、<code>experiments</code> 表、参数曲面、一份「过/不过」报告</td><td><span class="tag ok">已完成</span>（12-01）</td><td>Gate A 六项全过才进 B；不过则继续修数据/假设</td></tr>
     <tr><td><span class="tag t1">B</span> 事件回测</td><td><code>backtest/</code> 六个模块、8 张 bt_* 表、回测 API 与结果页、拒单与容量诊断</td><td>A 通过（压线，需再攒窗口）</td><td>Gate B 通过（回测 ≡ 模拟盘）</td></tr>
     <tr><td><span class="tag t2">C</span> 组合风控</td><td>再平衡任务、事前限额引擎、<code>risk_events</code>、暴露/特异收益归因、<code>/api/live/plan</code></td><td>B 通过</td><td>Gate C 通过</td></tr>
-    <tr><td><span class="tag ok">D</span> 执行运维</td><td>券商适配层、订单状态机、成交回报与对账、模拟盘满一个再平衡周期、监控告警审计</td><td>C 通过 + 交易所报备 / 券商接口授权</td><td>先模拟、后小资金、再谈规模</td></tr>
+    <tr><td><span class="tag ok">D</span> 执行运维</td><td>券商适配层、订单状态机、成交回报与对账、模拟盘满一个再平衡周期、监控告警审计</td><td>C 通过（<b>个人自用不需交易所报备</b>，商用才需要）</td><td>先模拟、后小资金、再谈规模</td></tr>
   </table>
-  <p class="note">表里刻意不写时间估计：每阶段的退出条件才是排期依据，Gate A 不过，后面三行的工期没有意义。</p>
+  <p class="note">表里刻意不写时间估计：每阶段的退出条件才是排期依据。
+  <b>Gate A 只是压线通过</b>（窗口 5 个、t 1.41），所以第 1 层的启动条件是「再攒够窗口让 t ≥ 2」，
+  而不是「已经通过所以可以开工」—— 这两句话的差别，就是这套纪律有没有用的差别。</p>
 </section>
 
 <section>
@@ -400,7 +416,7 @@ CREATE TABLE risk_events(at TEXT, run_id TEXT, level TEXT, rule TEXT, detail TEX
       <h3>工程上不做</h3>
       <ul>
         <li>不换框架、不把 980 万根 bars 导成别的格式</li>
-        <li>不在 Gate A 之前接券商 / 写下单接口（<code>emtlink.py</code> 保持只读）</li>
+        <li>不在 Gate A <b>稳固</b>之前接券商 / 写下单接口（<code>emtlink.py</code> 保持只读）。「稳固」= 样本外窗口 ≥ 10 个且 t ≥ 2，不是「六项刚压线通过」</li>
         <li>不让 LLM 进入下单路径：只做假设生成、因子草稿、研究助理、报告叙述</li>
         <li>不拿 in-sample 回放当样本外证据，不挑单组最好看的参数</li>
         <li>不跳过模拟盘；不用「实盘滑点大」解释回测与实盘的偏差</li>
