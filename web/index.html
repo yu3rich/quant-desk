@@ -185,6 +185,14 @@
       </div>
       <!-- 任务进度统一由右上角状态灯承担，这里不再单独显示 -->
 
+      <!-- 项目仓库入口：常显胶囊，不放进按页面分组显隐的 .chips[data-ctx] 里，
+           否则切到回测 / 数据中心等分组时链接会消失。外链一律新标签页打开。 -->
+      <a class="chip gh" id="chipGithub" href="https://github.com/yu3rich/quant-desk"
+         target="_blank" rel="noopener noreferrer"
+         aria-label="打开本项目 GitHub 仓库（新标签页）"
+         data-tip-name="本项目仓库"
+         data-tip="github.com/yu3rich/quant-desk · 私有仓库，需用自己的 GitHub 账号登录后查看">GitHub</a>
+
       <!-- 系统状态灯：空闲时绿点；有后端任务时蓝色圆环显示总进度；
            有前端本地任务时同一位置转圈（尺寸与圆环一致），悬停看明细。
            原来这里是「?」术语表入口，术语表已独立成页（其他 → 术语表）。 -->

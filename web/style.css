@@ -194,6 +194,11 @@ body.in-tauri .sidebar{top:34px;height:calc(100vh - 34px)}
 .chip b{color:var(--ink);font-weight:650}
 .chip.good{background:var(--down-soft);border-color:#cdeadd;color:#0f7d56}
 .chip.warn{background:var(--amber-soft);border-color:#f0dcb5;color:var(--amber)}
+/* 顶栏仓库入口：沿用胶囊外框，箭头用伪元素，窄屏也不会把标签撑长 */
+a.chip.gh{text-decoration:none;cursor:pointer}
+a.chip.gh::after{content:"↗";margin-left:4px;opacity:.7}
+a.chip.gh:hover{background:var(--blue-soft);border-color:var(--blue);color:var(--blue-dark)}
+a.chip.gh:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 button.chip{font:inherit;cursor:pointer}
 button.chip:hover{border-color:var(--amber)}
 /* 页面切换：参数条与状态标签只在所属分组里出现 */
