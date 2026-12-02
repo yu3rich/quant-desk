@@ -74,38 +74,28 @@ async function setup(t) {
   return ctx;
 }
 
-test("漏斗摘要与样本池数字在同一张卡内、紧邻显示", async (t) => {
+test("样本池只留大数字，漏斗摘要那行已删（数字在链条上）", async (t) => {
   const ctx = await setup(t);
   const { window, doc } = ctx;
 
   // 等候选榜渲染完
   await tick(window, 20);
 
-  const sub = doc.querySelector("#scrSampleSub");
-  assert.ok(sub, "应有摘要节点 #scrSampleSub");
+  // 「共剔除 N 只 · 单行业上限 · 覆盖 M 个行业」是把漏斗链上的数字再念一遍，
+  // 用户明确要求去掉；链条本身仍在（逐层剩多少 / 剔多少）。
+  assert.equal(doc.querySelector("#scrSampleSub"), null, "摘要行不该再存在");
+  assert.ok(!/共剔除/.test(doc.querySelector(".scr-dash").textContent),
+    "卡内不该再有「共剔除」这种复述");
 
-  const txt = sub.textContent || "";
-  assert.ok(txt.includes("共剔除"), `摘要应含「共剔除」，实际：${txt}`);
-  assert.ok(txt.includes("单行业上限"), `摘要应含行业上限说明，实际：${txt}`);
-  assert.ok(txt.includes("覆盖 12 个行业"), `摘要应含行业数，实际：${txt}`);
-
-  // 摘要不再放进 #scrSampleBox（那个格子太窄，长摘要会把标题挤成竖排），
-  // 但必须仍在同一张卡（.scr-dash）内，且紧跟在结论条之后。
   const pool = doc.querySelector("#scrSampleBox");
   assert.ok(pool, "样本数容器应保留");
   assert.ok(pool.querySelector("#scrSampleN"), "样本数节点应保留");
+  assert.ok(pool.closest(".scr-dash"), "样本池应在「本期候选」卡内");
 
-  const card = pool.closest(".scr-dash");
-  assert.ok(card, "样本池应在「本期候选」卡内");
-  assert.ok(card.contains(sub), "摘要应与样本池在同一张卡内");
-
-  // 摘要应排在结论条之后（不是塞在右上角那个小格子里）
-  const top = card.querySelector(".scr-top");
-  assert.ok(top, "应有结论条 .scr-top");
-  assert.ok(
-    top.compareDocumentPosition(sub) & window.Node.DOCUMENT_POSITION_FOLLOWING,
-    "摘要应位于结论条之后",
-  );
+  const funnel = doc.querySelector("#scrFunnel");
+  assert.ok(funnel, "漏斗链条应保留");
+  assert.ok(funnel.querySelectorAll(".scr-fn-step").length >= 2,
+    "漏斗链条仍逐层列出剩余数量");
 });
 
 test("候选榜不再内嵌滚动容器", async (t) => {

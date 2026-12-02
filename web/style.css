@@ -524,17 +524,11 @@ td.sell{color:var(--down);font-weight:600}
 .scr-dash .scr-top-title{flex:1 1 auto}
 .scr-top-sub{font-size:var(--fs-2);color:var(--ink3);margin:4px 0 0}
 /* 样本池数字：右上角只放「只样本」这个大数字。
-   摘要不再塞在这里（它太长，会把标题/胶囊挤变形），
-   改为卡内独立一行 .scr-num-sub。 */
+   漏斗的逐层数字画在表格上方的链条里，不再另起一行摘要。 */
 .scr-top-num{grid-area:num;justify-self:end;align-self:start;
   display:flex;flex-direction:column;align-items:flex-end;gap:2px;
   min-width:0;text-align:right}
 .scr-num-main{display:flex;align-items:baseline;gap:4px;white-space:nowrap}
-/* 漏斗结论摘要：跨满整卡宽度、紧贴结论条下方，左侧对齐标题 */
-.scr-num-sub{margin:0 0 2px;font-size:var(--fs-1);color:var(--ink3);
-  line-height:1.55;white-space:normal;text-align:left}
-.scr-num-sub[hidden]{display:none}
-.scr-num-sub[hidden]{display:none}
 .scr-top-num b{font-size:var(--fs-6);line-height:.9;letter-spacing:-.035em;font-variant-numeric:tabular-nums}
 .scr-top-num span{font-size:var(--fs-2);color:var(--ink3)}
 .scr-top-tools{grid-area:tools;display:flex;gap:4px;flex-wrap:wrap;align-items:center;min-width:0}

@@ -349,7 +349,8 @@ def main():
     if not jump.get("tab") or jump.get("body") != "about":
         mech_bad += 1
         print("  !! 点入口没有切到关于页")
-    time.sleep(1.2)
+    # smooth 滚动是动画：1.2s 时可能还没滚到位，量到 160px 就把目录高亮误判成上一节。
+    time.sleep(2.4)
     pos = ev("""(() => {
       const el = document.querySelector('#ab-real');
       const head = document.querySelector('#abToc a.on');
@@ -360,6 +361,9 @@ def main():
     if pos["scrolled"] is None or pos["scrolled"] > 400:
         mech_bad += 1
         print("  !! 没有滚到「实盘复盘」章节（top=%s）" % pos["scrolled"])
+    if pos["toc"] != "实盘复盘":
+        mech_bad += 1
+        print("  !! 目录高亮停在「%s」，没跟上跳转" % pos["toc"])
 
     # 选股历史的角标走的是另一条渲染函数（pkDetail），jsdom 测过还不够：
     # 真浏览器里再确认一次「有行就有角标」。

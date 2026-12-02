@@ -70,8 +70,10 @@ test("请求超时后等后台落盘，再载入新一批候选", async () => {
     await window.scrWaitBackground("2026-12-01 10:16:46");   // 旧批次号
     const body = doc.querySelector("#scrBody").textContent;
     assert.ok(body.includes("民生银行"), "新批次应被载入候选榜（实际：" + body.slice(0, 60) + "）");
-    assert.match(doc.querySelector("#scrHeadline").textContent, /上次落盘的候选/,
-      "载入后标题应说明这是落盘结果，而不是「正在生成」");
+    const head = doc.querySelector("#scrHeadline");
+    assert.ok(!/正在生成|正在用本地行情/.test(head.textContent),
+      "载入后标题不该还停在「正在生成」");
+    assert.ok(head.hidden, "恢复态不写说明性标题（用户要求去掉）");
   } finally {
     close(ctx);
   }

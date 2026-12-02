@@ -108,7 +108,7 @@ test("init 先恢复落盘候选，恢复成功就不调 screenRun", async (t) =
   assert.equal(apiFor.runCalls, 0, "已有落盘记录时不应自动重算");
 });
 
-test("首屏直接显示上次候选，并提示是恢复展示", async (t) => {
+test("首屏直接显示上次候选，不再写「上次候选 / 上次落盘 / 不是重算」", async (t) => {
   const ctx = makePage({ api: apiFor });
   t.after(() => close(ctx));
   await boot(ctx);
@@ -118,16 +118,18 @@ test("首屏直接显示上次候选，并提示是恢复展示", async (t) => {
   const rows = doc.querySelectorAll("#scrBody tr[data-code], #scrBody tr .codelink");
   assert.ok(rows.length >= 2, `应渲染出恢复的候选，实际 ${rows.length} 行`);
 
+  // 这三行是同一件事的三种说法（只数 / 状态 / 为什么不是新的），用户要求去掉：
+  // 只数看行数、新不新看数据日、要不要重跑看「重新选股」按钮。
   const pill = doc.getElementById("scrScorePill");
-  assert.ok(pill.textContent.includes("上次候选"), `胶囊应标注恢复，实际：${pill.textContent}`);
-
+  assert.ok(pill.hidden, "恢复态不该再挂「上次候选 · N 只」胶囊");
   const note = doc.getElementById("scrScoreNote");
-  assert.ok(note.textContent.includes("上一次选股记录"),
-    `应说明不是重新计算，实际：${note.textContent}`);
-
+  assert.ok(note.hidden && !note.textContent, "恢复态不该再解释「不是重新计算的结果」");
   const head = doc.getElementById("scrHeadline");
-  assert.ok(head.textContent.includes("重新选股"),
-    `应引导用户手动重选，实际：${head.textContent}`);
+  assert.ok(head.hidden && !head.textContent, "恢复态不该再写「上次落盘的候选 · 点重新选股」");
+
+  // 状态没有丢：数据日照常显示，用户仍能判断这是哪天的榜单
+  assert.match(doc.getElementById("scrAsOfTag").textContent, /11-23/,
+    "数据日仍要显示");
 });
 
 test("彩虹提醒逻辑保留：scrIsStale / scrMarkStale 仍在", () => {
@@ -156,6 +158,25 @@ test("无落盘记录时仍会自动出数（新用户不空表）", async (t) =
   assert.ok(apiFor.runCalls >= 1, "无落盘记录时应自动出数一次");
 });
 
+test("恢复态点「重新选股」先把标题与胶囊露出来（否则进度写在隐藏节点里）", async (t) => {
+  const ctx = makePage({ api: apiFor });
+  t.after(() => close(ctx));
+  await boot(ctx);
+  const { doc, window } = ctx;
+  await tick(window, 8);
+  assert.ok(doc.getElementById("scrHeadline").hidden, "前置：恢复态标题是收起的");
+  assert.ok(doc.getElementById("scrScorePill").hidden, "前置：恢复态胶囊是收起的");
+
+  const p = window.screenRun(false);
+  await tick(window, 1);
+  const head = doc.getElementById("scrHeadline");
+  assert.ok(!head.hidden, "点选股后标题必须重新可见");
+  assert.match(head.textContent, /正在|按打分取前/, "标题写回进度或结果文案");
+  assert.ok(!head.textContent.includes("上次"), "不该还停在恢复态文案");
+  assert.ok(!doc.getElementById("scrScorePill").hidden, "胶囊也要回来");
+  await p;
+});
+
 test("恢复路径也渲染辩护 / LLM 解读 / 行业分布 / 漏斗（不烧 token）", async (t) => {
   const ctx = makePage({ api: apiFor });
   t.after(() => close(ctx));
@@ -163,13 +184,16 @@ test("恢复路径也渲染辩护 / LLM 解读 / 行业分布 / 漏斗（不烧 
   const { doc } = ctx;
   await tick(ctx.window, 20);   // 等 bearRestore / scrLlmRestore 的二次请求落地
 
-  // 辩护：卡片状态行出现「本批存档 · 辩护 …」
+  // 辩护：状态行不再复述「本批存档 · 辩护 xx · 裁决 xx · N 只 · 否决 M 只」，
+  // 结论看表格「辩护」列、模型与否决数看右上角徽标。
   const bearBody = doc.getElementById("bearBody");
   assert.ok(bearBody, "应有空头辩护卡片");
-  assert.ok(bearBody.textContent.includes("本批存档"),
-    `恢复后辩护应标「本批存档」，实际：${bearBody.textContent.slice(0, 60)}`);
-  assert.ok(bearBody.textContent.includes("辩护"),
-    `辩护模型信息应出现，实际：${bearBody.textContent.slice(0, 60)}`);
+  assert.equal(bearBody.hidden, true, "没有降级原因时状态行应整行收起");
+  assert.ok(!bearBody.textContent.includes("本批存档"),
+    `状态行不该再复述存档信息，实际：${bearBody.textContent.slice(0, 60)}`);
+  const bearPill = doc.getElementById("bearPill");
+  assert.match(bearPill.textContent, /已裁决：留 2 \/ 否决 0/,
+    `徽标仍要给出裁决结果，实际：${bearPill.textContent}`);
 
   // LLM 解读：胶囊变成 LLM · 已恢复
   const llmPill = doc.getElementById("scrLlmMode");

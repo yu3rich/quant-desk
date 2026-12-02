@@ -271,9 +271,7 @@
           </div>
           <p class="scr-top-sub" id="scrHeadline">正在用本地行情生成横截面候选…</p>
         </div>
-        <!-- 样本池：右上角只放「本期参与打分的只数」。
-             漏斗摘要单独占一行、跨满整卡宽度（见下方 scr-num-sub），
-             因为它往往比右上角那点空间长得多，挤在一起会撑破整条结论。 -->
+        <!-- 样本池：右上角只放「本期参与打分的只数」。 -->
         <div class="scr-top-num" id="scrSampleBox">
           <div class="scr-num-main">
             <b id="scrSampleN">—</b><span>只样本</span>
@@ -290,8 +288,6 @@
       </div>
       <!-- 长任务说明：后端在跑，切页不影响；进度统一看右上角状态灯 -->
       <p class="scr-run-note">选股一般 10~60 秒（含全市场快照）· 可离开本页，进度看右上角状态灯</p>
-      <!-- 漏斗结论摘要：跨满整卡宽度，紧跟结论条 -->
-      <p class="scr-num-sub" id="scrSampleSub"></p>
 
       <!-- 常用参数：一行放下，低频条件折叠 -->
       <div class="scr-params">
@@ -363,7 +359,6 @@
         <div class="card">
             <div class="scr-table-head">
               <h3>行业分布 <span class="pill no" id="scrExpoPill">待计算</span></h3>
-              <span class="hint" id="scrExpoHint"></span>
             </div>
             <div class="expo-wrap">
               <div class="expo-kv">
@@ -411,7 +406,7 @@
           </div>
         </div>
         <div class="scr-under">
-          <p class="note" id="scrScoreNote">口径将在运行后显示。</p>
+          <p class="note" id="scrScoreNote"></p>
           <p class="note scr-warn" id="scrWarn" hidden></p>
           <!-- 辩护状态/提示：结论已经并进表格「辩护」列，这里只放一行状态与失败原因 -->
           <p class="note bear-inline" id="bearBody"></p>

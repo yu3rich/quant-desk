@@ -3900,11 +3900,11 @@ async function screenResume() {
   renderExposure(r.industry && r.industry.exposure, r.neutral);
   const tag = $("#scrAsOfTag");
   if (tag) tag.textContent = r.as_of ? ("数据日 " + r.as_of.slice(5)) : "";
+  // 恢复态不写「上次候选 · N 只」「上次落盘的候选 · 点重新选股生成新结果」这类
+  // 说明性文案：只数看榜单行数、数据新不新看数据日与彩虹提醒、要不要重跑看
+  // 「重新选股」按钮本身。这三行曾是同一件事的三种说法，用户要求去掉。
   const pill = $("#scrScorePill");
-  if (pill) {
-    pill.textContent = "上次候选 · " + r.candidates.length + " 只";
-    pill.className = "pill off";
-  }
+  if (pill) { pill.textContent = ""; pill.hidden = true; }
   const n = $("#scrSampleN");
   if (n) {
     // 右上角是「参与打分的样本数」，不是候选只数；和 screenRun 用同一口径/格式。
@@ -3912,10 +3912,9 @@ async function screenResume() {
     n.textContent = sampleN > 0 ? sampleN.toLocaleString("zh-CN") : "—";
   }
   const h = $("#scrHeadline");
-  if (h) h.textContent = "上次落盘的候选 · 点「重新选股」生成新结果";
+  if (h) { h.textContent = ""; h.hidden = true; }
   const note = $("#scrScoreNote");
-  if (note) note.textContent = "显示上一次选股记录（" +
-    String(r.last_pick_at || r.as_of || "").slice(5, 16) + "），不是重新计算的结果。";
+  if (note) { note.textContent = ""; note.hidden = true; }
 
   // 彩虹提醒沿用同一判据：本交易日是否留过档 + 榜单数据日是否已落后
   scrMarkStale(scrIsStale(r));
@@ -3947,9 +3946,18 @@ async function screenRun(silent, btn) {
       }
     }, 8000);
   }
+  // 恢复态把标题与胶囊收起来了（不写「上次候选」那套说明），一动手选股就得
+  // 重新露出来 —— 否则点「重新选股」后进度、引擎名、失败原因全写进隐藏节点，
+  // 页面上看着像没反应。
+  const showHead = () => {
+    const h = $("#scrHeadline"), pl = $("#scrScorePill");
+    if (h) h.hidden = false;
+    if (pl) pl.hidden = false;
+  };
   const work = async () => {
     if (!silent) {
       sysTaskStart("screen", "选股");
+      showHead();
       $("#scrSampleN").textContent = "…";
       $("#scrHeadline").textContent = "正在用本地行情生成横截面候选…";
     }
@@ -3986,6 +3994,7 @@ async function screenRun(silent, btn) {
       if (!silent && /超时/.test(String(r.error || ""))) {
         return await scrWaitBackground(beforeAt);
       }
+      showHead();
       $("#scrScorePill").textContent = "暂无候选";
       $("#scrScorePill").className = "pill off";
       $("#scrSampleN").textContent = "0";
@@ -4019,10 +4028,12 @@ async function screenRun(silent, btn) {
     scrLlmBadge("未重排", false);
     const lbl = r.engine === "lightgbm" ? "LightGBM 模型分" :
       (r.engine === "ridge-fallback" ? "岭回归降级分" : "基准分");
+    $("#scrScorePill").hidden = false;
     $("#scrScorePill").textContent = lbl;
     $("#scrScorePill").className = "pill " + (r.engine === "baseline" ? "no" : "live");
     const sampleN = Number(r.count || 0);
     $("#scrSampleN").textContent = isFinite(sampleN) ? sampleN.toLocaleString("zh-CN") : "—";
+    $("#scrHeadline").hidden = false;
     $("#scrHeadline").textContent = "按打分取前 " + SCR.candidates.length + " 只" +
       (r.industry && r.industry.cap != null ? " · 单行业上限 " + r.industry.cap : "");
     scrMarkStale(scrIsStale(r));
@@ -4046,6 +4057,7 @@ async function screenRun(silent, btn) {
       : "";
     SCR.noteBase = r.score_label + " · " +
       (NEUTRAL_LABEL[(r.neutral && r.neutral.mode) || ""] || "—");
+    $("#scrScoreNote").hidden = false;
     $("#scrScoreNote").textContent = SCR.noteBase;
     const warnEl = $("#scrWarn");
     if (warnEl) { warnEl.textContent = r.warning || ""; warnEl.hidden = !r.warning; }
@@ -4212,12 +4224,8 @@ async function scrLlmRestore(asOf) {
     const part = hit.length < SCR.candidates.length
       ? "（" + hit.length + "/" + SCR.candidates.length + " 只有解读）" : "";
     scrLlmBadge((isLlm ? "LLM · " + (sv.model || "") : "本地规则解释") + " · 已恢复" + part, isLlm);
-    // resume 路径在 scrScoreNote 写了「显示上一次选股记录」，不能整体覆盖；
-    // LLM 信息并到后面，两者共存。
-    const base = $("#scrScoreNote").textContent || "";
-    const llmBit = (isLlm ? "LLM 重排" : "本地规则解读") +
-      "（" + esc(String(sv.saved_at || "").slice(5, 16)) + " 存档）";
-    $("#scrScoreNote").textContent = (base || (SCR.noteBase || "")) + " · " + llmBit;
+    // 不再把「LLM 重排（…存档）」拼到口径行里：徽标已经写了模型与「已恢复」，
+    // 存档时间看「选股记录」页即可。恢复态的口径行整体保持隐藏。
   } catch (e) { /* 恢复失败不影响候选展示 */ }
 }
 async function screenLlm(btn) {
@@ -4248,6 +4256,7 @@ async function screenLlm(btn) {
     const mode = isLlm
       ? ("LLM 重排 · " + (r.model || "—") + " · " + r.latency_ms + "ms")
       : "本地规则解读（未调用大模型）";
+    $("#scrScoreNote").hidden = false;
     $("#scrScoreNote").textContent = (SCR.noteBase || "") + " · " + mode;
     // 失败时把 finish_reason / reasoning_tokens / 原始片段放进配置卡的诊断折叠区，便于自查
     renderLlmDiag(isLlm ? null : (r.diag || { finish_reason: "", content_len: 0 }), isLlm ? "" : localMsg);
@@ -4269,26 +4278,14 @@ function scrLlmBadge(text, on) {
 
 function renderFunnel(fn, ind, picked) {
   const box = $("#scrFunnel");
-  const sub = $("#scrSampleSub");
   const stages = (fn && fn.stages) || [];
   if (!stages.length) {
     if (box) box.innerHTML = "";
-    if (sub) sub.textContent = "";
     return;
   }
-  // 结论摘要（共剔除多少 / 行业上限剔了多少 / 覆盖几个行业）并进样本池那一格，
-  // 不再单独占一行 —— 它描述的就是「这个数字是怎么来的」，本来就该贴着数字。
-  if (sub) {
-    const capNote = (ind && ind.note) ? ind.note : "";
-    const dist = (ind && ind.counts) ? Object.keys(ind.counts).length : 0;
-    const bits = [];
-    if (fn && fn.dropped) bits.push("共剔除 " + fn.dropped + " 只");
-    if (capNote) bits.push(capNote);
-    if (dist) bits.push("覆盖 " + dist + " 个行业");
-    sub.textContent = bits.join(" · ");
-    sub.hidden = !bits.length;
-  }
-  // 漏斗链条本身仍画在表格上方（它是可逐层核对的明细，不塞进小格子）
+  // 漏斗链条本身就是可逐层核对的明细：每层剩多少、剔了多少都写在链上。
+  // 原来还并了一行「共剔除 N 只 · 单行业上限 · 覆盖 M 个行业」的摘要，
+  // 那是把链上的数字再算一遍念给用户听，已删。
   if (!box) return;
   // 只展示真正改变了数量的层：连续几个相同数字会让链条看起来很长且没有信息量
   const shown = stages.filter((s, i) => i === 0 || Number(s.dropped || 0) > 0);
@@ -4308,12 +4305,11 @@ function renderExposure(expo, ne) {
   const box = $("#scrExpo");
   const stat = $("#scrExpoDesc");
   if (!box) return;
-  const pill = $("#scrExpoPill"), hint = $("#scrExpoHint");
+  const pill = $("#scrExpoPill");
   if (!expo || !expo.ok) {
     box.innerHTML = '<p class="note">' + esc((expo && expo.note) || "本次没有可统计的行业分布。") + "</p>";
     if (stat) stat.innerHTML = "";
     if (pill) { pill.textContent = "待计算"; pill.className = "pill no"; }
-    if (hint) hint.textContent = "";
     return;
   }
   const rows = expo.rows || [];
@@ -4365,7 +4361,6 @@ function renderExposure(expo, ne) {
     pill.textContent = concentrated ? "偏集中" : "分散良好";
     pill.className = "pill " + (concentrated ? "sim" : "yes");
   }
-  if (hint) hint.textContent = "蓝 = 组合暴露 · 灰 = 全市场基线 · 悬停看两者";
 }
 
 function screenReview(btn, silent) {
@@ -5505,8 +5500,8 @@ const ABOUT_DOC = [
       ] },
       { h: "工作台上方三栏" },
       { ul: [
-        "**本期候选与参数**：这一期用了什么范围、TopN、行业上限，样本数是多少。",
-        "**行业分布**：候选落在哪些行业、集中度（HHI 与有效行业数）。",
+        "**本期候选与参数**：进页面先显示**上次落盘的那批**，不会自动重算；数据日看榜单右上角，点「重新选股」才跑新的。",
+        "**行业分布**：横向堆叠柱，**蓝 = 组合暴露、灰 = 全市场基线**，两段首尾相接、按「暴露 + 基线」的全局最大值归一；悬停看两段数值与差额。",
         "**T+N 后验**：这批候选在历史同类参数下的表现，与全市场均值、同行业中位数对照。"
       ] },
       { note: "样本期数少时，后验只报数不下结论。任何「这组参数最好」的判断，都要先看参数扫描里的敏感度。" }
@@ -8635,6 +8630,7 @@ function bearRender(r) {
   // 「内容已经画出来、右上角还写未运行」的矛盾状态
   if (r) BEAR.data = r;
   box.className = "note bear-inline";
+  box.hidden = false;
   if (!r) {
     box.innerHTML = '<span class="dim">未运行 · 到「数据中枢 → AI 服务」勾选空头辩护并填模型即可</span>';
     bearPaintPill();
@@ -8657,22 +8653,12 @@ function bearRender(r) {
     bearPaintPill();
     return;
   }
-  const rows = r.rows || [];
-  const withBear = rows.filter((x) => (x.bears || []).length);
-  const dropped = Number(r.dropped || 0);
-  // 结论已经并进表格「辩护」列，这里只留一行状态：
-  // 谁是辩护模型、谁裁决、否决了几只、有没有部分批次超时。
-  const bits = [
-    (r.restored ? "本批存档" : "刚完成"),
-    "辩护 " + (r.model || "—"),
-    "裁决 " + (r.judge_model || "—"),
-    rows.length + " 只",
-    "否决 " + dropped + " 只",
-  ];
+  // 成功时不再写「本批存档 · 辩护 xx · 裁决 xx · N 只 · 否决 M 只 · 结论见表格」：
+  // 模型与否决数在右上角徽标（已裁决：留 X / 否决 Y），逐只结论在表格「辩护」列，
+  // 存档时间在「选股记录」页。这里只在有降级 / 超时原因时留一行。
   box.className = "note bear-inline" + (r.warning ? " bad" : "");
-  box.innerHTML = '<span class="dim">' + esc(bits.join(" · ")) + "</span>" +
-    (r.warning ? " ⚠ " + esc(r.warning) : "") +
-    ' <span class="dim">结论见表格「辩护」列，悬停看完整理由</span>';
+  box.innerHTML = r.warning ? "⚠ " + esc(r.warning) : "";
+  box.hidden = !r.warning;
   bearPaintPill();
   renderScrRows();      // 让「辩护」列立刻反映这一次的裁决
 }
