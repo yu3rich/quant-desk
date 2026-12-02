@@ -5785,10 +5785,21 @@ function abBlock(b, q) {
 function goAbout(id) {
   switchTab("about");
   if (!id) return;
+  const jump = () => {
+    const el = document.getElementById("ab-" + id);
+    if (!el) return false;
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
+    return true;
+  };
   // aboutRender 是同步重建 innerHTML 的，等一帧让布局落定再滚，否则滚到旧位置。
   requestAnimationFrame(() => {
-    const el = document.getElementById("ab-" + id);
-    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (jump()) return;
+    // 上次在关于页搜过关键词，这一节可能被过滤掉了：清掉筛选重画再滚，
+    // 否则点了「完整口径」只会切到关于页、停在一条不相干的搜索结果上。
+    const q = $("#abQ");
+    if (q) q.value = "";
+    aboutRender("");
+    requestAnimationFrame(jump);
   });
 }
 

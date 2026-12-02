@@ -172,3 +172,21 @@ test("卡片上的「口径与边界」入口真的能切到关于页对应章�
     close(ctx);
   }
 });
+
+test("关于页留着搜索词时，入口会清筛选并落到目标章节", async () => {
+  const ctx = page();
+  try {
+    const d = ctx.doc, w = ctx.window;
+    w.switchTab("about");
+    d.querySelector("#abQ").value = "估值";
+    w.aboutRender("估值");
+    assert.equal(d.querySelector("#ab-real"), null, "筛选后目标章节本来不在 DOM 里");
+
+    w.goAbout("real");
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(d.querySelector("#ab-real"), "清掉筛选后目标章节回来了");
+    assert.equal(d.querySelector("#abQ").value, "", "搜索框被清空，不是只切了个页");
+  } finally {
+    close(ctx);
+  }
+});
