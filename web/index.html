@@ -700,6 +700,14 @@
             <button class="btn sm" id="btnSimNewOk">创建（空仓起步）</button></label>
         </div>
         <div class="kpis" id="simKpis"></div>
+        <div class="sim-auto" id="simAuto">
+          <span class="sim-dot" id="simAutoDot"></span>
+          <b id="simAutoTitle">自主运行</b>
+          <span class="hint" id="simAutoWhy">正在读取…</span>
+          <span class="sim-auto-kpi" id="simAutoKpi"></span>
+          <button class="btn sec sm" id="btnSimPause"
+            data-tip="暂停后不再自动下单（风控、做T、每日调仓全停），手动下单仍然可用。恢复后下一分钟接着跑。">暂停自动</button>
+        </div>
         <div class="tg-sum" id="simSum">还没有模拟账户。点右上角「新建账户」，从纯现金起步。</div>
       </div>
 
@@ -751,6 +759,50 @@
           <th class="num">权重</th><th class="num">已实现</th>
         </tr></thead><tbody id="simPosBody"></tbody></table></div>
         <div class="empty" id="simPosEmpty">空仓（等下一轮撮合）</div>
+      </div>
+
+      <!-- ===== 今日风控出场 ===== -->
+      <div class="card" id="simRiskCard" hidden>
+        <div class="scr-table-head">
+          <div>
+            <h3>今日风控出场 <span class="pill todo" id="simRiskN">0</span><i class="q" tabindex="0"
+              role="button" data-tip-name="风控和做T 有什么区别"
+              data-tip="做T 是「卖了再买回、收盘持仓不变」，风控是「真的减仓」，两者在页面上都表现为「持仓少了」，但意图相反。同一只票当天被风控卖过就不再参与做T，否则会出现「刚止损卖掉、两分钟后做T 又买回来」的自相矛盾成交。当日买入的票触发止损也卖不出去（T+1），会写在「没动作」里而不是静默跳过。"
+              aria-label="说明">?</i></h3>
+            <p class="caption">止损 / 移动止盈触发 · 真的减仓，不是做T</p>
+          </div>
+          <span class="hint" id="simRiskSum"></span>
+        </div>
+        <div class="scroll"><table class="pool-table"><thead><tr>
+          <th>代码</th><th>名称</th><th class="num">股数</th><th class="num">成交价</th><th>为什么卖</th>
+        </tr></thead><tbody id="simRiskBody"></tbody></table></div>
+      </div>
+
+      <!-- ===== 手动下单 ===== -->
+      <div class="card">
+        <div class="scr-table-head">
+          <div>
+            <h3>手动下单 <i class="q" tabindex="0" role="button"
+              data-tip-name="手动单怎么成交"
+              data-tip="填代码、方向、股数，有实时价就按现价立刻成交（含滑点与费用），没有实时价就挂成委托等下一次撮合。和自动单走同一套校验：T+1 可卖量、现金是否够、100 股整数倍、涨跌停。所以手动那笔不是账外交易，净值和持仓都对得上。"
+              aria-label="说明">?</i></h3>
+            <p class="caption">按现价立即成交 · 与自动单共用费用 / T+1 / 涨跌停校验</p>
+          </div>
+          <span class="hint" id="simManualNote"></span>
+        </div>
+        <div class="tg-form">
+          <label class="field"><span>代码</span>
+            <input id="simMCode" placeholder="600000" maxlength="6" inputmode="numeric"></label>
+          <label class="field"><span>方向</span>
+            <select id="simMSide">
+              <option value="buy">买入</option>
+              <option value="sell">卖出</option>
+            </select></label>
+          <label class="field"><span>股数（100 的倍数）</span>
+            <input id="simMQty" type="number" min="100" step="100" value="100"></label>
+          <label class="field"><span>&nbsp;</span>
+            <button class="btn sm" id="btnSimManual">下单</button></label>
+        </div>
       </div>
 
       <!-- ===== 做T 配对 ===== -->
@@ -864,6 +916,25 @@
           <label class="field"><span>最小交易额（元）</span><input id="simMinTrade" type="number" min="0" step="500" value="2000"
             data-tip="差额小于这个数就不动，避免为了 1 手付 5 元最低佣金。"></label>
         </div>
+        <div class="sim-sec">风控出场<span class="hint" style="display:inline;margin-left:8px">盘中每分钟查一次，触发即真的减仓——和做T 的意图相反</span></div>
+        <div class="tg-form">
+          <label class="field"><span>止损 %</span>
+            <input id="simStopLoss" type="number" min="2" max="30" step="0.5" value="8"
+              data-tip="现价较持仓成本跌这么多就卖出全部可卖量。低于 2% 会被日内噪音反复洗出去，高于 30% 等于没有止损。">
+          </label>
+          <label class="field"><span>启动移动止盈 %</span>
+            <input id="simTakeProfit" type="number" min="5" max="100" step="1" value="20"
+              data-tip="浮盈「曾经」达到这个数才启动移动止盈。看的是持仓期最高价，不是当前浮盈——涨到 +25% 再回落到 +17% 时当前浮盈已经低于 20%，拿它当条件会永远不触发。">
+          </label>
+          <label class="field"><span>回落卖出 %</span>
+            <input id="simTrail" type="number" min="1" max="30" step="0.5" value="6"
+              data-tip="启动后，从持仓期最高价回落这么多就卖出。必须小于启动阈值，否则不是移动止盈而是硬止盈。">
+          </label>
+        </div>
+        <div class="sim-flags">
+          <label><input type="checkbox" id="simRiskAuto"> 盘中自动风控出场（止损 / 移动止盈，每 2 分钟一轮）</label>
+          <label><input type="checkbox" id="simReviewDaily" data-tip="收盘后跑：跌出候选池的全卖、单票权重超过上限 1.5 倍且偏离 ≥2% 的减到上限。只在「持有期还没到、正式调仓被跳过」的账户上跑——调仓那天已经全量重算过目标，再复查会把刚生成的买单撤掉。"> 每日轻量复查（收盘后）</label>
+        </div>
         <div class="sim-sec">候选来源与盘中执行<span class="hint" style="display:inline;margin-left:8px">盘中执行默认关闭：真金白银式地动仓，不该是默认态</span></div>
         <div class="tg-form">
           <label class="field"><span>候选来源</span>
@@ -922,6 +993,7 @@
           <label><input type="checkbox" id="simLlmPos"> 持仓复查</label>
           <label><input type="checkbox" id="simLlmT0"> 做T建议（仅盘中）</label>
           <label><input type="checkbox" id="simLlmDeep" data-tip="收盘后对全部持仓跑单股分析，结论进次日决策。判定负面且置信度够高时，次日会补一张清仓卖单。"> 深度体检（收盘后跑全部持仓）</label>
+          <label><input type="checkbox" id="simLlmWatch" data-tip="盘中每只持仓只问一次（触发式，不会每分钟烧 token）：还拿着的理由是否已经破了。只出判断，不直接下单——真要走，交给风控那层按价位卖。"> 盘中持仓复查</label>
         </div>
         <div class="btn-row">
           <button class="btn sec sm" id="btnSimAiPos" data-tip="对当前持仓逐只判断该继续持有、减仓还是清掉；只出建议，不生成委托">复查持仓</button>

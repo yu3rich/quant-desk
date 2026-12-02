@@ -2343,6 +2343,25 @@ th.num,td.num,.num{text-align:right}
   border-radius:9px;background:var(--inset);border:1px solid var(--line);margin-top:8px}
 .sim-note b{color:var(--ink)}
 
+/* 自主运行状态条：一眼看出「在不在跑 / 今天做了什么 / 为什么不动」。
+   只有一颗绿点是不够的 —— 用户看到持仓没变，还是分不清「没到条件」和「坏了」，
+   所以原因文字必须常显，且占满剩余宽度（flex:1）而不是被挤成省略号。 */
+.sim-auto{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;
+  margin:12px 0 0;padding:8px 12px;border-radius:9px;font-size:var(--fs-2);
+  background:var(--inset);border:1px solid var(--line)}
+.sim-auto b{font-weight:650;color:var(--ink);flex:0 0 auto}
+.sim-auto .hint{flex:1 1 240px;min-width:0;line-height:1.5}
+.sim-auto-kpi{color:var(--ink2);font-variant-numeric:tabular-nums lining-nums;
+  white-space:nowrap;flex:0 0 auto}
+.sim-auto-kpi b{color:var(--ink)}
+.sim-auto .btn{flex:0 0 auto}
+/* 三态灯：绿=正在自动跑；琥珀=开着但没有盘中动作；灰=暂停或休市。
+   绿用 --down（跌绿）而不是涨红：这里表达「运行正常」，与涨跌无关。 */
+.sim-dot{width:8px;height:8px;border-radius:50%;background:var(--ink3);flex:0 0 auto}
+.sim-dot.on{background:var(--down);box-shadow:0 0 0 3px var(--down-soft)}
+.sim-dot.wait{background:var(--amber);box-shadow:0 0 0 3px var(--amber-soft)}
+.sim-dot.off{background:var(--ink3);box-shadow:0 0 0 3px var(--canvas)}
+
 /* AI 复核结果：一行一只票，动作胶囊 + 理由。理由 flex 换行而不是截断 ——
    只给动作不给理由的话，人还是得自己再判断一遍，等于没做。 */
 .sim-ai-head{font-size:var(--fs-2);font-weight:600;color:var(--ink2);margin:8px 0 4px}

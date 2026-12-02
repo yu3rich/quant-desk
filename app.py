@@ -2232,6 +2232,48 @@ def sim_t0():
         return fail(e)
 
 
+@app.route("/api/sim/manual", methods=["POST"])
+def sim_manual():
+    """人工下单：买/卖指定数量，有实时价就按现价立刻成交。
+
+    与自动单共用 fill_now 的费用、T+1 可卖量、现金校验 —— 手动那笔不能是
+    「账外交易」，否则净值曲线和持仓都对不上。
+    """
+    try:
+        b = request.get_json(silent=True) or {}
+        import simauto
+        return jsonify(simauto.manual_order(int(b.get("id") or 0),
+                                            str(b.get("code") or ""),
+                                            str(b.get("side") or "buy"),
+                                            int(b.get("qty") or 0)))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/sim/pause", methods=["POST"])
+def sim_pause():
+    """暂停 / 恢复自动运行。暂停只停自动动作，手动下单仍可用。"""
+    try:
+        b = request.get_json(silent=True) or {}
+        import simauto
+        return jsonify(simauto.pause(int(b.get("id") or 0), bool(b.get("paused", True))))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/sim/autostatus")
+def sim_autostatus():
+    """自主运行状态：在不在自动跑、今天做了什么、为什么没动作。"""
+    try:
+        aid = int(request.args.get("aid") or 0)
+        if not aid:
+            return jsonify({"ok": False, "error": "缺少账户 id"})
+        import simauto
+        return jsonify(simauto.status(aid))
+    except Exception as e:
+        return fail(e)
+
+
 @app.route("/api/sim/deep", methods=["POST"])
 def sim_deep():
     """持仓深度体检（对每只持仓跑单股分析）。

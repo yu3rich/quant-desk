@@ -6913,10 +6913,14 @@ function simPaint(d) {
         "每个账户独立选股、独立持仓、独立净值，互不影响。";
     }
     ["#simPendBody", "#simPosBody", "#simDecBody", "#simOrdBody",
-      "#simT0Body", "#simDeepBody"].forEach((s) => {
+      "#simT0Body", "#simDeepBody", "#simRiskBody"].forEach((s) => {
       const el = $(s); if (el) el.innerHTML = "";
     });
     if ($("#simPendCard")) $("#simPendCard").hidden = true;
+    if ($("#simRiskCard")) $("#simRiskCard").hidden = true;
+    // 没有账户时状态条不能留着上一个账户的「运行中」——那会让人以为系统还在
+    // 自动跑，其实下面一条持仓都没有。
+    simAuto({}, null);
     simChart([]);
     return;
   }
@@ -6934,9 +6938,11 @@ function simPaint(d) {
     $("#simPill").className = "pill " + (cur.status === "paused" ? "off" : "sim");
   }
   simKpis(cur, d.nav || []);
+  simAuto(d.auto || {}, cur);
   simPending(d.pending || []);
   simChart(d.nav || []);
   simPositions(cur, d.positions || []);
+  simRisk(d.risk || []);
   simT0(cur, d.t0 || {}, labels);
   simDeep(d.deep || {});
   simDecision(d);
@@ -6958,6 +6964,68 @@ function simKpis(cur, nav) {
   ];
   box.innerHTML = items.map((x) => '<div class="kpi"><div class="k">' + esc(x[0]) +
     '</div><div class="n">' + x[1] + '</div><div class="s">' + x[2] + "</div></div>").join("");
+}
+
+// 自主运行状态条。三件事必须同时可见：在不在自动跑、今天做了什么、为什么没动作。
+// 只给一颗绿点的话，用户看到「持仓没变」还是分不清「没到条件」和「程序坏了」，
+// 于是会去点「跑一轮」手动干预 —— 那正好抵消了「不需要我点」这件事本身。
+function simAuto(auto, cur) {
+  const a = auto || {};
+  const p = a.params || {};
+  const t = a.today || {};
+  const on = !!a.enabled && !!cur;
+  const live = on && !!a.in_session && !!(p.risk_auto || p.t0_auto);
+  const dot = $("#simAutoDot");
+  if (dot) dot.className = "sim-dot " + (!on ? "off" : (live ? "on" : "wait"));
+  if ($("#simAutoTitle")) $("#simAutoTitle").textContent = on ? "自主运行" : "已暂停";
+  if ($("#simAutoWhy")) {
+    $("#simAutoWhy").textContent = cur ? (a.why || "—")
+      : "还没有账户，下面这些参数只在新账户上生效";
+  }
+  const kpi = $("#simAutoKpi");
+  if (kpi) {
+    if (!cur) { kpi.innerHTML = ""; } else {
+      const bits = ["今日委托 <b>" + numText(t.orders, 0) + "</b>"];
+      if (t.risk) bits.push("风控 <b>" + numText(t.risk, 0) + "</b>");
+      if (t.t0) bits.push("做T <b>" + numText(t.t0, 0) + "</b>");
+      if (p.risk_auto) {
+        bits.push("止损 -" + numText(p.stop_loss, 1) + "%");
+        bits.push("止盈 +" + numText(p.take_profit, 1) + "% 回落 " + numText(p.trail, 1) + "%");
+      }
+      kpi.innerHTML = bits.join(" · ");
+    }
+  }
+  const btn = $("#btnSimPause");
+  if (btn) {
+    btn.textContent = on ? "暂停自动" : "恢复自动";
+    btn.disabled = !cur;
+    // 暂停与恢复的后果不对称：暂停后风控也停，页面上必须说清楚，
+    // 否则用户以为只是「不再开新仓」，结果止损也不触发了。
+    btn.setAttribute("data-tip", on
+      ? "暂停后不再自动下单（风控、做T、每日调仓全停），手动下单仍然可用。恢复后下一分钟接着跑。"
+      : "恢复自动：盘中风控、做T、每日调仓重新开始。");
+  }
+}
+
+// 今日风控出场。和「做T 配对」分开两张表：一边是「卖了再买回、持仓不变」，
+// 一边是「真的减仓」，混在一起看会以为风控也在做T。
+function simRisk(risk) {
+  const list = risk || [];
+  const card = $("#simRiskCard");
+  if (card) card.hidden = !list.length;
+  if ($("#simRiskN")) $("#simRiskN").textContent = String(list.length);
+  const body = $("#simRiskBody");
+  if (body) {
+    body.innerHTML = list.map((o) => "<tr><td><b>" + esc(o.code) + "</b></td><td>" +
+      esc(o.name || "—") + "</td>" +
+      '<td class="ta-r">' + numText(o.qty, 0) + "</td>" +
+      '<td class="ta-r">' + simNum(o.fill_price || o.ref_price, 3) + "</td>" +
+      '<td class="sim-why">' + esc(o.reason || "—") + "</td></tr>").join("");
+  }
+  if ($("#simRiskSum")) {
+    $("#simRiskSum").textContent = list.length
+      ? ("今日 " + list.length + " 笔 · 已从持仓中扣除") : "";
+  }
 }
 
 function simPending(pend) {
@@ -7291,6 +7359,16 @@ function simFillForm(cur, labels) {
   // deep 默认是开的：老账户的 params 里根本没有这个键，`!!undefined` 会渲染成
   // 未勾选，但后端合并默认值后实际是开的 —— 页面显示与行为必须一致。
   chk("#simLlmDeep", ll.deep == null ? true : ll.deep);
+  // 盘中持仓复查默认也是开的（触发式、每票只问一次），同样要按「缺键=开」渲染。
+  chk("#simLlmWatch", ll.watch == null ? true : ll.watch);
+  // 风控三参数与两个开关：老账户的 params 里根本没有这些键，`!!undefined` 会
+  // 渲染成未勾选，但后端合并默认值后 risk_auto 实际是开的 —— 页面显示与行为
+  // 必须一致，否则用户会以为「止损没开」，去点保存反而把它关掉。
+  chk("#simRiskAuto", p.risk_auto == null ? true : p.risk_auto);
+  chk("#simReviewDaily", p.review_daily == null ? true : p.review_daily);
+  set("#simStopLoss", p.stop_loss == null ? 8 : p.stop_loss);
+  set("#simTakeProfit", p.take_profit == null ? 20 : p.take_profit);
+  set("#simTrail", p.trail == null ? 6 : p.trail);
   // 下拉用静态选项，set 进去一个不存在的值会让 selectedIndex 变 -1、
   // 读回来是空串，保存时就被悄悄改成默认值了。所以先校验再落。
   const srcEl = $("#simSource");
@@ -7344,11 +7422,20 @@ function simFormNums() {
       t0_rounds: Math.max(0, Math.min(3, Math.round(num("#simT0Rounds", 1)))),
       t0_min_range: Math.min(10, Math.max(0, num("#simT0Range", 1.5))),
       t0_gain: Math.min(10, Math.max(0, num("#simT0Gain", 0.8))),
-      // 四个开关分开传：后端对 params.llm 做二级合并，只传变动的那个也不会把别的关掉
+      // 风控：夹取范围与后端 _clamp_params 一致。trail >= take_profit 时后端会
+      // 把 trail 压到 tp*0.5（否则不是移动止盈而是硬止盈），前端不重复这一步 ——
+      // 两处各算一遍，改了一处忘了另一处就会保存成不同口径。
+      risk_auto: !!($("#simRiskAuto") || {}).checked,
+      stop_loss: Math.min(30, Math.max(2, num("#simStopLoss", 8))),
+      take_profit: Math.min(100, Math.max(5, num("#simTakeProfit", 20))),
+      trail: Math.min(30, Math.max(1, num("#simTrail", 6))),
+      review_daily: !!($("#simReviewDaily") || {}).checked,
+      // 五个开关分开传：后端对 params.llm 做二级合并，只传变动的那个也不会把别的关掉
       llm: { check: !!($("#simLlmCheck") || {}).checked,
              positions: !!($("#simLlmPos") || {}).checked,
              t0: !!($("#simLlmT0") || {}).checked,
-             deep: !!($("#simLlmDeep") || {}).checked }
+             deep: !!($("#simLlmDeep") || {}).checked,
+             watch: !!($("#simLlmWatch") || {}).checked }
     },
     guards: {
       max_order_pct: Math.max(0, num("#simGOrder", 0)),
@@ -7360,6 +7447,50 @@ function simFormNums() {
       new_position: !!($("#simGNew") || {}).checked
     }
   };
+}
+
+// 暂停 / 恢复自动。状态取自 SIM.data.current，不读下拉框 ——
+// 下拉框可能在别处被改过但还没保存，按它切会把「想暂停」变成「恢复」。
+async function simPause(btn) {
+  if (!SIM.aid) { toast("先建一个账户", "err"); return; }
+  const cur = (SIM.data && SIM.data.current) || {};
+  const to = cur.status !== "paused";
+  await withBusy(btn, async () => {
+    const r = await api("/api/sim/pause", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: SIM.aid, paused: to })
+    });
+    if (!r.ok) { toast(r.error || "切换失败", "err"); return; }
+    toast(r.note || (to ? "已暂停" : "已恢复"), "ok");
+    await simLoad(SIM.aid);
+  });
+}
+
+// 人工下单。前端先挡一次格式，后端还会再挡 —— 在这里挡只是省一个往返，
+// 真正的防线在 simauto.manual_order（页面能被绕过，接口不能）。
+async function simManual(btn) {
+  if (!SIM.aid) { toast("先建一个账户", "err"); return; }
+  const code = String(($("#simMCode") || {}).value || "").trim();
+  if (!/^\d{6}$/.test(code)) { toast("股票代码必须是 6 位数字", "err"); return; }
+  const side = (($("#simMSide") || {}).value) === "sell" ? "sell" : "buy";
+  const qty = Math.round(Number(($("#simMQty") || {}).value) || 0);
+  if (!(qty > 0) || qty % 100) { toast("数量必须是 100 股整数倍", "err"); return; }
+  await withBusy(btn, async () => {
+    const r = await api("/api/sim/manual", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: SIM.aid, code: code, side: side, qty: qty })
+    });
+    if (!r.ok) {
+      if ($("#simManualNote")) $("#simManualNote").textContent = r.error || "";
+      toast(r.error || "下单失败", "err");
+      return;
+    }
+    if ($("#simManualNote")) $("#simManualNote").textContent = r.note || "";
+    toast(r.filled
+      ? (code + " " + (side === "buy" ? "买" : "卖") + " " + qty + " 股已成交 · " + (r.note || ""))
+      : (r.note || "已挂委托"), r.filled ? "ok" : "warn");
+    await simLoad(SIM.aid);
+  });
 }
 
 async function simSave(btn) {
@@ -9165,6 +9296,14 @@ function bind() {
   if ($("#btnSimAiPos")) $("#btnSimAiPos").addEventListener("click", (e) => simAi("positions", e.currentTarget));
   if ($("#btnSimAiT0")) $("#btnSimAiT0").addEventListener("click", (e) => simAi("t0", e.currentTarget));
   if ($("#btnSimSave")) $("#btnSimSave").addEventListener("click", (e) => simSave(e.currentTarget));
+  if ($("#btnSimPause")) $("#btnSimPause").addEventListener("click", (e) => simPause(e.currentTarget));
+  if ($("#btnSimManual")) $("#btnSimManual").addEventListener("click", (e) => simManual(e.currentTarget));
+  // 回车即下单：手输代码后接着按回车是最自然的动作，逼人去点按钮没必要
+  ["#simMCode", "#simMQty"].forEach((sel) => {
+    if ($(sel)) $(sel).addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); simManual($("#btnSimManual")); }
+    });
+  });
   if ($("#btnSimNew")) $("#btnSimNew").addEventListener("click", () => {
     const r = $("#simNewRow");
     if (r) { r.hidden = !r.hidden; if (!r.hidden && $("#simNewName")) $("#simNewName").focus(); }

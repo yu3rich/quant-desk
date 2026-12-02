@@ -208,6 +208,13 @@ CREATE TABLE IF NOT EXISTS sim_t0(
   status TEXT,                 -- open(已卖待买回) / closed(已买回) / unpaired(收盘没买回)
   reason TEXT, note TEXT);
 CREATE INDEX IF NOT EXISTS sim_t0_acc ON sim_t0(account_id, date, id);
+-- 持仓期最高价：移动止盈要回答「从最高点回落了多少」。
+-- 必须一行/账户/票、建仓时用成本价初始化，不能用「当日 high」现算 ——
+-- 中途建仓的票如果算上建仓前的历史高点，回落幅度会永远够阈值，一开盘就卖。
+CREATE TABLE IF NOT EXISTS sim_peak(
+  account_id INTEGER NOT NULL, code TEXT NOT NULL,
+  peak REAL, date TEXT, at TEXT,
+  PRIMARY KEY(account_id, code));
 """
 
 
@@ -2107,3 +2114,53 @@ def sim_t0_summary(account_id: int, date: str = "") -> dict:
             "unpaired": sum(1 for r in rows if r["status"] == "unpaired"),
             "pnl": round(sum(float(r.get("pnl") or 0) for r in closed), 2),
             "items": rows}
+
+
+# --------------------------------------------------------------------------
+# 持仓期最高价（sim_peak）
+# --------------------------------------------------------------------------
+
+_PEAK_COLS = ("account_id", "code", "peak", "date", "at")
+
+
+def sim_peak_put(rec: dict) -> int:
+    """写一只票的持仓期最高价（UPSERT，只保留更高的那个）。"""
+    aid, code = int(rec.get("account_id") or 0), str(rec.get("code") or "").zfill(6)
+    peak = float(rec.get("peak") or 0)
+    c = conn()
+    old = c.execute("SELECT peak FROM sim_peak WHERE account_id=? AND code=?",
+                    (aid, code)).fetchone()
+    if old and float(old[0] or 0) >= peak:
+        return 0
+    c.execute("INSERT OR REPLACE INTO sim_peak(account_id,code,peak,date,at) "
+              "VALUES(?,?,?,?,?)",
+              (aid, code, peak, str(rec.get("date") or "")[:10],
+               str(rec.get("at") or dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"))))
+    c.commit()
+    return 1
+
+
+def sim_peak_get(account_id: int, code: str) -> dict:
+    r = conn().execute("SELECT " + ",".join(_PEAK_COLS) + " FROM sim_peak "
+                       "WHERE account_id=? AND code=?",
+                       (int(account_id), str(code or "").zfill(6))).fetchone()
+    return dict(zip(_PEAK_COLS, r)) if r else {}
+
+
+def sim_peak_list(account_id: int) -> list[dict]:
+    sql = "SELECT " + ",".join(_PEAK_COLS) + " FROM sim_peak WHERE account_id=?"
+    return [dict(zip(_PEAK_COLS, r)) for r in
+            conn().execute(sql, (int(account_id),)).fetchall()]
+
+
+def sim_peak_del(account_id: int, code: str = "") -> int:
+    """清仓后删掉：同一只票重新建仓时，峰值必须从新的成本价重新起算。"""
+    c = conn()
+    if code:
+        n = c.execute("DELETE FROM sim_peak WHERE account_id=? AND code=?",
+                      (int(account_id), str(code).zfill(6))).rowcount
+    else:
+        n = c.execute("DELETE FROM sim_peak WHERE account_id=?",
+                      (int(account_id),)).rowcount
+    c.commit()
+    return int(n or 0)

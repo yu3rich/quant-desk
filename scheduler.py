@@ -429,16 +429,25 @@ def _sim_cycle() -> None:
     因为 `match()` 只认 approved。两条路不会重复成交。
     """
     try:
+        import simauto
         import simtrade
         if not simtrade.store.sim_account_list():
             return
         m = simtrade.auto_match_all()
         p = simtrade.auto_plan_all()
+        # 持有期把正式调仓挡住了的账户，跑一次「每日轻量复查」：只砍已经跌出
+        # 候选池、单票超配、深检判负面的票，补仓留给下一次正式调仓。
+        # 不做这一步的话，持仓期 10 天里模型已经不想要的票会一直留在账上。
+        wait_ids = [x["id"] for x in (p.get("accounts") or [])
+                    if x.get("ok") and x.get("skipped")]
+        rv = simauto.daily_review_all(wait_ids) if wait_ids else {"accounts": [], "sold": 0}
         import store
         store.log("scheduler",
-                  "模拟账户：撮合 %d 笔、未成交 %d 笔；%d 个账户生成委托、待确认 %d 笔"
+                  "模拟账户：撮合 %d 笔、未成交 %d 笔；%d 个账户生成委托、待确认 %d 笔；"
+                  "每日复查卖出 %d 笔"
                   % (m.get("filled") or 0, m.get("expired") or 0,
-                     p.get("planned") or 0, p.get("need_human") or 0),
+                     p.get("planned") or 0, p.get("need_human") or 0,
+                     rv.get("sold") or 0),
                   level="info", act="sim",
                   detail="；".join("%s：%s" % (x.get("name"),
                                               x.get("error") or ("%d 笔" % (x.get("orders") or 0)))
@@ -533,11 +542,12 @@ def _sim_intraday_tick(now: dt.datetime, cfg: dict) -> None:
             _INTRADAY["at"] = r.get("at") or ""
             rows = r.get("accounts") or []
             n = sum((a.get("sold") or 0) + (a.get("bought") or 0) +
-                    (a.get("matched") or 0) for a in rows)
+                    (a.get("risk") or 0) + (a.get("matched") or 0) for a in rows)
             _INTRADAY["note"] = "；".join(
-                "%s：卖%d 买%d 成交%d%s" % (a.get("name"), a.get("sold") or 0,
-                                          a.get("bought") or 0, a.get("matched") or 0,
-                                          ("（%s）" % a["error"]) if a.get("error") else "")
+                "%s：风控%d 做T卖%d 买回%d 成交%d%s" % (
+                    a.get("name"), a.get("risk") or 0, a.get("sold") or 0,
+                    a.get("bought") or 0, a.get("matched") or 0,
+                    ("（%s）" % a["error"]) if a.get("error") else "")
                 for a in rows)[:400]
             # 只有真发生了交易才写日志：每 2 分钟一条「本轮无操作」会把日志刷爆
             if n:

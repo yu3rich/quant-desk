@@ -71,6 +71,26 @@ const OVERVIEW = {
         score_gap: 0.0053, auto_mode: "hybrid",
       } },
   ],
+  // 自主运行状态与今日风控出场。后端 overview 里一并返回，页面顶部那条状态条
+  // 和「今日风控出场」表卡都靠它，不额外串一个请求。
+  auto: {
+    ok: true, id: 3, name: "主力账户", enabled: true, auto_mode: "hybrid",
+    in_session: true, phase: "am",
+    why: "持有期未到：距上次调仓 1 天，还差 13 天（按自然日折算）；盘中仍会按止损/止盈出场",
+    due: false, due_why: "持有期未到：距上次调仓 1 天，还差 13 天（按自然日折算）",
+    params: { risk_auto: true, stop_loss: 8, take_profit: 20, trail: 6,
+              review_daily: true, t0_auto: true, source: "self" },
+    llm: { check: false, positions: false, t0: false, deep: true, watch: true },
+    today: { orders: 11, risk: 2, t0: 1, risk_items: [] },
+  },
+  risk: [
+    { id: 31, as_of: "2026-11-30", code: "600519", name: "贵州茅台", side: "sell",
+      qty: 100, ref_price: 1500, fill_price: 1498.2, status: "filled", source: "risk",
+      reason: "风控出场：止损：现价 1498.20 较成本 1650.00 跌 -9.2%（阈值 -8.0%）" },
+    { id: 32, as_of: "2026-11-30", code: "000001", name: "平安银行", side: "sell",
+      qty: 300, ref_price: 11.0, fill_price: 10.9, status: "filled", source: "risk",
+      reason: "风控出场：移动止盈：持仓期最高 12.60（曾 +12.5%），现价回落 -13.5%" },
+  ],
   labels: {
     auto_modes: { auto: "全自动", hybrid: "混合（命中阈值抛给人）", manual: "全部人工确认" },
     states: { pending_confirm: "待确认", approved: "已批准", filled: "已成交",
@@ -187,8 +207,10 @@ test("模拟账户：AI 三个开关能回填，且提交时带嵌套 llm 而不
     assert.equal(typeof llm, "object", "params.llm 必须是嵌套对象，不能被拍平成 params.llm_check");
     assert.deepEqual([llm.check, llm.positions, llm.t0, llm.deep],
       [true, false, true, false], "四个开关要各自带上自己的值");
-    assert.equal(Object.keys(llm).length, 4,
-      "只该有 check/positions/t0/deep 四个键");
+    // watch（盘中持仓复查）是后加的第五个开关。数量断言存在的意义是防止「拍平成
+    // params.llm_check」，不是钉死数量 —— 所以这里连着 watch 一起数。
+    assert.equal(Object.keys(llm).length, 5,
+      "只该有 check/positions/t0/deep/watch 五个键");
   } finally {
     close(ctx);
   }
@@ -521,6 +543,207 @@ test("模拟账户：空仓时点「立刻体检」不启动后台线程", async
     await ctx.window.simDeepRun(ctx.window.document.querySelector("#btnSimDeep"));
     const t = ctx.window.document.querySelector("#toast");
     assert.match(t ? t.textContent : "", /没有持仓/, "空仓要直说，不能显示「已开始体检 0 只」");
+  } finally {
+    close(ctx);
+  }
+});
+
+/* ---------------- 自主运行（状态条 / 风控 / 手动下单） ---------------- */
+
+test("模拟账户：状态条要同时给出「在跑 / 今天做了什么 / 为什么不动」", async () => {
+  const ctx = makePage({ api: apiFor });
+  try {
+    await ctx.window.simLoad(3);
+    const d = ctx.window.document;
+    assert.equal(d.querySelector("#simAutoTitle").textContent, "自主运行", "标题是自主运行");
+    // 只有绿点是不够的：持仓没变时用户必须能读到原因，否则会以为程序坏了
+    assert.match(d.querySelector("#simAutoWhy").textContent, /持有期未到/,
+      "原因文字必须常显，不能只有一颗状态灯");
+    assert.match(d.querySelector("#simAutoKpi").textContent, /今日委托/,
+      "要报今天做了什么");
+    assert.match(d.querySelector("#simAutoKpi").textContent, /止损 -8/,
+      "要把当前风控阈值摆出来，否则用户不知道它在按什么标准卖");
+    assert.ok(d.querySelector("#simAutoDot").classList.contains("on"),
+      "盘中且在跑 → 绿灯");
+    assert.equal(d.querySelector("#btnSimPause").textContent, "暂停自动", "按钮文案是暂停");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("模拟账户：暂停后状态条变灰、按钮变恢复，点一下打 /api/sim/pause", async () => {
+  const acc = { ...JSON.parse(JSON.stringify(ACCOUNT)), status: "paused" };
+  const ov = { ...JSON.parse(JSON.stringify(OVERVIEW)), current: acc, accounts: [acc] };
+  ov.auto = { ...ov.auto, enabled: false, why: "账户已暂停（手动操作仍可用）" };
+  const ctx = makePage({
+    api: (u) => {
+      if (u.includes("/api/sim/pause")) return { ok: true, status: "active", note: "已恢复自动运行" };
+      if (u.includes("/api/sim/overview")) return ov;
+      return BLANK;
+    },
+  });
+  try {
+    await ctx.window.simLoad(3);
+    const d = ctx.window.document;
+    assert.equal(d.querySelector("#simAutoTitle").textContent, "已暂停");
+    assert.ok(d.querySelector("#simAutoDot").classList.contains("off"), "暂停时是灰灯");
+    const btn = d.querySelector("#btnSimPause");
+    assert.equal(btn.textContent, "恢复自动", "暂停后按钮应变成恢复");
+    await ctx.window.simPause(btn);
+    const hit = ctx.calls.filter((c) => c.url.includes("/api/sim/pause"));
+    assert.equal(hit.length, 1, "必须调一次暂停接口");
+    assert.match(String(hit[0].body), /"paused":false/, "已暂停时点击应该是恢复，不是再暂停一次");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("模拟账户：今日风控出场单独一张表，理由要全展开", async () => {
+  const ctx = makePage({ api: apiFor });
+  try {
+    await ctx.window.simLoad(3);
+    const d = ctx.window.document;
+    const card = d.querySelector("#simRiskCard");
+    assert.ok(card, "风控出场卡片存在");
+    assert.notEqual(card.hidden, true, "有风控卖出时不应隐藏");
+    assert.equal(d.querySelectorAll("#simRiskBody tr").length, 2, "两笔风控卖出");
+    const txt = d.querySelector("#simRiskBody").textContent;
+    assert.match(txt, /止损/, "理由要保留「止损」字样");
+    assert.match(txt, /移动止盈/, "理由要保留「移动止盈」字样");
+    // 风控是「真的减仓」，不能混进做T 那张表里
+    assert.equal(d.querySelectorAll("#simT0Body tr").length, 0,
+      "风控卖出不能出现在做T 配对表里");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("模拟账户：没有风控卖出时整张卡片隐藏，不留空表", async () => {
+  const ov = ovWith({ risk: [] });
+  const ctx = makePage({ api: (u) => (u.includes("/api/sim/overview") ? ov : BLANK) });
+  try {
+    await ctx.window.simLoad(3);
+    assert.equal(ctx.window.document.querySelector("#simRiskCard").hidden, true,
+      "空表要整张隐藏");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("模拟账户：风控参数能回填，保存时带进 params", async () => {
+  const acc = JSON.parse(JSON.stringify(ACCOUNT));
+  acc.params.risk_auto = true;
+  acc.params.review_daily = false;
+  acc.params.stop_loss = 6.5;
+  acc.params.take_profit = 25;
+  acc.params.trail = 4;
+  const ov = { ...JSON.parse(JSON.stringify(OVERVIEW)), current: acc, accounts: [acc] };
+  const ctx = makePage({ api: (u) => (u.includes("/api/sim/overview") ? ov : { ok: true }) });
+  try {
+    await ctx.window.simLoad(3);
+    const d = ctx.window.document;
+    assert.equal(d.querySelector("#simRiskAuto").checked, true, "风控开关回显");
+    assert.equal(d.querySelector("#simReviewDaily").checked, false, "复查开关回显");
+    assert.equal(Number(d.querySelector("#simStopLoss").value), 6.5, "止损回显");
+    assert.equal(Number(d.querySelector("#simTakeProfit").value), 25, "止盈回显");
+    assert.equal(Number(d.querySelector("#simTrail").value), 4, "回落回显");
+    const p = ctx.window.simFormNums().params;
+    assert.deepEqual([p.risk_auto, p.review_daily], [true, false], "两个开关要带上自己的值");
+    assert.deepEqual([p.stop_loss, p.take_profit, p.trail], [6.5, 25, 4], "三个阈值要带上自己的值");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("模拟账户：老账户没有风控参数时，按「默认开启」回显而不是未勾选", async () => {
+  // 后端合并 PARAM_DEFAULT 后 risk_auto 实际是开的；页面若渲染成未勾选，
+  // 用户会以为止损没开，点一下保存反而把它关掉。
+  const acc = JSON.parse(JSON.stringify(ACCOUNT));   // params 里没有 risk_auto
+  const ov = { ...JSON.parse(JSON.stringify(OVERVIEW)), current: acc, accounts: [acc] };
+  const ctx = makePage({ api: (u) => (u.includes("/api/sim/overview") ? ov : { ok: true }) });
+  try {
+    await ctx.window.simLoad(3);
+    const d = ctx.window.document;
+    assert.equal(d.querySelector("#simRiskAuto").checked, true, "缺键时按开启回显");
+    assert.equal(d.querySelector("#simReviewDaily").checked, true, "缺键时按开启回显");
+    assert.equal(d.querySelector("#simLlmWatch").checked, true, "盘中持仓复查缺键时按开启回显");
+    assert.equal(Number(d.querySelector("#simStopLoss").value), 8, "止损缺键时回显默认 8");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("模拟账户：手动下单打 /api/sim/manual，参数按填的原样传", async () => {
+  const ctx = makePage({
+    api: (u) => {
+      if (u.includes("/api/sim/manual")) {
+        return { ok: true, filled: true, note: "已按现价 10.500 成交",
+                 order: { id: 77, code: "600000", side: "buy", qty: 200 } };
+      }
+      if (u.includes("/api/sim/overview")) return OVERVIEW;
+      return BLANK;
+    },
+  });
+  try {
+    await ctx.window.simLoad(3);
+    const d = ctx.window.document;
+    d.querySelector("#simMCode").value = "600000";
+    d.querySelector("#simMSide").value = "buy";
+    d.querySelector("#simMQty").value = "200";
+    await ctx.window.simManual(d.querySelector("#btnSimManual"));
+    const hit = ctx.calls.filter((c) => c.url.includes("/api/sim/manual"));
+    assert.equal(hit.length, 1, "必须调一次手动下单接口");
+    const body = JSON.parse(String(hit[0].body));
+    assert.deepEqual([body.code, body.side, body.qty], ["600000", "buy", 200],
+      "代码/方向/股数要原样传，不能被前端改写");
+    assert.match(d.querySelector("#toast").textContent, /成交/, "成交要回显");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("模拟账户：手动下单在前端就挡住非 6 位代码与非整手，不发请求", async () => {
+  const ctx = makePage({ api: apiFor });
+  try {
+    await ctx.window.simLoad(3);
+    const d = ctx.window.document;
+    d.querySelector("#simMCode").value = "60005";     // 5 位，补零后会变成 060005
+    d.querySelector("#simMQty").value = "100";
+    await ctx.window.simManual(d.querySelector("#btnSimManual"));
+    assert.equal(ctx.calls.filter((c) => c.url.includes("/api/sim/manual")).length, 0,
+      "5 位代码不该发请求");
+    assert.match(d.querySelector("#toast").textContent, /6 位/, "要说清楚是位数问题");
+    d.querySelector("#simMCode").value = "600000";
+    d.querySelector("#simMQty").value = "150";
+    await ctx.window.simManual(d.querySelector("#btnSimManual"));
+    assert.equal(ctx.calls.filter((c) => c.url.includes("/api/sim/manual")).length, 0,
+      "非整手不该发请求");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("模拟账户：手动下单被后端拒绝时，原因要显示出来而不是只弹一句失败", async () => {
+  const ctx = makePage({
+    api: (u) => {
+      if (u.includes("/api/sim/manual")) {
+        return { ok: false, error: "可卖只有 0 股（当日买入的部分不可卖）" };
+      }
+      if (u.includes("/api/sim/overview")) return OVERVIEW;
+      return BLANK;
+    },
+  });
+  try {
+    await ctx.window.simLoad(3);
+    const d = ctx.window.document;
+    d.querySelector("#simMCode").value = "600000";
+    d.querySelector("#simMSide").value = "sell";
+    d.querySelector("#simMQty").value = "100";
+    await ctx.window.simManual(d.querySelector("#btnSimManual"));
+    assert.match(d.querySelector("#toast").textContent, /可卖只有 0 股/,
+      "拒绝原因要原样透出");
+    assert.match(d.querySelector("#simManualNote").textContent, /可卖/,
+      "卡片里也要留一份，不能只靠 toast 一闪而过");
   } finally {
     close(ctx);
   }

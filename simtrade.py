@@ -51,15 +51,25 @@ PARAM_DEFAULT = {"mode": "equal", "max_w": 0.10, "ind_cap": 0.30,
                  "t0_rounds": 1,            # 每票每日最多做几轮
                  "t0_min_range": 1.5,       # 当日振幅低于此值（%）不做——没空间覆盖费用
                  "t0_gain": 0.8,            # 现价距昨收至少涨这么多（%）才算在高位
-                 # AI 复核：四个开关分开，因为它们的代价和风险完全不同
+                 # 自主风控出场（simauto.py）：盘中每分钟检查，触发即按现价卖。
+                 # 与做T 分开：做T 是「持仓不变赚差价」，风控是「真的减仓」，两者的
+                 # 触发条件和后果完全不同，共用一个开关会让用户没法只关其中一个。
+                 "risk_auto": True,         # 盘中风控自动出场（默认开，这是保命的那层）
+                 "stop_loss": 8.0,          # 相对持仓成本跌这么多（%）止损
+                 "take_profit": 20.0,       # 浮盈达到这么多（%）才启动移动止盈
+                 "trail": 6.0,              # 启动后从持仓期最高价回落这么多（%）卖出
+                 "review_daily": True,      # 每日轻量复查（不在候选池/深检负面的票）
+                 # AI 复核：五个开关分开，因为它们的代价和风险完全不同
                  #   check    下单复核（每轮都跑，会拖慢一轮 1~2 分钟）
                  #   positions 持仓复查（只在手动点的时候跑）
                  #   t0       做T判断（盘中，AI 可否决做T卖出）
                  #   deep     持仓深度体检（收盘后跑单股分析，结论影响次日下单）
+                 #   watch    盘中持仓复查（只在风控触发/权重偏离过大时问一次）
                  # check/positions/t0 默认关：未配置 LLM 时它们什么也不做，开了也不该是默认态。
-                 # deep 默认开：它是唯一能给出完整论证的一层，且只在收盘后跑一次，
-                 # 未配置 LLM 时 deep_review 会直接返回 skipped，不会阻塞。
-                 "llm": {"check": False, "positions": False, "t0": False, "deep": True}}
+                 # deep/watch 默认开：两者都是「触发式」，不会每分钟烧 token，且未配置
+                 # LLM 时会返回 skipped，不会阻塞主流程。
+                 "llm": {"check": False, "positions": False, "t0": False,
+                         "deep": True, "watch": True}}
 
 # 持股偏向：全部映射到现有漏斗/组合参数，不引入新模型
 STYLE_DEFAULT = {"no_industry": [],          # 禁配行业（如 ["银行","房地产"]）
@@ -208,6 +218,18 @@ def _clamp_params(pm: dict) -> dict:
         pm["t0_min_range"] = max(0.0, min(10.0, _f(pm["t0_min_range"], 1.5)))
     if "t0_gain" in pm:
         pm["t0_gain"] = max(0.0, min(10.0, _f(pm["t0_gain"], 0.8)))
+    # 风控参数：止损太窄（<2%）等于每天被噪音洗出去，太宽（>30%）等于没有；
+    # 移动止盈的回落幅度必须小于启动阈值，否则「刚够 20% 就卖」不是移动止盈而是硬止盈。
+    if "stop_loss" in pm:
+        pm["stop_loss"] = max(2.0, min(30.0, _f(pm["stop_loss"], 8.0)))
+    if "take_profit" in pm:
+        pm["take_profit"] = max(5.0, min(100.0, _f(pm["take_profit"], 20.0)))
+    if "trail" in pm:
+        pm["trail"] = max(1.0, min(30.0, _f(pm["trail"], 6.0)))
+    if "take_profit" in pm or "trail" in pm:
+        tp, tr = _f(pm.get("take_profit"), 20.0), _f(pm.get("trail"), 6.0)
+        if tr >= tp:
+            pm["trail"] = round(tp * 0.5, 2)
     return pm
 
 
@@ -614,7 +636,10 @@ def _due(acct: dict, as_of: str) -> tuple[bool, str]:
     gap = (d2 - d1).days
     if gap >= need:
         return True, "距上次调仓 %d 天（持有期约 %d 日）" % (gap, hold)
-    return False, "持有期未到：距上次调仓 %d 天 < %d 天" % (gap, need)
+    # 「1 天 < 14 天」读起来像在陈述一个显而易见的事实，看不出「还差多少」。
+    # 直接给差值，用户一眼知道下次调仓是哪天。
+    return False, "持有期未到：距上次调仓 %d 天，还差 %d 天（按自然日折算）" % (
+        gap, max(0, need - gap))
 
 
 def plan(aid: int, as_of: str = "", force: bool = False, record: bool = True) -> dict:
@@ -1302,6 +1327,17 @@ def overview(aid: int = 0) -> dict:
             deep = {"at": ds[0].get("at"), **(ds[0].get("payload") or {})}
     except Exception:
         deep = {}
+    # 自主运行状态与今日风控出场：页面顶部那条状态条靠它，不额外串一个请求。
+    # 放在 try 里：status() 会 import simintraday，某个模块缺失时不该让整页白屏。
+    auto, risk = {}, []
+    try:
+        import simauto
+        auto = simauto.status(aid)
+        risk = [o for o in store.sim_order_list(aid, limit=200)
+                if str(o.get("source") or "") == "risk"
+                and str(o.get("as_of") or "")[:10] == today][:8]
+    except Exception:
+        auto, risk = {}, []
     return {"ok": True, "accounts": lst, "current": cur,
             "positions": positions_of(aid),
             "pending": pend,
@@ -1309,7 +1345,7 @@ def overview(aid: int = 0) -> dict:
             "fills": store.sim_fill_list(aid, 120),
             "nav": store.sim_nav_list(aid, 400),
             "decisions": store.sim_decision_list(aid, 12),
-            "t0": t0, "deep": deep,
+            "t0": t0, "deep": deep, "auto": auto, "risk": risk,
             "labels": {"auto_modes": AUTO_MODES, "states": STATE_LABEL,
                        "cap": CAP_LABEL, "pe": PE_LABEL,
                        "cap_bands": list(CAP_BANDS), "pe_bands": list(PE_BANDS),

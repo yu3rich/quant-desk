@@ -269,6 +269,21 @@ def tick(aid: int, now: dt.datetime | None = None) -> dict:
     if out["matched"]:
         pos = simtrade.positions_of(a["id"])
 
+    # 1.5) 风控出场（止损 / 移动止盈）。必须排在「做T卖出」之前：
+    #      风控的意图是真的减仓，做T 是卖了再买回；同一天对同一只票先做T 再止损，
+    #      或者反过来，都会出现「刚卖掉又买回来」的自相矛盾成交，事后无从解释。
+    risk_codes: set[str] = set()
+    try:
+        import simauto
+        rr = simauto.risk_exits(a, q, today, now)
+        out["risk"] = {"sold": rr.get("sold") or [], "kept": rr.get("kept") or [],
+                       "note": rr.get("skipped") or ""}
+        risk_codes = {x["code"] for x in (rr.get("sold") or [])}
+        if risk_codes:
+            pos = simtrade.positions_of(a["id"])
+    except Exception as e:                             # noqa: BLE001
+        out["risk_error"] = "%s: %s" % (type(e).__name__, str(e)[:120])
+
     # 2) 做T卖出
     if not p.get("t0_auto"):
         out["note"] = _join(out["note"], "未开启盘中自动做T")
@@ -286,6 +301,9 @@ def tick(aid: int, now: dt.datetime | None = None) -> dict:
             if len(out["sold"]) >= MAX_T0_ORDERS:
                 break
             code = str(pp.get("code")).zfill(6)
+            if code in risk_codes:
+                # 今天刚被风控卖掉（真减仓），不能再拿它做T 买回来。
+                continue
             rq = q.get(code) or {}
             px, prev = _f(rq.get("price")), _f(rq.get("prev_close"))
             if px <= 0 or prev <= 0:
@@ -405,6 +423,7 @@ def run_all(now: dt.datetime | None = None) -> dict:
         rows.append({"id": a["id"], "name": a.get("name"),
                      "sold": len(r.get("sold") or []),
                      "bought": len(r.get("bought") or []),
+                     "risk": len((r.get("risk") or {}).get("sold") or []),
                      "matched": r.get("matched") or 0,
                      "note": r.get("note") or "", "error": r.get("error") or ""})
     return {"ok": True, "at": now.strftime("%Y-%m-%d %H:%M:%S"),
