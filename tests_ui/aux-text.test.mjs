@@ -37,11 +37,9 @@ const DROPPED_CAPTIONS = [
 const KEPT_TIPS = [
   "应当停用空头辩护",
   "长期为负就该停用重排",
-  "不是信号日收盘价",
   "单调才说明这个因子在排序上有效",
   "趋势才说明",
   "重复计数同一个信号",
-  "训练集按月补齐",
   "第一个「日期达标且覆盖够」",
   "凭据仅存本机",
   "强度随行情更新自动重算",
@@ -130,6 +128,46 @@ test("删 caption 没破坏 HTML 结构：div 配对、卡片数量不塌", () =
   try {
     assert.ok(ctx.doc.querySelectorAll(".card").length > 80, "卡片没有被误删");
     assert.ok(ctx.doc.querySelectorAll(".q[data-tip]").length >= 30, "说明图标没有被误删");
+  } finally {
+    close(ctx);
+  }
+});
+
+/* 口径只写一处：关于是唯一完整说明，页面卡片只留一句定位 + 跳转入口。
+   守的是「同一条规则不在两张卡上各讲一遍」，不是删字。 */
+test("关于页承接了从卡片搬走的机制说明", () => {
+  const sections = ["各段节奏", "买卖点与模拟成交", "因子体检", "选股记录与 A/B",
+    "账户来源与凭据", "自动刷新与收盘日结", "历史数据回流", "收益与费用口径",
+    "板块角标", "界面通用操作"];
+  for (const w of sections) {
+    assert.ok(js.includes(w), "关于页缺「" + w + "」这一节");
+  }
+  // 搬走之后页面不能再留一份
+  for (const w of ["训练集按月补齐", "资金曲线两个收益口径", "目标日 T = 应到交易日",
+    "每个账户是一套独立策略，可以建多个并行跑"]) {
+    assert.ok(!html.includes(w), "页面上不该再有第二份「" + w + "」");
+  }
+  // 结论没跟着 caption 一起消失
+  for (const w of ["不是信号日收盘价", "15 / 45 / 60 分钟退避", "按月补齐"]) {
+    assert.ok(js.includes(w), "关于页要接住「" + w + "」");
+  }
+});
+
+test("卡片上的「口径与边界」入口真的能切到关于页对应章节", () => {
+  const ctx = page();
+  try {
+    const d = ctx.doc, w = ctx.window;
+    const links = Array.from(d.querySelectorAll("[data-about]"));
+    assert.ok(links.length >= 2, "至少两处卡片给出跳转入口");
+    assert.ok(links.every((n) => n.dataset.about), "每个入口都指明章节");
+    assert.equal(typeof w.goAbout, "function", "goAbout 可从卡片调用");
+
+    w.goAbout("real");
+    assert.ok(d.querySelector('.tab[data-tab="about"]').classList.contains("on"),
+      "切到了关于页");
+    assert.match(d.querySelector("#abDoc").textContent, /实盘复盘/,
+      "关于页渲染出了对应内容");
+    assert.equal(d.querySelectorAll("[title]").length, 0, "跳转入口没引入原生 title");
   } finally {
     close(ctx);
   }

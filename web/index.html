@@ -398,7 +398,7 @@
         </div>
         <div id="bearAbBody"></div>
         <div class="scr-funnel" id="scrFunnel"></div>
-        <div class="scr-table-wrap"><table class="pool-table" id="scrTable">          <thead><tr><th>#</th><th>代码</th><th data-tip="名称前的单字是板块：沪＝沪市主板、深＝深市主板、科＝科创板、创＝创业板、北＝北交所；悬停角标看全称">名称</th><th>行业</th><th data-tip="选股日真实收盘价（未复权）">收盘</th><th>当日</th>
+        <div class="scr-table-wrap"><table class="pool-table" id="scrTable">          <thead><tr><th>#</th><th>代码</th><th data-tip="板块角标：沪/深/科/创/北，悬停看全称">名称</th><th>行业</th><th data-tip="选股日真实收盘价（未复权）">收盘</th><th>当日</th>
             <th data-tip="否决 / 保留：空头辩护的裁决结论，悬停看完整理由">辩护</th>
             <th><span class="term" data-term="score">打分</span></th><th>20 日<span class="term" data-term="mom">动量</span></th>
             <th>LLM</th><th>解读</th></tr></thead>
@@ -512,7 +512,7 @@
         <div class="pk-head">
           <h3>历史选股记录<i class="q" tabindex="0" role="button"
             data-tip-name="怎么看这一页"
-            data-tip="左栏每行是一次选股，点一行在右侧看这批的每只股票。数据日＝行情截面截止到哪天；选股日＝实际跑筛选那天，通常比数据日晚 1～2 个交易日。价格已换算成真实价（与券商 App 一致），涨跌＝记录价 → 最新收盘，按后复权同口径计算。名称前的单字是板块：沪 / 深 / 科 / 创 / 北，悬停角标看全称。"
+            data-tip="点一行看这批的每只票。数据日＝行情截面截止日；选股日＝实际跑筛选那天，通常晚 1～2 个交易日。"
             aria-label="说明">?</i></h3>
           <div class="pk-sum" id="pkSum">正在读取…</div>
           <button class="btn sec sm" id="btnPkReload">刷新</button>
@@ -521,7 +521,7 @@
           <aside class="pk-side">
             <div class="pk-side-head">
               <span>数据日</span><span>选股日</span><span class="ta-r">只数</span>
-              <span class="ta-r" data-tip="按后复权同口径：记录价 → 最新收盘">至今</span>
+              <span class="ta-r" data-tip="记录价 → 最新收盘（后复权）">至今</span>
               <span class="ta-r" data-tip="选股后第 5 个交易日收盘的等权平均收益">T+5</span>
               <span class="ta-r" data-tip="这批里上涨的只数 / 可评估只数">胜</span>
             </div>
@@ -676,7 +676,7 @@
           <div>
             <h3>模拟账户 <span class="pill sim" id="simPill">模拟盘</span><i class="q" tabindex="0"
               role="button" data-tip-name="这一页在做什么"
-              data-tip="每个账户是一套独立的策略任务，可以并行跑多套参数、互不影响。收盘后按它自己的持股偏向跑一遍选股、生成委托，次日开盘价撮合，盘中按行情价格自动止损/止盈与做T —— 全程不接券商、不下真实委托，也不需要你确认任何一单。价格是后复权口径，收益率可用，金额不要跟真实账户直接比。"
+              data-tip="每个账户一套独立策略：收盘后选股生成委托，次日开盘价撮合，盘中止损止盈与做 T。全程不接券商，也不需要你确认任何一单。"
               aria-label="说明">?</i></h3>
             <p class="caption">收盘后生成委托 · 盘中撮合、做T 与风控 · 全程自动，不需要人确认</p>
           </div>
@@ -705,8 +705,6 @@
             <input id="simNewCap" type="number" min="1000" step="10000" value="1000000"></label>
           <label class="field"><span>&nbsp;</span>
             <button class="btn sm" id="btnSimNewOk">创建（空仓起步）</button></label>
-          <p class="hint" style="flex:1 1 260px;margin:0 0 8px">每个账户是一套独立策略，
-            可以建多个并行跑、互不影响：同一批行情下用不同参数，直接比净值就知道哪套更好。</p>
         </div>
         <div class="kpis" id="simKpis"></div>
         <div class="sim-auto" id="simAuto">
@@ -979,7 +977,7 @@
         <div class="ov-metrics">
           <div class="kpis" id="kpis"></div>
           <div class="card ov-spark">
-            <div class="ov-spark-h"><b>净值曲线 vs 买入持有</b><span class="hint">滚轮缩放 · 单位元</span></div>
+            <div class="ov-spark-h"><b>净值曲线 vs 买入持有</b><span class="hint">单位元</span></div>
             <div id="chartSpark" class="chart"></div>
           </div>
         </div>
@@ -998,7 +996,7 @@
       <div class="card">
         <h3>回测区间 K 线与买卖点<i class="q" tabindex="0" role="button"
           data-tip-name="买卖点标的是什么价"
-          data-tip="▲ 买入、▼ 卖出，标注的是实际成交价（T+1 开盘 + 滑点），不是信号日收盘价。可滚轮缩放。"
+          data-tip="▲ 买入 / ▼ 卖出（实际成交价）"
           aria-label="说明">?</i></h3>
         <div id="chartK" class="chart tall"></div>
       </div>
@@ -1007,9 +1005,9 @@
           <h3>模拟成交明细 <span class="pill sim">模拟</span></h3>
           <button class="btn sec sm" id="btnExport" style="display:none">导出 CSV</button>
         </div>
-        <p class="caption">T+1 开盘成交 · 含佣金/印花税/过户费<i class="q" tabindex="0" role="button"
+        <p class="caption">T+1 开盘成交 · 含费用<i class="q" tabindex="0" role="button"
           data-tip-name="模拟口径"
-          data-tip="策略推算的虚拟成交，非真实交易。价格取 T+1 开盘 + 滑点，100 股整手，含佣金 / 印花税 / 过户费，涨跌停无法成交时跳过。"
+          data-tip="策略推算的虚拟成交，非真实交易。"
           aria-label="说明">?</i></p>
         <div class="scroll"><table>
           <thead><tr><th>日期</th><th>方向</th><th>成交价</th><th>股数</th><th>成交金额</th><th>手续费</th><th>盈亏(元)</th><th>收益率</th></tr></thead>
@@ -1076,7 +1074,7 @@
           <div>
             <h3>单因子体检 <span class="pill no" id="fcPill">未计算</span><i class="q" tabindex="0" role="button"
               data-tip-name="因子体检看什么"
-              data-tip="每个因子单独放到历史上跑一遍：RankIC 均值 / ICIR / t 值、十分位收益、多空价差、分位换手率、秩自相关、相关矩阵。回答「谁在拖后腿」「谁在重复计数」「按它换股要付多少成本」。"
+              data-tip="逐因子放回历史跑一遍：谁在拖后腿、谁在重复计数、按它换股要付多少成本。"
               aria-label="说明">?</i></h3>
           </div>
           <div class="btn-row" style="margin:0">
@@ -1108,14 +1106,14 @@
         <div class="card">
           <h3>十分位收益 <span class="hint" id="fcDecName">点表格里的因子切换</span><i class="q" tabindex="0" role="button"
             data-tip-name="十分位怎么读"
-            data-tip="每期按因子分 10 组，取各组未来收益均值再跨期平均（%）。单调才说明这个因子在排序上有效 —— 高低分组收益不递增，就是噪声。"
+            data-tip="每期按因子分 10 组、取各组未来收益均值（%）。单调才说明这个因子在排序上有效。"
             aria-label="说明">?</i></h3>
           <div id="fcDecile" class="chart mid"></div>
         </div>
         <div class="card">
           <h3>RankIC 时序<i class="q" tabindex="0" role="button"
             data-tip-name="看趋势比看均值有用"
-            data-tip="逐期截面 spearman(因子, 未来收益)。均值只说明「平均有没有用」，趋势才说明「是不是在失效」—— 一路下滑就该考虑停用这个因子。"
+            data-tip="逐期截面 spearman(因子, 未来收益)。趋势才说明「是不是在失效」—— 一路下滑就该考虑停用。"
             aria-label="说明">?</i></h3>
           <div id="fcIc" class="chart mid"></div>
         </div>
@@ -1124,7 +1122,7 @@
       <div class="card">
         <h3>因子相关矩阵<i class="q" tabindex="0" role="button"
           data-tip-name="相关性别超过 0.8"
-          data-tip="两两 spearman 的跨期平均。相关性 &gt; 0.8 基本可以认为在重复计数同一个信号，两个因子的权重叠加等于变相加倍。红为正、绿为负。"
+          data-tip="两两 spearman 的跨期平均。相关性 &gt; 0.8 基本可以认为在重复计数同一个信号，权重叠加等于变相加倍。红为正、绿为负。"
           aria-label="说明">?</i></h3>
         <div id="fcCorr" class="chart tall"></div>
       </div>
@@ -1287,10 +1285,7 @@
         <div class="card">
           <div class="scr-table-head">
             <div>
-              <h3>数据准备<i class="q" tabindex="0" role="button"
-                data-tip-name="各段多久更新一次"
-                data-tip="行情每天变：快照每日跟着重建、训练集按月补齐；模型只在手动确认后重训 —— 频繁重训会让参数在噪声里乱跳，反而不如不训。"
-                aria-label="说明">?</i></h3>
+              <h3>数据准备</h3>
             </div>
             <span class="hint" id="scrIndustryStat">行业分类：读取中…</span>
           </div>
@@ -1408,7 +1403,7 @@
             <div>
               <h3>估值数据源 · 按顺序降级<i class="q" tabindex="0" role="button"
                 data-tip-name="降级规则"
-                data-tip="PE / PB / 市值 / 换手 / 量比走这条链：按顺序逐个尝试，第一个「日期达标且覆盖够」的源就被采纳。腾讯排第一（本机最稳），东财降为低频备份：失败后冷却 6 小时且只记 info，不再每次都进运行日志吓人。开关关掉即不参与，↑↓ 调先后。"
+                data-tip="PE / PB / 市值 / 换手 / 量比按顺序降级，第一个「日期达标且覆盖够」的源胜出。开关关掉即不参与，↑↓ 调先后。"
                 aria-label="说明">?</i></h3>
             </div>
             <span class="hint" id="hubValStatus">—</span>
@@ -1419,7 +1414,8 @@
             <label class="chk"><input type="checkbox" id="hubSrcForce"> 强制重拉</label>
             <span class="hint" id="hubValMsg"></span>
           </div>
-          <p class="note">目标日 T = 应到交易日（开了快照源按 15:05 算，只开 Tushare 按 19:30 算）。日期 ≥ T、覆盖 ≥ 95%、PE/PB/市值完整度 ≥ 90% 即采纳；都不达标就取日期最新的一份并如实标「落后」。覆盖率低于 50% 的结果不会覆盖现有文件，盘中未收盘的半截数据一律不用。<b>新浪 / 通达信只给行情不给估值</b>：主源全挂时作价格兜底（提示「价格通道仍可用」），不会被采纳写进估值文件。</p>
+          <p class="note">日期 / 覆盖率 / 完整度不达标就不覆盖估值文件；<b>新浪 / 通达信只给行情不给估值</b>，主源全挂时只兜底价格。
+            <button type="button" class="linklike" data-about="sources">完整口径</button></p>
         </div>
 
         <div class="card">
@@ -1442,7 +1438,7 @@
                 <button class="btn sec sm" id="btnHubSrcClear">清除</button>
               </div>
               <p class="hint" id="hubSrcStatus" style="margin-top:9px">未配置</p>
-              <p class="note" id="hubSrcNote">Token 仅存本机 data/sources.json；权限不足时原样返回提示，不伪造数据。Tushare 是唯一能按历史交易日整市场回补的源，但每日估值优先走腾讯快照；东财在本机代理下不稳定，已降为低频备份。</p>
+              <p class="note" id="hubSrcNote">Token 仅存本机 data/sources.json；权限不足时原样返回提示，不伪造数据。</p>
             </div>
           </details>
 
@@ -1474,9 +1470,10 @@
             <div>
               <h3>账户来源<i class="q" tabindex="0" role="button"
                 data-tip-name="三种来源的边界"
-                data-tip="东财 / QMT / 同花顺三家都只走查询接口：资金、持仓、当日委托与成交，没有任何下单入口。QMT 与同花顺连接本机已登录的客户端，本页不存密码、不模拟登录；它们没有历史资金流水接口，历史成交请从客户端导出交割单走「历史成交导入」。账本沉淀与历史回流仍走下面的东财同步。"
+                data-tip="东财 / QMT / 同花顺都只走查询接口：资金、持仓、当日委托与成交，没有任何下单入口。"
                 aria-label="说明">?</i></h3>
-              <p class="caption">只读快照 · 同一套复盘口径 · 密码本机加密保存</p>
+              <p class="caption">只读快照 · 同一套复盘口径 · 密码本机加密保存 ·
+                <button type="button" class="linklike" data-about="real">口径与边界</button></p>
             </div>
           </div>
           <div class="scr-form">
@@ -1498,7 +1495,7 @@
             <p class="note" id="rtCfgMsg"></p>
             <div class="src-title">自动刷新与收盘日结<small>盘中低频刷新 · 收盘日结一次</small><i class="q" tabindex="0" role="button"
               data-tip-name="为什么默认 5 分钟"
-              data-tip="emtl 不内置节流，东财网关也没有公开的频率上限，连续登录失败会把账号锁定。因此默认 5 分钟一次、复用同一登录会话，失败按 15/45/60 分钟退避而不是立刻重试。"
+              data-tip="连续登录失败会锁账号，所以默认 5 分钟、复用同一会话；失败按 15/45/60 分钟退避，不立刻重试。"
               aria-label="说明">?</i></div>
             <div class="inline" style="margin-bottom:6px">
               <label class="chk"><input type="checkbox" id="rtAutoRefresh" checked> 交易时段自动刷新</label>
@@ -1558,32 +1555,6 @@
           </div>
           <p class="note" id="acctMsg"></p>
           <div id="acctSnap"></div>
-        </div>
-
-        <div class="card">
-          <div class="src-title" style="margin-top:0">口径与能力边界<small>收益口径 / 费用 / 历史数据限制</small></div>
-          <dl class="set-doc">
-            <dt>资金曲线两个收益口径</dt>
-            <dd><b>总资产涨跌</b>含出入金；<b>剔除出入金</b>是逐日扣掉当日净转账后连乘（TWR）。转钱进来那天曲线会跳，别用总资产涨跌判断自己做得好不好。</dd>
-            <dt>净入金</dt>
-            <dd>资金流水里「银行转证券」为 +、「证券转银行」为 −。分红、利息算收益，<b>不算出入金</b>，否则收益率会被自己的分红低估。</dd>
-            <dt>真实费用 vs 估算</dt>
-            <dd>成交回报里带佣金/印花税/过户费时直接用真实值；只有委托没带回费用时才按 万2.5 / 最低5元 / 印花税 0.05% / 过户费 0.001% 估算，界面会标出「估算 N 笔」。</dd>
-            <dt>胜率 / 盈亏比</dt>
-            <dd>把所有成交按 FIFO 配对成「平仓笔」：每笔卖出配最早的买入成本，费用按份额摊薄。没卖出过的仓位不计入胜率。</dd>
-            <dt>撤单率 / 滑点</dt>
-            <dd>来自历史委托。撤单率 = 已撤 ÷ 总委托；滑点 = 成交均价相对委托价的不利偏差（买贵/卖便宜为正），只统计有成交的委托。</dd>
-            <dt>年化换手</dt>
-            <dd>成交额 ÷ 平均总资产 ÷ 样本天数 × 244。<b>样本不足 5 个交易日不外推</b>，否则三天的成交能算出几万百分比。</dd>
-          </dl>
-          <ul class="set-tips">
-            <li><b>历史要自己拉</b>：emtl 有 <code>query_history_trades</code> / <code>query_funds_flow</code>，但单次查询有条数上限，所以按月切片；<b>拉过一次就落盘</b>，以后只补增量。</li>
-            <li><b>成本价只有快照能给</b>：成交明细能算出成交流水，但券商摊薄后的成本价（含分红送转调整）只有当日持仓接口返回，所以每日快照仍然要留。</li>
-            <li><b>不碰真钱</b>：本模块只调用查询方法，<code>create_order</code> / <code>cancel_order</code> 从未被 import，界面上也没有下单按钮。</li>
-            <li><b>字段名靠别名匹配</b>：东财没公开这些接口的字段字典，解析用候选别名（Cjrq / Cjsl / Fse ...）。若出现「未识别字段」，点「字段诊断」能看到原始字段名，补一个别名即可。</li>
-            <li><b>分红送转仍不全</b>：资金流水能拿到现金分红与红利税，但<b>送转股</b>不产生现金流，只有持仓快照里的数量变化能反映。</li>
-            <li><b>仅供个人复盘</b>：不构成投资建议，也不验证任何策略的有效性。</li>
-          </ul>
         </div>
       </div>
 
@@ -2114,7 +2085,7 @@
         <div>
           <h3>复盘日记<i class="q" tabindex="0" role="button"
             data-tip-name="存在哪、怎么存"
-            data-tip="一天一篇，按日期存成 Markdown：data/journal/YYYY-MM-DD.md。front matter 只记日期、来源与时间；正文支持标题、列表、加粗，右上角可切换「预览 / 编辑」，旧稿可点页脚「整理格式」补齐标题标记。"
+            data-tip="一天一篇，按日期存成 Markdown（data/journal/YYYY-MM-DD.md）；右上角切换预览 / 编辑，旧稿可点页脚「整理格式」补标题标记。"
             aria-label="说明">?</i></h3>
         </div>
         <div class="jn-head-r">

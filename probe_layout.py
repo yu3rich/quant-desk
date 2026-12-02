@@ -283,6 +283,8 @@ def main():
 
     # 账户来源卡藏在 hub 的「实盘账户」标签里，上面的循环只量了 target 面板。
     # 单独切过去量窄屏：这张卡有三组条件字段，最容易在 400px 下撑宽页面。
+    # 口径与能力边界整卡已搬进「关于 → 实盘复盘」，所以这里只剩一张卡，
+    # 改成查「卡片还在 + 跳转入口还在」，别再按两张卡断言。
     ev("switchTab('hub'); hubTab('real'); 1")
     time.sleep(2)
     for w in (860, 400):
@@ -295,12 +297,69 @@ def main():
           const p = d.querySelector('.hub-pane[data-hubtab="real"]');
           return {shown: !!p && !!p.offsetParent,
                   cards: p ? p.querySelectorAll('.card').length : 0,
+                  link: !!(p && p.querySelector('[data-about="real"]')),
+                  old: !!(p && /口径与能力边界/.test(p.textContent)),
                   over: de.scrollWidth - de.clientWidth};
         })()""")
-        print("  实盘账户卡 %4d: 显示=%s 卡片=%d 溢出=%+d"
-              % (w, r["shown"], r["cards"], r["over"]))
-        if not r["shown"] or r["cards"] < 2 or r["over"] > 1:
+        print("  实盘账户卡 %4d: 显示=%s 卡片=%d 跳转=%s 旧口径卡=%s 溢出=%+d"
+              % (w, r["shown"], r["cards"], r["link"], r["old"], r["over"]))
+        if not r["shown"] or r["cards"] < 1 or r["over"] > 1:
             mech_bad += 1
+        if not r["link"]:
+            mech_bad += 1
+            print("  !! 卡片上找不到「口径与边界」跳转入口")
+        if r["old"]:
+            mech_bad += 1
+            print("  !! 口径卡还留在页面上（应与关于重复）")
+
+    # 关于页：口径搬过来之后，它是唯一完整说明，窄屏也必须不横溢。
+    ev("switchTab('about'); 1")
+    time.sleep(1.5)
+    for w in (1180, 860, 400):
+        ws.call("Emulation.setDeviceMetricsOverride",
+                {"width": w, "height": 1000, "deviceScaleFactor": 1, "mobile": False})
+        ev("window.dispatchEvent(new Event('resize')); 1")
+        time.sleep(1)
+        r = ev("""(() => {
+          const d = document, de = d.documentElement;
+          const doc = d.querySelector('#abDoc');
+          const want = ['各段节奏', '买卖点与模拟成交', '因子体检', '选股记录与 A/B',
+                        '账户来源与凭据', '自动刷新与收盘日结', '历史数据回流', '收益与费用口径'];
+          const txt = String((doc || {}).textContent || '');
+          return {secs: d.querySelectorAll('#abDoc .ab-sec').length,
+                  miss: want.filter(x => txt.indexOf(x) < 0),
+                  over: de.scrollWidth - de.clientWidth};
+        })()""")
+        print("  关于页 %4d: 章节=%d 缺=%s 溢出=%+d"
+              % (w, r["secs"], r["miss"] or "无", r["over"]))
+        if r["miss"] or r["over"] > 1 or r["secs"] < 14:
+            mech_bad += 1
+
+    # 卡片上的入口必须真的切页并滚到对应章节（口径只写一处，入口不能是死链）。
+    ev("switchTab('hub'); hubTab('real'); 1")
+    time.sleep(1.2)
+    jump = ev("""(() => {
+      const a = document.querySelector('.hub-pane[data-hubtab="real"] [data-about="real"]');
+      if (!a) return {err: '没有入口'};
+      a.click();
+      return {tab: document.querySelector('.tab[data-tab="about"]').classList.contains('on'),
+              body: document.body.dataset.page};
+    })()""")
+    print("跳转检查:", json.dumps(jump, ensure_ascii=False))
+    if not jump.get("tab") or jump.get("body") != "about":
+        mech_bad += 1
+        print("  !! 点入口没有切到关于页")
+    time.sleep(1.2)
+    pos = ev("""(() => {
+      const el = document.querySelector('#ab-real');
+      const head = document.querySelector('#abToc a.on');
+      return {scrolled: el ? Math.round(el.getBoundingClientRect().top) : null,
+              toc: head ? String(head.textContent || '').trim().slice(0, 12) : ''};
+    })()""")
+    print("滚动位置:", json.dumps(pos, ensure_ascii=False))
+    if pos["scrolled"] is None or pos["scrolled"] > 400:
+        mech_bad += 1
+        print("  !! 没有滚到「实盘复盘」章节（top=%s）" % pos["scrolled"])
 
     # 选股历史的角标走的是另一条渲染函数（pkDetail），jsdom 测过还不够：
     # 真浏览器里再确认一次「有行就有角标」。

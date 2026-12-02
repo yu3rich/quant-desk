@@ -4,7 +4,10 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { makePage, close, tick } from "./helpers.mjs";
+import { makePage, close, tick, readSrc } from "./helpers.mjs";
+
+const js = readSrc("web/app.js");
+const html = readSrc("web/index.html");
 
 const SOURCES = {
   ok: true,
@@ -292,7 +295,7 @@ test("读取失败：错误原文显示，不伪装成成功", async () => {
   }
 });
 
-test("自动刷新 / 历史回流 / 口径边界：直接展开，不再套折叠容器", () => {
+test("自动刷新 / 历史回流直接展开；口径说明只留在「关于 → 实盘复盘」", () => {
   const ctx = pageWith();
   try {
     const d = ctx.doc;
@@ -300,21 +303,25 @@ test("自动刷新 / 历史回流 / 口径边界：直接展开，不再套折�
     const has = (re) => titles.some((el) => re.test(el.textContent));
     assert.ok(has(/自动刷新与收盘日结/), "自动刷新标题存在");
     assert.ok(has(/历史数据回流/), "历史回流标题存在");
-    assert.ok(has(/口径与能力边界/), "口径边界标题存在");
     assert.equal(titles.filter((el) => el.closest(".src-block")).length, 0,
-      "三块标题都不在折叠块里");
+      "两块标题都不在折叠块里");
     assert.equal(d.querySelector("#acctEmt").querySelectorAll("details").length, 0,
       "东财配置内不再有 details");
 
-    const border = titles.find((el) => /口径与能力边界/.test(el.textContent));
-    assert.equal(border.closest(".card").querySelectorAll("details").length, 0,
-      "口径说明卡里也不再套一层折叠");
+    // 口径卡整体搬进关于：页面上不再有第二份收益 / 费用 / 换手口径
+    assert.ok(!has(/口径与能力边界/), "口径边界卡不再占一张卡");
+    assert.ok(!html.includes("资金曲线两个收益口径"), "页面不再重复口径正文");
+    assert.match(js, /收益与费用口径/, "关于页有独立小节承接");
+    assert.match(js, /资金曲线两个收益口径|总资产涨跌/, "关于页保留了完整口径");
+
+    // 页面上留一个入口，指向关于的那一节
+    const link = d.querySelector('[data-about="real"]');
+    assert.ok(link, "卡片上有跳关于的入口");
+    assert.match(link.textContent, /口径与边界/, "入口文案说清去哪看");
 
     // 内容不用点开就在 DOM 里摆着
     assert.ok(d.querySelector("#rtAutoRefresh"), "自动刷新开关直接可见");
     assert.ok(d.querySelector("#btnRtPull"), "历史回流按钮直接可见");
-    assert.match(border.closest(".card").querySelector(".set-doc").textContent,
-      /资金曲线两个收益口径/);
   } finally {
     close(ctx);
   }
