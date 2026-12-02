@@ -668,6 +668,25 @@ def acct_sources():
         return fail(e)
 
 
+@app.route("/api/acct/deps/install", methods=["POST"])
+def acct_deps_install():
+    """后台装缺失依赖（白名单 + 当前 venv + 国内镜像），不阻塞页面。"""
+    try:
+        b = request.get_json(force=True) or {}
+        return jsonify(acctsource.install_deps(b.get("deps") or []))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/acct/deps/status")
+def acct_deps_status():
+    try:
+        dep = request.args.get("dep") or "easytrader"
+        return jsonify({"ok": True, "state": acctsource.install_state(dep)})
+    except Exception as e:
+        return fail(e)
+
+
 @app.route("/api/acct/config", methods=["POST"])
 def acct_config():
     """保存路径 / 账号 / 客户端类型；明文密码进来后本机加密，回包只给「配过没有」。"""

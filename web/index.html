@@ -1483,6 +1483,63 @@
             <div class="field"><label for="acctSource">读取来源</label><select id="acctSource"></select></div>
           </div>
           <p class="hint" id="acctSourceNote" style="margin:8px 0">—</p>
+          <p class="note" id="acctDepsMsg" hidden></p>
+          <button class="btn sec sm" id="btnAcctDeps" hidden>重试安装依赖</button>
+          <div id="acctEmt" hidden>
+            <div class="scr-form">
+              <div class="field"><label for="rtUser">资金账号</label><input type="text" id="rtUser" autocomplete="username" placeholder="东财证券资金账号"></div>
+              <div class="field"><label for="rtPass">交易密码</label><input type="password" id="rtPass" autocomplete="current-password" placeholder="不修改请留空"></div>
+            </div>
+            <p class="caption">本机密钥加密存储 · 换机器解不开需重填</p>
+            <div class="inline" style="margin:8px 0">
+              <button class="btn sm" id="btnRtSave">保存并试连</button>
+              <button class="btn sec sm" id="btnRtLogout">退出登录</button>
+            </div>
+            <p class="note" id="rtCfgMsg"></p>
+            <details class="src-block">
+              <summary><span>自动刷新与收盘日结</span><small>盘中低频刷新 · 收盘日结一次</small></summary>
+              <div class="src-body">
+                <p class="caption">失败按 15/45/60 分钟退避 · 复用同一登录会话<i class="q" tabindex="0" role="button"
+                  data-tip-name="为什么默认 5 分钟"
+                  data-tip="emtl 不内置节流，东财网关也没有公开的频率上限，连续登录失败会把账号锁定。因此默认 5 分钟一次、复用同一登录会话，失败按 15/45/60 分钟退避而不是立刻重试。"
+                  aria-label="说明">?</i></p>
+                <div class="inline" style="margin-bottom:6px">
+                  <label class="chk"><input type="checkbox" id="rtAutoRefresh" checked> 交易时段自动刷新</label>
+                  <label>每 <select id="rtRefreshMin">
+                    <option value="1">1</option><option value="2">2</option>
+                    <option value="5" selected>5</option><option value="10">10</option>
+                    <option value="15">15</option><option value="30">30</option>
+                  </select> 分钟</label>
+                  <span class="hint" id="rtRefreshState">—</span>
+                </div>
+                <p class="note" id="rtRefreshMsg"></p>
+                <div class="inline" style="margin-top:10px">
+                  <label class="chk"><input type="checkbox" id="rtAutoSync"> 每个交易日收盘后日结</label>
+                  <input type="time" id="rtAutoTime" value="15:35">
+                  <span class="hint">补当天成交，留正式日快照</span>
+                </div>
+                <p class="note" id="rtAutoMsg"></p>
+              </div>
+            </details>
+            <details class="src-block">
+              <summary><span>历史数据回流</span><small>按月切片拉取成交 / 委托 / 流水</small></summary>
+              <div class="src-body">
+                <div class="inline" style="margin-bottom:8px">
+                  <label class="rt-date">起始<input type="date" id="rtHistFrom"></label>
+                  <label class="rt-date">截止<input type="date" id="rtHistTo"></label>
+                </div>
+                <div class="inline" style="margin-top:8px">
+                  <label class="chk"><input type="checkbox" id="rtHistTrades" checked> 成交</label>
+                  <label class="chk"><input type="checkbox" id="rtHistOrders" checked> 委托</label>
+                  <label class="chk"><input type="checkbox" id="rtHistFlows" checked> 流水</label>
+                  <button class="btn sm" id="btnRtPull">开始拉取</button>
+                  <button class="btn sec sm" id="btnRtProbe">字段诊断</button>
+                </div>
+                <p class="note" id="rtHistMsg">默认拉最近 12 个月。已经拉过的区间不会重复写入（按成交编号去重）。</p>
+                <pre class="rt-probe" id="rtProbeOut" hidden></pre>
+              </div>
+            </details>
+          </div>
           <div class="scr-form" id="acctQmt" hidden>
             <div class="field"><label for="acctQmtPath">QMT userdata_mini 路径</label>
               <input type="text" id="acctQmtPath" placeholder="D:\QMT\userdata_mini"></div>
@@ -1506,89 +1563,10 @@
           </div>
           <div class="inline" style="margin-top:8px">
             <button class="btn sm" id="btnAcctProbe">读取快照</button>
-            <button class="btn sec sm" id="btnAcctSave">保存来源</button>
+            <button class="btn sec sm" id="btnAcctSourceSave">保存来源</button>
           </div>
           <p class="note" id="acctMsg"></p>
           <div id="acctSnap"></div>
-        </div>
-
-        <div class="card" id="acctEmtCard">
-          <div class="scr-table-head">
-            <div>
-              <h3>东方财富证券账号<i class="q" tabindex="0" role="button"
-                data-tip-name="只读边界"
-                data-tip="通过 emtl 登录东财证券交易网关（jywg.18.cn），只读取资金、持仓、委托、成交与资金流水。create_order / cancel_order 从未被引用，界面也没有任何下单入口 —— 这是硬约束，不是配置项。"
-                aria-label="说明">?</i></h3>
-              <p class="caption">只读 · 无任何下单入口</p>
-            </div>
-          </div>
-          <div class="scr-form">
-            <div class="field"><label>资金账号</label><input type="text" id="rtUser" autocomplete="username" placeholder="东财证券资金账号"></div>
-            <div class="field"><label>交易密码</label><input type="password" id="rtPass" autocomplete="current-password" placeholder="不修改请留空"></div>
-          </div>
-          <p class="caption">本机密钥加密存储 · 换机器解不开需重填</p>
-          <div class="inline" style="margin-top:10px">
-            <button class="btn sm" id="btnRtSave">保存并试连</button>
-            <button class="btn sec sm" id="btnRtLogout">退出登录</button>
-          </div>
-          <p class="note" id="rtCfgMsg"></p>
-        </div>
-
-        <div class="card">
-          <div class="scr-table-head">
-            <div>
-              <h3>自动刷新与收盘日结<i class="q" tabindex="0" role="button"
-                data-tip-name="为什么有两档"
-                data-tip="交易时段内低频刷新资金与持仓，页面看到的是当前账户而不是昨天的快照；收盘后再日结一次，给账本留下正式日快照。emtl 不内置节流，东财网关也没有公开的频率上限，因此默认 5 分钟一次、复用同一登录会话，失败按 15/45/60 分钟退避。"
-                aria-label="说明">?</i></h3>
-              <p class="caption">盘中低频刷新 · 收盘日结一次</p>
-            </div>
-          </div>
-          <p class="caption">失败按 15/45/60 分钟退避 · 复用同一登录会话<i class="q" tabindex="0" role="button"
-            data-tip-name="为什么默认 5 分钟"
-            data-tip="emtl 不内置节流，东财网关也没有公开的频率上限，连续登录失败会把账号锁定。因此默认 5 分钟一次、复用同一登录会话，失败按 15/45/60 分钟退避而不是立刻重试。"
-            aria-label="说明">?</i></p>
-          <div class="inline" style="margin-bottom:6px">
-            <label class="chk"><input type="checkbox" id="rtAutoRefresh" checked> 交易时段自动刷新</label>
-            <label>每 <select id="rtRefreshMin">
-              <option value="1">1</option><option value="2">2</option>
-              <option value="5" selected>5</option><option value="10">10</option>
-              <option value="15">15</option><option value="30">30</option>
-            </select> 分钟</label>
-            <span class="hint" id="rtRefreshState">—</span>
-          </div>
-          <p class="note" id="rtRefreshMsg"></p>
-          <div class="inline" style="margin-top:10px">
-            <label class="chk"><input type="checkbox" id="rtAutoSync"> 每个交易日收盘后日结</label>
-            <input type="time" id="rtAutoTime" value="15:35">
-            <span class="hint">补当天成交，留正式日快照</span>
-          </div>
-          <p class="note" id="rtAutoMsg"></p>
-        </div>
-
-        <div class="card">
-          <div class="scr-table-head">
-            <div>
-              <h3>历史数据回流<i class="q" tabindex="0" role="button"
-                data-tip-name="不用手工导交割单"
-                data-tip="emtl 能直接查历史成交 / 历史订单 / 资金流水，不用再手工导交割单。按月切片拉，条数达上限会标出来，必要时再拉更早的月份。"
-                aria-label="说明">?</i></h3>
-              <p class="caption">按月切片拉取成交 / 委托 / 流水</p>
-            </div>
-          </div>
-          <div class="inline" style="margin-bottom:8px">
-            <label class="rt-date">起始<input type="date" id="rtHistFrom"></label>
-            <label class="rt-date">截止<input type="date" id="rtHistTo"></label>
-          </div>
-          <div class="inline" style="margin-top:8px">
-            <label class="chk"><input type="checkbox" id="rtHistTrades" checked> 成交</label>
-            <label class="chk"><input type="checkbox" id="rtHistOrders" checked> 委托</label>
-            <label class="chk"><input type="checkbox" id="rtHistFlows" checked> 流水</label>
-            <button class="btn sm" id="btnRtPull">开始拉取</button>
-            <button class="btn sec sm" id="btnRtProbe">字段诊断</button>
-          </div>
-          <p class="note" id="rtHistMsg">默认拉最近 12 个月。已经拉过的区间不会重复写入（按成交编号去重）。</p>
-          <pre class="rt-probe" id="rtProbeOut" hidden></pre>
         </div>
 
         <div class="card">

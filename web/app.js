@@ -1469,6 +1469,18 @@ function rtWan(v) {
    后端回 ok:false 时把错误原样摆出来 —— 「连不上 QMT」和「没配账号」是两回事，
    都塞进一个 toast 就没法排查。 */
 let ACCT = { list: [], cfg: {}, clients: {} };
+let ACCT_DEPS_TIMER = null;
+const ACCT_DEPS_TRIED = new Set();
+
+function acctPaintOptions(cur) {
+  const sel = $("#acctSource");
+  if (!sel) return;
+  sel.innerHTML = ACCT.list.map((s) => {
+    const flag = !s.available ? "（缺依赖）" : (s.configured ? "" : "（未配置）");
+    return '<option value="' + esc(s.key) + '"' + (s.key === cur ? " selected" : "") +
+      ">" + esc(s.name + flag) + "</option>";
+  }).join("");
+}
 
 async function acctLoad() {
   const r = await api("/api/acct/sources");
@@ -1476,14 +1488,8 @@ async function acctLoad() {
   ACCT.list = r.sources || [];
   ACCT.cfg = r.cfg || {};
   ACCT.clients = r.ths_clients || {};
-  const sel = $("#acctSource");
-  if (!sel) return;
   const cur = ACCT.cfg.source || "emt";
-  sel.innerHTML = ACCT.list.map((s) => {
-    const flag = !s.available ? "（缺依赖）" : (s.configured ? "" : "（未配置）");
-    return '<option value="' + esc(s.key) + '"' + (s.key === cur ? " selected" : "") +
-      ">" + esc(s.name + flag) + "</option>";
-  }).join("");
+  acctPaintOptions(cur);
   const cli = $("#acctThsClient");
   if (cli) {
     const chosen = (ACCT.cfg.ths || {}).client || "universal_client";
@@ -1495,10 +1501,10 @@ async function acctLoad() {
 }
 
 function acctPaintFields(key) {
-  const q = $("#acctQmt"), t = $("#acctThs"), emt = $("#acctEmtCard");
+  const q = $("#acctQmt"), t = $("#acctThs"), emt = $("#acctEmt");
   if (q) q.hidden = key !== "qmt";
   if (t) t.hidden = key !== "ths";
-  // 东财账号卡跟来源走：选 QMT / 同花顺时不再露出一套用不上的账号密码。
+  // 三家配置都在「账户来源」这一张卡里，按来源露出自己那一段。
   if (emt) emt.hidden = key !== "emt";
   const s = ACCT.list.find((x) => x.key === key) || {};
   const tip = $("#acctSourceNote");
@@ -1519,6 +1525,64 @@ function acctPaintFields(key) {
     if ($("#acctThsPw")) $("#acctThsPw").value = "";
     if ($("#acctThsComm")) $("#acctThsComm").value = "";
   }
+  // 选到同花顺但本机没 easytrader：后端后台装，页面轮询进度。
+  // 后端也防重，这里再用 TRIED 挡一次，避免每次 change 都打接口。
+  if (key === "ths") {
+    const s = ACCT.list.find((x) => x.key === "ths") || {};
+    if (s.available === false && (s.deps || []).indexOf("easytrader") >= 0)
+      acctDepsInstall(false);
+  }
+}
+
+function acctDepsNote(text, warn) {
+  const el = $("#acctDepsMsg");
+  if (!el) return;
+  el.hidden = !text;
+  el.className = "note" + (warn ? " warn" : "");
+  el.textContent = text || "";
+}
+
+async function acctRefreshSources() {
+  const r = await api("/api/acct/sources");
+  if (!r || !r.ok) return;
+  ACCT.list = r.sources || ACCT.list;
+  ACCT.cfg = r.cfg || ACCT.cfg;
+  ACCT.clients = r.ths_clients || ACCT.clients;
+  const sel = $("#acctSource");
+  acctPaintOptions((sel && sel.value) || ACCT.cfg.source || "emt");
+}
+
+async function acctDepsInstall(manual) {
+  if (!manual && ACCT_DEPS_TRIED.has("easytrader")) return;
+  ACCT_DEPS_TRIED.add("easytrader");
+  const r = await post("/api/acct/deps/install", { deps: ["easytrader"] });
+  if (!r || !r.ok) {
+    acctDepsNote((r && r.error) || "依赖安装未能启动，请检查服务日志。", true);
+    return;
+  }
+  if ($("#btnAcctDeps")) $("#btnAcctDeps").hidden = true;
+  acctDepsNote("正在用国内镜像安装 easytrader（阿里/清华自动切换），装好会自动继续；这一步可能要一两分钟。");
+  if (ACCT_DEPS_TIMER) clearInterval(ACCT_DEPS_TIMER);
+  let n = 0;
+  ACCT_DEPS_TIMER = setInterval(async () => {
+    n += 1;
+    let st;
+    try { st = await api("/api/acct/deps/status?dep=easytrader"); } catch (e) { return; }
+    const s = (st && st.state) || {};
+    if (s.status === "done") {
+      clearInterval(ACCT_DEPS_TIMER); ACCT_DEPS_TIMER = null;
+      acctDepsNote("easytrader 已装好，可以读取同花顺客户端了。");
+      await acctRefreshSources();
+    } else if (s.status === "failed") {
+      clearInterval(ACCT_DEPS_TIMER); ACCT_DEPS_TIMER = null;
+      acctDepsNote("安装失败：" + (s.message || "未知原因") + "。可点「重试安装依赖」。", true);
+      if ($("#btnAcctDeps")) $("#btnAcctDeps").hidden = false;
+    } else if (n > 150) {
+      clearInterval(ACCT_DEPS_TIMER); ACCT_DEPS_TIMER = null;
+      acctDepsNote("安装超过 5 分钟仍未结束，请检查网络或 pip 日志。", true);
+      if ($("#btnAcctDeps")) $("#btnAcctDeps").hidden = false;
+    }
+  }, 2000);
 }
 
 function acctFormCfg() {
@@ -9610,7 +9674,10 @@ function bind() {
   $("#btnRtSave").addEventListener("click", rtCfgSave);
   $("#btnRtLogout").addEventListener("click", rtLogout);
   $("#btnAcctProbe").addEventListener("click", () => withBusy($("#btnAcctProbe"), acctProbe));
-  $("#btnAcctSave").addEventListener("click", () => withBusy($("#btnAcctSave"), acctSourceSave));
+  // 别复用 #btnAcctSave：那是东财自选股的「保存」，两个按钮曾经重名导致这个点了没反应。
+  $("#btnAcctSourceSave").addEventListener("click", () => withBusy($("#btnAcctSourceSave"), acctSourceSave));
+  $("#btnAcctDeps").addEventListener("click", () => withBusy($("#btnAcctDeps"),
+    () => acctDepsInstall(true)));
   $("#acctSource").addEventListener("change", (e) => acctPaintFields(e.target.value));
   // 单股分析：输入代码回车即分析；历史可点开回看、单条删除或清空该股
   $("#btnStkAnalyze").addEventListener("click", stkAnalyze);

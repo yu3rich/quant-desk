@@ -4,7 +4,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { makePage, close } from "./helpers.mjs";
+import { makePage, close, tick } from "./helpers.mjs";
 
 const SOURCES = {
   ok: true,
@@ -37,7 +37,17 @@ function pageWith(snap = SNAP) {
       if (url.startsWith("/api/acct/sources")) return SOURCES;
       if (url.startsWith("/api/acct/config")) return SOURCES;
       if (url.startsWith("/api/acct/snapshot")) return snap;
-      return { ok: true };
+      if (url.includes("/api/screen/freshness")) {
+        return { ok: true, snapshot: {}, dataset: { label_mode: "rank" }, model: {},
+          actions: [], run: { running: false, steps: [] } };
+      }
+      if (url.includes("/api/screen/status")) {
+        return { ok: true, data: { snapshot: { loaded: true, rows: 0 },
+          dataset: { loaded: true, rows: 0 }, cached_total: 0, universe_total: 0, modules: [] },
+          model: { trained: false, meta: {} }, llm: { enabled: false }, planned: [] };
+      }
+      // 注入 app.js 会触发 init，股票池没兜底会在 renderPool 里用 undefined.map 崩掉。
+      return { ok: true, items: [], rows: [], count: 0 };
     },
   });
 }
@@ -52,8 +62,13 @@ test("来源下拉：三家都在，缺依赖 / 未配置在选项里标明", as
     assert.match(opts[0].textContent, /东方财富证券/);
     assert.match(opts[1].textContent, /缺依赖/, "QMT 缺 xtquant 要看得到");
     assert.match(opts[2].textContent, /未配置/, "同花顺未配置要看得到");
+    const card = d.querySelector("#acctSource").closest(".card");
+    assert.equal(d.querySelector("#acctEmt").closest(".card"), card, "三家配置都在账户来源这一张卡里");
+    assert.equal(d.querySelector("#acctQmt").closest(".card"), card);
+    assert.equal(d.querySelector("#acctThs").closest(".card"), card);
     assert.equal(d.querySelector("#acctSource").value, "emt", "默认东财");
-    assert.equal(d.querySelector("#acctEmtCard").hidden, false, "默认东财时显示东财账号配置");
+    assert.equal(d.querySelector("#acctEmt").hidden, false, "默认东财时显示东财账号配置");
+    assert.ok(d.querySelector("#acctEmt #rtUser"), "东财资金账号字段已并进账户来源卡");
     assert.match(d.querySelector("#acctSourceNote").textContent, /东财说明/);
     assert.equal(d.querySelector("#acctThsClient").options.length, 3, "券商定制版类型都列出");
   } finally {
@@ -68,25 +83,42 @@ test("切换来源只显示对应表单，东财账号卡只在东财来源下�
     await w.acctLoad();
     assert.equal(d.querySelector("#acctQmt").hidden, true);
     assert.equal(d.querySelector("#acctThs").hidden, true);
-    assert.equal(d.querySelector("#acctEmtCard").hidden, false);
+    assert.equal(d.querySelector("#acctEmt").hidden, false);
 
     w.eval("document.querySelector('#acctSource').value = 'qmt';");
     w.acctPaintFields("qmt");
     assert.equal(d.querySelector("#acctQmt").hidden, false);
     assert.equal(d.querySelector("#acctThs").hidden, true);
-    assert.equal(d.querySelector("#acctEmtCard").hidden, true, "QMT 下不显示东财账号配置");
+    assert.equal(d.querySelector("#acctEmt").hidden, true, "QMT 下不显示东财账号配置");
     assert.match(d.querySelector("#acctSourceNote").textContent, /缺少依赖.*xtquant/);
 
     w.eval("document.querySelector('#acctSource').value = 'ths';");
     w.acctPaintFields("ths");
     assert.equal(d.querySelector("#acctQmt").hidden, true);
     assert.equal(d.querySelector("#acctThs").hidden, false);
-    assert.equal(d.querySelector("#acctEmtCard").hidden, true, "同花顺下不显示东财账号配置");
+    assert.equal(d.querySelector("#acctEmt").hidden, true, "同花顺下不显示东财账号配置");
     assert.match(d.querySelector("#acctSourceNote").textContent, /同花顺说明/);
 
     w.eval("document.querySelector('#acctSource').value = 'emt';");
     w.acctPaintFields("emt");
-    assert.equal(d.querySelector("#acctEmtCard").hidden, false, "切回东财重新显示账号配置");
+    assert.equal(d.querySelector("#acctEmt").hidden, false, "切回东财重新显示账号配置");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("保存来源按钮绑到自己：点一下写配置，不误触东财自选股保存", async () => {
+  const ctx = pageWith();
+  try {
+    const w = ctx.window, d = ctx.doc;
+    await w.acctLoad();
+    await tick(w, 15);   // 事件绑定在 async init 里，等它落地再点
+    assert.equal(d.querySelectorAll("#btnAcctSave").length, 1, "两个保存按钮不再重名");
+    d.querySelector("#btnAcctSourceSave").click();
+    await tick(w, 8);
+    const cfgCalls = ctx.calls.filter((c) => c.url.startsWith("/api/acct/config"));
+    assert.equal(cfgCalls.length, 1, "点保存来源真的写账户来源配置");
+    assert.match(d.querySelector("#acctMsg").textContent, /已保存/);
   } finally {
     close(ctx);
   }
@@ -142,6 +174,105 @@ test("读取快照：资金 + 持仓直接摆出来，不写账本", async () =>
     assert.match(rows[0].textContent, /600000.*浦发银行.*12000/);
     assert.match(d.querySelector("#acctMsg").textContent, /未写入账本/);
     assert.equal(d.querySelectorAll("#acctSnap [title]").length, 0, "原生 title 保持 0");
+  } finally {
+    close(ctx);
+  }
+});
+
+const THS_MISSING = {
+  ok: true, cfg: { source: "emt" },
+  ths_clients: { universal_client: "通用同花顺客户端", ths: "同花顺客户端" },
+  sources: [
+    { key: "emt", name: "东方财富证券", note: "东财说明", available: true,
+      configured: true, deps: [] },
+    { key: "qmt", name: "迅投 QMT / MiniQMT", note: "QMT 说明", available: true,
+      configured: true, deps: ["xtquant"] },
+    { key: "ths", name: "同花顺客户端", note: "同花顺说明", available: false,
+      configured: false, deps: ["easytrader"] },
+  ],
+};
+
+function pageWithDeps(installResult, statusResult) {
+  return makePage({
+    api: (url, body) => {
+      if (url.startsWith("/api/acct/sources")) {
+        if (installResult.installed) {
+          const out = JSON.parse(JSON.stringify(THS_MISSING));
+          out.sources[2].available = true;
+          return out;
+        }
+        return THS_MISSING;
+      }
+      if (url.startsWith("/api/acct/deps/install")) {
+        installResult.calls.push(JSON.parse(body));
+        return { ok: true, results: { easytrader: { status: "running" } } };
+      }
+      if (url.startsWith("/api/acct/deps/status")) return statusResult();
+      if (url.startsWith("/api/acct/config")) return THS_MISSING;
+      if (url.includes("/api/screen/freshness")) {
+        return { ok: true, snapshot: {}, dataset: { label_mode: "rank" }, model: {},
+          actions: [], run: { running: false, steps: [] } };
+      }
+      if (url.includes("/api/screen/status")) {
+        return { ok: true, data: { snapshot: { loaded: true, rows: 0 },
+          dataset: { loaded: true, rows: 0 }, cached_total: 0, universe_total: 0, modules: [] },
+          model: { trained: false, meta: {} }, llm: { enabled: false }, planned: [] };
+      }
+      // 注入 app.js 会触发 init，没兜底会在 renderPool 里用 undefined.map 崩掉。
+      return { ok: true, items: [], rows: [], count: 0 };
+    },
+  });
+}
+
+async function pickThs(ctx) {
+  const w = ctx.window, d = ctx.doc;
+  await w.acctLoad();
+  w.eval("document.querySelector('#acctSource').value = 'ths';");
+  w.acctPaintFields("ths");
+  await tick(w, 4);
+  return { w, d };
+}
+
+test("同花顺缺 easytrader：选中即后台安装，装好后下拉去掉缺依赖标记", async () => {
+  const install = { installed: false, calls: [] };
+  const ctx = pageWithDeps(install, () => {
+    install.installed = true;   // 后端装好后，来源清单里的 available 才会变 true
+    return { ok: true,
+      state: { status: "done", message: "已从国内镜像安装 easytrader", at: "14:50:00" } };
+  });
+  try {
+    const { w, d } = await pickThs(ctx);
+    assert.equal(install.calls.length, 1, "选中同花顺就触发一次安装");
+    assert.deepEqual(install.calls[0].deps, ["easytrader"]);
+    assert.match(d.querySelector("#acctDepsMsg").textContent, /国内镜像/);
+    await new Promise((r) => setTimeout(r, 2150));   // 轮询间隔 2s
+    await tick(w, 4);
+    assert.equal(install.installed, true, "装好后重新拉来源清单");
+    assert.match(d.querySelector("#acctDepsMsg").textContent, /已装好/);
+    assert.doesNotMatch(d.querySelector("#acctSource option[value='ths']").textContent, /缺依赖/);
+    // 装好前就连点几次，也不该重复打安装接口
+    w.acctPaintFields("ths");
+    assert.equal(install.calls.length, 1);
+  } finally {
+    close(ctx);
+  }
+});
+
+test("安装失败：错误原文显示并给出重试入口，点重试真的再发一次", async () => {
+  const install = { installed: false, calls: [] };
+  const ctx = pageWithDeps(install, () => ({ ok: true,
+    state: { status: "failed", message: "ERROR: no matching distribution", at: "" } }));
+  try {
+    const { w, d } = await pickThs(ctx);
+    await new Promise((r) => setTimeout(r, 2150));
+    await tick(w, 4);
+    assert.match(d.querySelector("#acctDepsMsg").textContent, /ERROR: no matching distribution/,
+      "pip 错误原文要摆出来");
+    assert.equal(d.querySelector("#btnAcctDeps").hidden, false, "失败后露出重试按钮");
+    d.querySelector("#btnAcctDeps").click();
+    await tick(w, 4);
+    assert.equal(install.calls.length, 2, "重试真的再发一次安装请求");
+    assert.equal(d.querySelector("#btnAcctDeps").hidden, true, "重试时先收起按钮");
   } finally {
     close(ctx);
   }

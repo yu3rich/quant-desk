@@ -8,8 +8,11 @@
 import io
 import json
 import re
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import types
 from pathlib import Path
 from unittest import mock
@@ -305,6 +308,73 @@ def test_failure():
         d.cleanup()
 
 
+def test_deps_install():
+    print("\n[依赖自动安装：白名单 / 当前 venv / 国内镜像 / 防重复]")
+    A._install_state.clear()
+    calls, gate = [], threading.Event()
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        gate.wait(5)
+        return subprocess.CompletedProcess(cmd, 0, "Successfully installed easytrader", "")
+
+    with mock.patch.object(A.subprocess, "run", side_effect=fake_run), \
+            mock.patch.object(A, "_available", return_value=True):
+        r = A.install_deps(["xtquant"])
+        check(not r["ok"] and "券商" in r["error"], "xtquant 是券商包，明确拒绝自动装")
+        check(not calls, "白名单外的依赖不触发 pip")
+        r = A.install_deps(["easytrader"])
+        check(r["ok"] and r["results"]["easytrader"]["status"] == "running", "后台安装立即返回")
+        r2 = A.install_deps(["easytrader"])
+        check(r2["results"]["easytrader"]["status"] == "running", "重复触发返回正在跑的状态")
+        check(len(calls) == 1, "同一依赖只装一次")
+        gate.set()
+        for _ in range(100):
+            if A.install_state("easytrader")["status"] != "running":
+                break
+            time.sleep(0.02)
+        st = A.install_state("easytrader")
+        check(st["status"] == "done" and "镜像" in st["message"], "装完状态 done 且写明镜像源")
+        check(bool(st["at"]), "记录完成时间")
+        cmd = calls[0]
+        check(cmd[0] == sys.executable, "用当前 venv 解释器，不装进全局 Python")
+        check(cmd[1:3] == ["-m", "pip"], "走 python -m pip")
+        check(cmd[cmd.index("--index-url") + 1] in A.PIP_INDEXES, "国内镜像源")
+        check(cmd[-1] == "easytrader" and "--yes" not in cmd, "只装白名单包")
+
+    # 主源解析不到包（实测 pip 版本差异会触发）时自动换备用源
+    A._install_state.clear()
+    fallback = []
+
+    def flaky_run(cmd, **kw):
+        fallback.append(cmd)
+        if "aliyun" in cmd[cmd.index("--index-url") + 1]:
+            return subprocess.CompletedProcess(cmd, 1, "", "no matching distribution")
+        return subprocess.CompletedProcess(cmd, 0, "Successfully installed easytrader", "")
+
+    with mock.patch.object(A.subprocess, "run", side_effect=flaky_run), \
+            mock.patch.object(A, "_available", return_value=True):
+        A.install_deps(["easytrader"])
+        for _ in range(100):
+            if A.install_state("easytrader")["status"] != "running":
+                break
+            time.sleep(0.02)
+        check(len(fallback) == 2, "主源失败自动切备用源")
+        check(A.install_state("easytrader")["status"] == "done", "备用源装成功也算 done")
+
+    A._install_state.clear()
+    with mock.patch.object(A.subprocess, "run", return_value=subprocess.CompletedProcess(
+            [], 1, "", "ERROR: no matching distribution")):
+        A.install_deps(["easytrader"])
+        for _ in range(100):
+            if A.install_state("easytrader")["status"] != "running":
+                break
+            time.sleep(0.02)
+        st = A.install_state("easytrader")
+        check(st["status"] == "failed" and "失败" in st["message"], "pip 失败如实回状态")
+    A._install_state.clear()
+
+
 if __name__ == "__main__":
     test_readonly()
     test_sources()
@@ -314,5 +384,6 @@ if __name__ == "__main__":
     test_ths_auto_login()
     test_ths_no_prepare()
     test_failure()
+    test_deps_install()
     print("\n%s：%d 项通过，%d 项失败" % ("账户来源适配层" , OK, BAD))
     raise SystemExit(1 if BAD else 0)

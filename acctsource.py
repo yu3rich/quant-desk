@@ -42,6 +42,8 @@ import hashlib
 import json
 import platform
 import re
+import subprocess
+import sys
 import threading
 import uuid
 from pathlib import Path
@@ -207,6 +209,81 @@ def source_list() -> list[dict]:
             "auto_login": bool(cfg["ths"].get("auto_login")) if key == "ths" else False,
         })
     return out
+
+
+# --------------------------------------------------------------------------
+# 依赖自动安装
+#
+# 用户选了同花顺但本机没装 easytrader 时，页面不该只丢一句「缺依赖」就完事。
+# 这里在后台用**当前 venv 的解释器**走国内镜像装包，避免装进全局 Python
+# 后 Flask 进程仍然 find_spec 不到。只接受白名单 key，命令用列表且不开 shell：
+# 前端传来的任何字符串都不能变成命令行的一部分。xtquant 是券商发行包，
+# PyPI 上没有，明确拒绝而不是假装能装。
+# --------------------------------------------------------------------------
+
+# 两个国内源轮流试：实测同一台机器上 pip 版本不同，清华源会解析不到包而阿里源正常。
+PIP_INDEXES = ("https://mirrors.aliyun.com/pypi/simple/",
+               "https://pypi.tuna.tsinghua.edu.cn/simple")
+INSTALLABLE = {"easytrader": "easytrader"}
+_install_lock = threading.RLock()
+_install_state: dict[str, dict] = {}
+
+
+def install_state(dep: str) -> dict:
+    """给前端轮询：idle / running / done / failed。"""
+    with _install_lock:
+        return dict(_install_state.get(dep) or
+                    {"status": "idle", "message": "", "at": ""})
+
+
+def install_deps(deps: list) -> dict:
+    """启动后台安装，立刻返回。同一依赖重复触发只返回正在跑的那份状态。"""
+    wanted = [str(d) for d in (deps or []) if str(d) in INSTALLABLE]
+    if not wanted:
+        return {"ok": False,
+                "error": "只支持自动安装：" + "、".join(INSTALLABLE) +
+                         "。QMT 的 xtquant 需向券商索取安装包。"}
+    out = {}
+    for dep in wanted:
+        with _install_lock:
+            old = _install_state.get(dep)
+            if old and old["status"] == "running":
+                out[dep] = dict(old)
+                continue
+            _install_state[dep] = {"status": "running", "message": "正在安装…", "at": ""}
+        threading.Thread(target=_install_worker, args=(dep,), daemon=True).start()
+        out[dep] = dict(_install_state[dep])
+    return {"ok": True, "results": out}
+
+
+def _install_worker(dep: str) -> None:
+    import datetime as _dt
+    import importlib as _importlib
+
+    status, tail, used = "failed", "无输出", ""
+    for index in PIP_INDEXES:
+        cmd = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
+               "--index-url", index, INSTALLABLE[dep]]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            lines = [x.strip() for x in ((proc.stdout or "") + "\n" + (proc.stderr or ""))
+                     .splitlines() if x.strip()]
+            tail = lines[-1][:300] if lines else "无输出"
+            # 装完重新扫 import 缓存：长驻进程里 find_spec 可能读到旧目录列表。
+            _importlib.invalidate_caches()
+            if proc.returncode == 0 and _available([dep]):
+                status, used = "done", index
+                break
+        except Exception as e:
+            tail = str(e)[:300]
+    if used:
+        mirror = "阿里" if "aliyun" in used else "清华"
+        msg = "已从" + mirror + "镜像安装 " + dep + "：" + tail
+    else:
+        msg = "安装 " + dep + " 失败（阿里/清华镜像都试过）：" + tail
+    with _install_lock:
+        _install_state[dep] = {"status": status, "message": msg,
+                               "at": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
 
 
 # --------------------------------------------------------------------------
