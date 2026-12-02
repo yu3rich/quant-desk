@@ -30,6 +30,32 @@ function numText(n, d) {
 }
 /* 单位降一级灰度：数字是主角，亿/万/手/% 只是量纲 */
 function unitTag(u) { return u ? '<i class="unit">' + esc(String(u)) + "</i>" : ""; }
+/* 板块角标：候选榜与选股历史都把单字挂在名称前，别各写一套前缀判断。
+   口径跟 universe.market_of() 一致。后端字段 market（候选有、旧存档没有）优先，
+   缺了就按代码前缀判 —— 选股历史的存档是历史数据，不能因为它没这个字段就整列空白。
+   全称走 data-tip + #termPop，不用原生 title（全站 title 必须是 0）。 */
+const BOARD_TAG = { "科创板": "科", "沪市主板": "沪", "创业板": "创",
+  "深市主板": "深", "北交所": "北" };
+function boardTag(code, market) {
+  const m = BOARD_TAG[String(market || "")];
+  if (m) return { tag: m, full: String(market) };
+  const raw = String(code == null ? "" : code).trim();
+  if (!raw) return { tag: "", full: "" };   // padStart 会把空串变成 000000，误判成深市主板
+  const c = raw.padStart(6, "0");
+  if (/^(688|689)/.test(c)) return { tag: "科", full: "科创板" };
+  if (/^60/.test(c)) return { tag: "沪", full: "沪市主板" };
+  if (/^(300|301)/.test(c)) return { tag: "创", full: "创业板" };
+  if (/^00/.test(c)) return { tag: "深", full: "深市主板" };
+  if (/^(4|8|92)/.test(c)) return { tag: "北", full: "北交所" };
+  return { tag: "", full: "" };
+}
+function boardName(code, name, market) {
+  const b = boardTag(code, market);
+  const nm = esc(name || code);
+  return b.tag
+    ? '<span class="bd" data-tip="' + esc(b.full) + '">' + b.tag + "</span>" + nm
+    : nm;
+}
 function signCls(n) { return n > 0 ? "pos" : (n < 0 ? "neg" : ""); }
 function signed(n, d) { return (n > 0 ? "+" : "") + numText(n, d) + "%"; }
 /* 统一的百分比格式：符号、颜色、小数位由参数控制。
@@ -1436,6 +1462,118 @@ function rtPnl(v) {                       // 盈亏：正数带 +，红涨绿跌
 function rtWan(v) {
   const n = Number(v || 0);
   return Math.abs(n) >= 10000 ? (n / 10000).toFixed(2) + " 万" : n.toFixed(0);
+}
+
+/* ---------------- 账户来源：东财 / QMT / 同花顺，统一只读快照 ----------------
+   三家都只走查询接口，这里只负责填表单和展示，不下单、不存密码。
+   后端回 ok:false 时把错误原样摆出来 —— 「连不上 QMT」和「没配账号」是两回事，
+   都塞进一个 toast 就没法排查。 */
+let ACCT = { list: [], cfg: {}, clients: {} };
+
+async function acctLoad() {
+  const r = await api("/api/acct/sources");
+  if (!r || !r.ok) return;
+  ACCT.list = r.sources || [];
+  ACCT.cfg = r.cfg || {};
+  ACCT.clients = r.ths_clients || {};
+  const sel = $("#acctSource");
+  if (!sel) return;
+  const cur = ACCT.cfg.source || "emt";
+  sel.innerHTML = ACCT.list.map((s) => {
+    const flag = !s.available ? "（缺依赖）" : (s.configured ? "" : "（未配置）");
+    return '<option value="' + esc(s.key) + '"' + (s.key === cur ? " selected" : "") +
+      ">" + esc(s.name + flag) + "</option>";
+  }).join("");
+  const cli = $("#acctThsClient");
+  if (cli) {
+    const chosen = (ACCT.cfg.ths || {}).client || "universal_client";
+    cli.innerHTML = Object.keys(ACCT.clients).map((k) =>
+      '<option value="' + esc(k) + '"' + (k === chosen ? " selected" : "") +
+      ">" + esc(ACCT.clients[k]) + "</option>").join("");
+  }
+  acctPaintFields(cur);
+}
+
+function acctPaintFields(key) {
+  const q = $("#acctQmt"), t = $("#acctThs");
+  if (q) q.hidden = key !== "qmt";
+  if (t) t.hidden = key !== "ths";
+  const s = ACCT.list.find((x) => x.key === key) || {};
+  const tip = $("#acctSourceNote");
+  if (tip) {
+    tip.textContent = (s.note || "选择账户来源后点「读取快照」。") +
+      (s.available ? "" : " 当前环境缺少依赖：" + (s.deps || []).join("、") + "。");
+  }
+  const c = ACCT.cfg || {};
+  if (key === "qmt") {
+    if ($("#acctQmtPath")) $("#acctQmtPath").value = (c.qmt || {}).path || "";
+    if ($("#acctQmtAccount")) $("#acctQmtAccount").value = (c.qmt || {}).account || "";
+  } else if (key === "ths") {
+    if ($("#acctThsExe")) $("#acctThsExe").value = (c.ths || {}).exe_path || "";
+  }
+}
+
+function acctFormCfg() {
+  const key = ($("#acctSource") || {}).value || "emt";
+  const cfg = { source: key };
+  if (key === "qmt") {
+    cfg.qmt = { path: ($("#acctQmtPath") || {}).value || "",
+                account: ($("#acctQmtAccount") || {}).value || "" };
+  } else if (key === "ths") {
+    cfg.ths = { client: ($("#acctThsClient") || {}).value || "universal_client",
+                exe_path: ($("#acctThsExe") || {}).value || "" };
+  }
+  return cfg;
+}
+
+async function acctSourceSave() {
+  const r = await post("/api/acct/config", acctFormCfg());
+  const msg = $("#acctMsg");
+  if (!r || !r.ok) {
+    if (msg) msg.textContent = "保存失败：" + ((r && r.error) || "未知原因");
+    toast("保存失败", "err");
+    return false;
+  }
+  ACCT.cfg = r.cfg || ACCT.cfg;
+  ACCT.list = r.sources || ACCT.list;
+  if (msg) msg.textContent = "已保存。只存路径与账号，不保存密码。";
+  toast("账户来源已保存", "ok");
+  return true;
+}
+
+function acctPaintSnap(r) {
+  const box = $("#acctSnap"), msg = $("#acctMsg");
+  if (!box) return;
+  if (!r || !r.ok) {
+    box.innerHTML = '<p class="note warn">读取失败：' + esc((r && r.error) || "未知原因") + "</p>";
+    return;
+  }
+  const ov = r.overview || {};
+  const kv = (k, v) => '<span class="hint">' + esc(k) + " <b>" + esc(v) + "</b></span>";
+  const pos = r.positions || [];
+  const rows = pos.map((p) => "<tr><td>" + esc(p.code) + "</td><td>" + esc(p.name) +
+    '</td><td class="num">' + esc(p.qty) + '</td><td class="num">' + esc(p.price) +
+    '</td><td class="num">' + esc(p.mv) + '</td><td class="num">' + esc(p.pnl) + "</td></tr>").join("");
+  box.innerHTML = '<div class="inline" style="margin:8px 0">' +
+    kv("总资产", rtMoney(ov.total)) + kv("可用", rtMoney(ov.cash)) +
+    kv("持仓市值", rtMoney(ov.mv)) + kv("当日盈亏", rtMoney(ov.day_pnl)) +
+    kv("持仓", pos.length + " 只") + "</div>" +
+    (rows ? '<div class="pk-tbl"><table><thead><tr><th>代码</th><th>名称</th>' +
+      '<th class="num">数量</th><th class="num">现价</th><th class="num">市值</th>' +
+      '<th class="num">盈亏</th></tr></thead><tbody>' + rows + "</tbody></table></div>"
+      : '<p class="hint">当前没有持仓。</p>') +
+    '<p class="hint" style="margin-top:8px">' + esc(r.source_label || "") + " · " +
+    esc(r.at || "") + (r.note ? " · " + esc(r.note) : "") + "</p>";
+  if (msg) msg.textContent = "已读取 " + (r.source_label || "") + " 的只读快照，未写入账本。";
+}
+
+async function acctProbe() {
+  const msg = $("#acctMsg");
+  if (msg) msg.textContent = "正在读取…";
+  // 先落配置再读，避免用户改了表单却忘了点保存，读到的是上一次的来源。
+  if (!await acctSourceSave()) return;
+  const r = await post("/api/acct/snapshot", acctFormCfg());
+  acctPaintSnap(r);
 }
 
 async function rtStatusOnly() {
@@ -3514,7 +3652,7 @@ function renderScrRows() {
     return '<tr data-code="' + x.code + '"><td><span class="rank">' + (x.rank_llm || x.rank) + "</span></td>" +
       '<td><button type="button" class="codelink" data-code="' + x.code +
       '" aria-label="展开 ' + esc(x.name) + ' 的因子详情">' + x.code + "</button></td>" +
-      "<td>" + esc(x.name) + "</td>" + indCell(x) +
+      "<td>" + boardName(x.code, x.name, x.market) + "</td>" + indCell(x) +
       "<td data-tip=\"" + (x.close_real != null && Math.abs(x.close_real - x.close) > 0.01
         ? "真实价；后复权口径 " + scrFmt(x.close)
         : "选股日收盘价") + "\">" + scrFmt(x.close_real == null ? x.close : x.close_real) + "</td>" +
@@ -4386,7 +4524,7 @@ function pkDetail(b) {
 
   // 一根柱一只股票，以中线为 0：一眼看出这次选股是多空混杂还是集体同向
   const bars = picks.map((p) => {
-    const nm = p.code + " " + (p.name || "");
+    const nm = p.code + " " + (boardTag(p.code, p.market).tag || "") + " " + (p.name || "");
     const dc = ' data-code="' + esc(p.code) + '"';
     if (p.chg == null) return '<span class="pk-bw"' + dc + ' data-tip="' + esc(nm + " 待更新") + '"></span>';
     const v = Number(p.chg);
@@ -4447,7 +4585,7 @@ function pkDetail(b) {
       '" data-name="' + esc(x.name || "") + '"><td class="pk-rk">' +
       (x.rank == null ? '<span class="pk-na">—</span>' : x.rank) + "</td>" +
       '<td><button class="pk-link" data-tip="展开当日分时">' + esc(x.code) + "</button></td>" +
-      "<td>" + esc(x.name) + "</td>" +
+      "<td>" + boardName(x.code, x.name, x.market) + "</td>" +
       bearCellHtml(merged) +
       '<td class="pk-r">' + (pending ? '<span class="pk-na">—</span>' : pkPct(x.chg)) + "</td>" +
       '<td class="pk-opt3">' + (x.industry ? esc(x.industry) : '<span class="pk-na">未分类</span>') + "</td>" +
@@ -4460,7 +4598,7 @@ function pkDetail(b) {
     if (!open) return tr;
     // 展开行就地插在这只股票下面：点哪儿看哪儿，不用滚到页面另一头找图
     return tr + '<tr class="pk-cr"><td colspan="12"><div class="pk-ch">' +
-      '<div class="pk-ch-h"><b>' + esc(x.code) + " " + esc(x.name) + "</b>" +
+      '<div class="pk-ch-h"><b>' + esc(x.code) + " " + boardName(x.code, x.name, x.market) + "</b>" +
         '<span class="pk-ch-note" data-tip="表格价格已换算成真实价（未复权），与分时图可直接对照；涨跌幅按后复权同口径计算">日分时</span>' +
         '<span class="pk-ch-q" id="pkChQ">读取分时…</span>' +
         '<button class="btn sec sm" data-jump="' + esc(x.code) + '">行情走势 ↗</button></div>' +
@@ -5665,7 +5803,7 @@ function hubTab(name) {
   $$(".hub-pane[data-hubtab]").forEach((p) => p.classList.toggle("on", p.dataset.hubtab === name));
   if (name === "screen") screenStatus();
   if (name === "sources") loadAccount();
-  if (name === "real") rtCfgFill();
+  if (name === "real") { rtCfgFill(); acctLoad(); }
   if (name === "ai") hubAiLoad();
   if (name === "runs") runsLoad(true);
   if (name === "logs") logLoad(true);
@@ -9453,6 +9591,9 @@ function bind() {
   $("#btnRtCfg").addEventListener("click", rtCfgOpen);
   $("#btnRtSave").addEventListener("click", rtCfgSave);
   $("#btnRtLogout").addEventListener("click", rtLogout);
+  $("#btnAcctProbe").addEventListener("click", () => withBusy($("#btnAcctProbe"), acctProbe));
+  $("#btnAcctSave").addEventListener("click", () => withBusy($("#btnAcctSave"), acctSourceSave));
+  $("#acctSource").addEventListener("change", (e) => acctPaintFields(e.target.value));
   // 单股分析：输入代码回车即分析；历史可点开回看、单条删除或清空该股
   $("#btnStkAnalyze").addEventListener("click", stkAnalyze);
   $("#stkCode").addEventListener("keydown", (e) => {

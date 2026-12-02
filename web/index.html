@@ -390,7 +390,7 @@
         </div>
         <div id="bearAbBody"></div>
         <div class="scr-funnel" id="scrFunnel"></div>
-        <div class="scr-table-wrap"><table class="pool-table" id="scrTable">          <thead><tr><th>#</th><th>代码</th><th>名称</th><th>行业</th><th data-tip="选股日真实收盘价（未复权）">收盘</th><th>当日</th>
+        <div class="scr-table-wrap"><table class="pool-table" id="scrTable">          <thead><tr><th>#</th><th>代码</th><th data-tip="名称前的单字是板块：沪＝沪市主板、深＝深市主板、科＝科创板、创＝创业板、北＝北交所；悬停角标看全称">名称</th><th>行业</th><th data-tip="选股日真实收盘价（未复权）">收盘</th><th>当日</th>
             <th data-tip="否决 / 保留：空头辩护的裁决结论，悬停看完整理由">辩护</th>
             <th><span class="term" data-term="score">打分</span></th><th>20 日<span class="term" data-term="mom">动量</span></th>
             <th>LLM</th><th>解读</th></tr></thead>
@@ -504,7 +504,7 @@
         <div class="pk-head">
           <h3>历史选股记录<i class="q" tabindex="0" role="button"
             data-tip-name="怎么看这一页"
-            data-tip="左栏每行是一次选股，点一行在右侧看这批的每只股票。数据日＝行情截面截止到哪天；选股日＝实际跑筛选那天，通常比数据日晚 1～2 个交易日。价格已换算成真实价（与券商 App 一致），涨跌＝记录价 → 最新收盘，按后复权同口径计算。"
+            data-tip="左栏每行是一次选股，点一行在右侧看这批的每只股票。数据日＝行情截面截止到哪天；选股日＝实际跑筛选那天，通常比数据日晚 1～2 个交易日。价格已换算成真实价（与券商 App 一致），涨跌＝记录价 → 最新收盘，按后复权同口径计算。名称前的单字是板块：沪 / 深 / 科 / 创 / 北，悬停角标看全称。"
             aria-label="说明">?</i></h3>
           <div class="pk-sum" id="pkSum">正在读取…</div>
           <button class="btn sec sm" id="btnPkReload">刷新</button>
@@ -1469,6 +1469,39 @@
 
       <!-- 实盘账户 -->
       <div class="hub-pane" data-hubtab="real">
+        <div class="card">
+          <div class="scr-table-head">
+            <div>
+              <h3>账户来源<i class="q" tabindex="0" role="button"
+                data-tip-name="三种来源的边界"
+                data-tip="东财 / QMT / 同花顺三家都只走查询接口：资金、持仓、当日委托与成交，没有任何下单入口。QMT 与同花顺连接本机已登录的客户端，本页不存密码、不模拟登录；它们没有历史资金流水接口，历史成交请从客户端导出交割单走「历史成交导入」。账本沉淀与历史回流仍走下面的东财同步。"
+                aria-label="说明">?</i></h3>
+              <p class="caption">只读快照 · 同一套复盘口径 · 不存密码</p>
+            </div>
+          </div>
+          <div class="scr-form">
+            <div class="field"><label for="acctSource">读取来源</label><select id="acctSource"></select></div>
+          </div>
+          <p class="hint" id="acctSourceNote" style="margin:8px 0">—</p>
+          <div class="scr-form" id="acctQmt" hidden>
+            <div class="field"><label for="acctQmtPath">QMT userdata_mini 路径</label>
+              <input type="text" id="acctQmtPath" placeholder="D:\QMT\userdata_mini"></div>
+            <div class="field"><label for="acctQmtAccount">资金账号</label>
+              <input type="text" id="acctQmtAccount" autocomplete="off"></div>
+          </div>
+          <div class="scr-form" id="acctThs" hidden>
+            <div class="field"><label for="acctThsClient">客户端</label><select id="acctThsClient"></select></div>
+            <div class="field"><label for="acctThsExe">下单程序路径（可选）</label>
+              <input type="text" id="acctThsExe" placeholder="留空用客户端默认路径"></div>
+          </div>
+          <div class="inline" style="margin-top:8px">
+            <button class="btn sm" id="btnAcctProbe">读取快照</button>
+            <button class="btn sec sm" id="btnAcctSave">保存来源</button>
+          </div>
+          <p class="note" id="acctMsg"></p>
+          <div id="acctSnap"></div>
+        </div>
+
         <div class="card">
           <div class="scr-table-head">
             <div>

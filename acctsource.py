@@ -1,0 +1,461 @@
+# -*- coding: utf-8 -*-
+"""
+实盘账户来源适配层（只读）
+
+为什么要有这一层
+----------------
+`emtlink` 已经把东财证券的账户读得很完整（快照 / 历史成交 / 资金流水三层沉淀），
+但它是「一家券商一套字段」。用户换到 QMT 或同花顺客户端时，复盘页就完全没数据。
+这里把三家来源收敛成同一个快照形状，上面的人只看一种结构：
+
+    emt   东财证券交易网关（emtl）        —— 已有，唯一能回流历史成交与资金流水的来源
+    qmt   迅投 QMT / MiniQMT（xtquant）  —— 券商开通 + 本地客户端登录，只有当日明细
+    ths   同花顺客户端及券商定制版（easytrader）—— 本地客户端已登录，只有当日明细
+
+只读硬边界
+----------
+本模块只调用查询类接口：
+    emtlink.raw_snapshot()
+    trader.query_stock_asset / query_stock_positions / query_stock_orders / query_stock_trades
+    user.balance / position / today_entrusts / today_trades
+**不引用** create_order / cancel_order / order_stock / buy / sell 等任何写接口；
+QMT 与 easytrader 都是延迟导入且连接「已登录的本地客户端」，本模块不存密码、不模拟登录。
+历史成交与资金流水只有 emt 能拉；其他两家请从客户端导出交割单，走 realtrades 导入。
+
+统一快照形状
+------------
+    {ok, source, source_label, at,
+     overview: {total, cash, mv, day_pnl, exposure, currency, ...},
+     positions: [{code, name, qty, avail, cost, price, mv, pnl, pnl_pct, ...}],
+     orders:   [{id, date, time, code, name, side, qty, price, filled, state, ...}],
+     trades:   [{date, time, code, name, side, qty, price, amount, fee}],
+     note}
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+import threading
+from pathlib import Path
+
+from paths import DATA
+
+CFG_PATH = DATA / "acct_source.json"
+_LOCK = threading.RLock()
+
+SOURCES = {
+    "emt": {
+        "name": "东方财富证券",
+        "short": "东财",
+        "note": "唯一支持历史成交与资金流水回流的来源；账本沉淀仍走原来的东财同步。",
+        "deps": [],
+    },
+    "qmt": {
+        "name": "迅投 QMT / MiniQMT",
+        "short": "QMT",
+        "note": "券商开通量化权限后，在本机登录 QMT（极简模式 / 独立交易模式）再连；只给当日资金、持仓、委托与成交。",
+        "deps": ["xtquant"],
+    },
+    "ths": {
+        "name": "同花顺客户端（含券商定制版）",
+        "short": "同花顺",
+        "note": "本机客户端先手动登录，本模块只连接读取，不传密码；只给当日资金、持仓、委托与成交。客户端版本升级可能导致读不到。",
+        "deps": ["easytrader"],
+    },
+}
+THS_CLIENTS = {
+    "universal_client": "通用同花顺客户端",
+    "ths": "同花顺客户端",
+    "yh_client": "银河双子星（同花顺版）",
+    "ht_client": "华泰专业版Ⅱ",
+    "htzq_client": "海通独立委托",
+    "gj_client": "国金全能行 PC 版",
+    "gf_client": "广发客户端",
+    "wk_client": "五矿客户端",
+}
+
+DEFAULT_CFG = {
+    "source": "emt",
+    "qmt": {"path": "", "account": "", "account_type": "STOCK", "session": 10001},
+    "ths": {"client": "universal_client", "exe_path": "", "account": ""},
+}
+
+
+# --------------------------------------------------------------------------
+# 配置（只存路径 / 账号 / 客户端类型，不存密码）
+# --------------------------------------------------------------------------
+
+def load_cfg() -> dict:
+    cfg = json.loads(json.dumps(DEFAULT_CFG))       # 深拷贝，别改到默认值
+    try:
+        if CFG_PATH.exists():
+            saved = json.loads(CFG_PATH.read_text(encoding="utf-8-sig") or "{}")
+            for k in ("qmt", "ths"):
+                if isinstance(saved.get(k), dict):
+                    cfg[k].update({a: b for a, b in saved[k].items() if a in cfg[k]})
+            if saved.get("source") in SOURCES:
+                cfg["source"] = saved["source"]
+    except Exception:
+        pass                                        # 配置坏了就回默认，不让复盘页打不开
+    return cfg
+
+
+def save_cfg(patch: dict) -> dict:
+    """只接受白名单字段。任何名为 password / pass 的键都不进落盘内容。"""
+    with _LOCK:
+        cfg = load_cfg()
+        src = str(patch.get("source") or "").strip()
+        if src in SOURCES:
+            cfg["source"] = src
+        for key in ("qmt", "ths"):
+            sub = patch.get(key)
+            if not isinstance(sub, dict):
+                continue
+            for k in cfg[key]:
+                if k in sub:
+                    v = sub[k]
+                    cfg[key][k] = int(v) if k == "session" else str(v).strip()
+        CFG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        return cfg
+
+
+def _available(deps: list[str]) -> bool:
+    import importlib.util
+    return all(importlib.util.find_spec(d) is not None for d in deps)
+
+
+def source_list() -> list[dict]:
+    """给下拉框用：可用性 + 配置是否齐。前端不自己猜依赖装没装。"""
+    cfg = load_cfg()
+    out = []
+    for key, meta in SOURCES.items():
+        ready = _available(meta["deps"])
+        if key == "qmt":
+            configured = bool(cfg["qmt"]["path"] and cfg["qmt"]["account"])
+        elif key == "ths":
+            configured = bool(cfg["ths"]["client"])
+        else:
+            try:
+                import emtlink
+                configured = bool(emtlink.load_cfg().get("user") and emtlink.load_cfg().get("pass_enc"))
+            except Exception:
+                configured = False
+        out.append({
+            "key": key, "name": meta["name"], "short": meta["short"],
+            "note": meta["note"], "available": ready, "configured": configured,
+            "deps": meta["deps"], "selected": cfg["source"] == key,
+        })
+    return out
+
+
+# --------------------------------------------------------------------------
+# 字段归一：三家来源的中文 / 英文列名差异都收在这里
+# --------------------------------------------------------------------------
+
+def _norm(s) -> str:
+    return re.sub(r"\s+", "", re.sub(r"[（(].*?[)）]", "", str(s or ""))).strip()
+
+
+def _pick(row: dict, *names):
+    """先精确再包含；同一次调用里精确命中优先，避免「金额」抢「成交金额」。"""
+    cells = {_norm(k): v for k, v in (row or {}).items()}
+    for key in names:
+        if _norm(key) in cells:
+            return cells[_norm(key)]
+    for key in names:
+        k = _norm(key)
+        if len(k) < 2:
+            continue
+        for name, value in cells.items():
+            if k in name or name in k:
+                return value
+    return None
+
+
+def _f(v, dp=2) -> float:
+    try:
+        s = str(v if v is not None else "").replace(",", "").replace("%", "").strip()
+        if not s or s in ("-", "--"):
+            return 0.0
+        return round(float(s), dp)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _i(v) -> int:
+    return int(_f(v, 0))
+
+
+def _s(v) -> str:
+    return str(v if v is not None else "").strip()
+
+
+def _code(v) -> str:
+    """QMT 给 600000.SH，同花顺给 600000；统一成 6 位代码。"""
+    m = re.search(r"(?<!\d)(\d{6})(?!\d)", str(v or ""))
+    return m.group(1) if m else ""
+
+
+def _side(v) -> str:
+    s = str(v or "").strip().lower()
+    if s in ("23", "b", "buy", "1") or "买" in s:
+        return "买入"
+    if s in ("24", "s", "sell", "2") or "卖" in s:
+        return "卖出"
+    return "—"
+
+
+def _day(v) -> str:
+    m = re.search(r"(\d{4})[-/年.]?(\d{1,2})[-/月.]?(\d{1,2})", str(v or ""))
+    return "%04d-%02d-%02d" % tuple(int(x) for x in m.groups()) if m else ""
+
+
+def _time(v) -> str:
+    m = re.search(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", str(v or ""))
+    return ("%02d:%s:%s" % (int(m.group(1)), m.group(2), m.group(3) or "00")) if m else ""
+
+
+def _records(obj) -> list[dict]:
+    if obj is None:
+        return []
+    if hasattr(obj, "to_dict"):                     # pandas DataFrame
+        try:
+            return obj.to_dict("records")
+        except Exception:
+            return []
+    if isinstance(obj, (list, tuple)):
+        return [x if isinstance(x, dict) else vars(x) for x in obj]
+    return []
+
+
+def _finish(source: str, overview: dict, positions: list, orders: list,
+            trades: list, note: str = "") -> dict:
+    base = overview.get("total") or (overview.get("mv", 0) + overview.get("cash", 0))
+    overview.setdefault("exposure", round(overview.get("mv", 0) / base * 100, 2) if base > 0 else 0.0)
+    overview.setdefault("currency", "人民币")
+    positions.sort(key=lambda x: -x.get("mv", 0))
+    return {
+        "ok": True, "source": source,
+        "source_label": SOURCES[source]["name"],
+        "at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "overview": overview, "positions": positions,
+        "orders": orders, "trades": trades, "note": note,
+    }
+
+
+def _fail(source: str, err: Exception) -> dict:
+    msg = str(err) or err.__class__.__name__
+    return {"ok": False, "source": source, "error": msg[:400]}
+
+
+# --------------------------------------------------------------------------
+# 东财：直接复用已验证的 emtlink，字段本来就是统一形状
+# --------------------------------------------------------------------------
+
+def _emt_snapshot() -> dict:
+    import emtlink
+    snap = emtlink.raw_snapshot()
+    snap["source"] = "emt"
+    snap["source_label"] = SOURCES["emt"]["name"]
+    snap["trades"] = snap.get("fills") or []
+    snap["note"] = "历史成交 / 资金流水请使用原来的东财同步，其他来源没有这两个接口。"
+    return snap
+
+
+# --------------------------------------------------------------------------
+# QMT：xtquant 只做查询，不启动任何下单通道
+# --------------------------------------------------------------------------
+
+def _get(obj, *names, default=0):
+    for n in names:
+        v = getattr(obj, n, None)
+        if v is not None:
+            return v
+    return default
+
+
+def _qmt_snapshot(cfg: dict) -> dict:
+    from xtquant.xttrader import XtQuantTrader
+    from xtquant.xttype import StockAccount
+
+    c = cfg["qmt"]
+    if not c["path"] or not c["account"]:
+        raise ValueError("还没填 QMT 客户端 userdata_mini 路径和资金账号")
+    trader = XtQuantTrader(c["path"], int(c.get("session") or 10001))
+    trader.start()
+    if trader.connect() != 0:
+        raise RuntimeError("连不上 QMT 客户端：确认客户端已登录，且是极简模式 / 独立交易模式")
+    acc = StockAccount(c["account"], c.get("account_type") or "STOCK")
+
+    asset = trader.query_stock_asset(acc)
+    if asset is None:
+        raise RuntimeError("资金查询失败：检查 QMT 是否登录、资金账号是否正确")
+    ov = {
+        "total": _f(_get(asset, "total_asset", "m_dTotalAsset")),
+        "cash": _f(_get(asset, "cash", "m_dCash")),
+        "avail": _f(_get(asset, "cash", "m_dCash")),
+        "mv": _f(_get(asset, "market_value", "m_dMarketValue")),
+        "frozen": _f(_get(asset, "frozen_cash", "m_dFrozenCash")),
+        "day_pnl": 0.0,
+    }
+
+    positions = []
+    for p in (trader.query_stock_positions(acc) or []):
+        code = _code(_get(p, "stock_code", "m_strCode"))
+        qty = _i(_get(p, "volume", "m_nVolume"))
+        if not code or qty <= 0:
+            continue
+        price = _f(_get(p, "last_price", "m_dLastPrice"), 4)
+        cost = _f(_get(p, "open_price", "m_dOpenPrice", "avg_price"), 4)
+        mv = _f(_get(p, "market_value", "m_dMarketValue")) or round(qty * price, 2)
+        pnl = _f(_get(p, "profit", "m_dProfit"))
+        positions.append({
+            "code": code, "name": _s(_get(p, "stock_name", "m_strName")) or code,
+            "qty": qty, "avail": _i(_get(p, "can_use_volume", "m_nCanUseVolume")),
+            "cost": cost, "price": price, "mv": mv,
+            "pnl": pnl, "pnl_pct": round(pnl / (cost * qty) * 100, 2) if cost and qty else 0.0,
+        })
+
+    orders = []
+    for o in (trader.query_stock_orders(acc) or []):
+        code = _code(_get(o, "stock_code", "m_strCode"))
+        if not code:
+            continue
+        qty = _i(_get(o, "order_volume", "m_nOrderVolume"))
+        filled = _i(_get(o, "traded_volume", "m_nTradedVolume"))
+        price = _f(_get(o, "price", "m_dPrice"), 3)
+        orders.append({
+            "id": _s(_get(o, "order_id", "m_strOrderSysID")),
+            "date": "", "time": _s(_get(o, "order_time", "m_strOrderTime")),
+            "code": code, "name": _s(_get(o, "stock_name", "m_strName")) or code,
+            "side": _side(_get(o, "order_type", "m_nOrderType")),
+            "qty": qty, "price": price, "filled": filled,
+            "amount": round(price * filled, 2),
+            "state": _s(_get(o, "order_status", "m_nOrderStatus")),
+            "fill_ratio": round(filled / qty * 100, 1) if qty else 0.0,
+        })
+
+    trades = []
+    for t in (trader.query_stock_trades(acc) or []):
+        code = _code(_get(t, "stock_code", "m_strCode"))
+        qty = _i(_get(t, "volume", "m_nTradedVolume"))
+        if not code or qty <= 0:
+            continue
+        price = _f(_get(t, "price", "m_dTradedPrice"), 4)
+        trades.append({
+            "date": "", "time": _s(_get(t, "trade_time", "m_strTradedTime")),
+            "code": code, "name": _s(_get(t, "stock_name", "m_strName")) or code,
+            "side": _side(_get(t, "order_type", "m_nOrderType")),
+            "qty": qty, "price": price, "amount": round(qty * price, 2), "fee": 0.0,
+        })
+    return _finish("qmt", ov, positions, orders, trades,
+                   "QMT 只提供当日明细；历史成交请从客户端导出交割单，走实盘复盘导入。")
+
+
+# --------------------------------------------------------------------------
+# 同花顺客户端：easytrader 连接「已登录」的本地客户端，只读属性
+# --------------------------------------------------------------------------
+
+def _ths_overview(bal: dict) -> dict:
+    return {
+        "total": _f(_pick(bal, "总资产", "资产总值", "总资产(元)")),
+        "cash": _f(_pick(bal, "可用资金", "可用金额", "资金余额", "资金可用")),
+        "avail": _f(_pick(bal, "可用资金", "可用金额", "资金余额")),
+        "mv": _f(_pick(bal, "持仓市值", "证券市值", "股票市值")),
+        "frozen": _f(_pick(bal, "冻结资金", "冻结金额")),
+        "day_pnl": _f(_pick(bal, "当日盈亏", "今日盈亏", "当日收益")),
+        "total_pnl": _f(_pick(bal, "累计盈亏", "浮动盈亏")),
+    }
+
+
+def _ths_snapshot(cfg: dict) -> dict:
+    import easytrader
+    c = cfg["ths"]
+    client = c.get("client") or "universal_client"
+    if client not in THS_CLIENTS:
+        raise ValueError("未支持的客户端类型：" + client)
+    user = easytrader.use(client)
+    # connect 只连接已登录的客户端窗口；不调用 login，不传账号密码。
+    if c.get("exe_path"):
+        user.connect(exe_path=c["exe_path"])
+    else:
+        user.connect()
+
+    # balance 在 easytrader 里是 dict；个别券商版返回 DataFrame。
+    # 只读一次：这个属性会切客户端菜单，访问两次就是两轮 UI 操作。
+    b = user.balance
+    ov = _ths_overview(b if isinstance(b, dict) else ((_records(b) or [{}])[0]))
+
+    positions = []
+    for r in _records(user.position):
+        code = _code(_pick(r, "证券代码", "股票代码", "代码"))
+        qty = _i(_pick(r, "股票余额", "持仓数量", "当前持仓", "持仓股数"))
+        if not code or qty <= 0:
+            continue
+        price = _f(_pick(r, "市价", "最新价", "现价"), 4)
+        cost = _f(_pick(r, "成本价", "买入均价", "持仓成本"), 4)
+        mv = _f(_pick(r, "市值", "持仓市值")) or round(qty * price, 2)
+        pnl = _f(_pick(r, "盈亏", "浮动盈亏"))
+        pct = _f(_pick(r, "盈亏比例(%)", "盈亏比例", "收益率"))
+        positions.append({
+            "code": code, "name": _s(_pick(r, "证券名称", "股票名称", "名称")) or code,
+            "qty": qty, "avail": _i(_pick(r, "可用余额", "可卖数量", "可用数量")),
+            "cost": cost, "price": price, "mv": mv,
+            "pnl": pnl, "pnl_pct": pct or (round(pnl / (cost * qty) * 100, 2) if cost and qty else 0.0),
+        })
+
+    orders = []
+    for r in _records(user.today_entrusts):
+        code = _code(_pick(r, "证券代码", "股票代码", "代码"))
+        if not code:
+            continue
+        qty = _i(_pick(r, "委托数量", "委托股数", "数量"))
+        filled = _i(_pick(r, "成交数量", "已成数量"))
+        price = _f(_pick(r, "委托价格", "价格"), 3)
+        state = _s(_pick(r, "备注", "委托状态", "状态"))
+        orders.append({
+            "id": _s(_pick(r, "委托编号", "合同编号", "订单编号")),
+            "date": "", "time": _time(_pick(r, "委托时间", "时间")),
+            "code": code, "name": _s(_pick(r, "证券名称", "股票名称", "名称")) or code,
+            "side": _side(_pick(r, "买卖方向", "买卖标志", "委托方向")),
+            "qty": qty, "price": price, "filled": filled,
+            "amount": round(price * filled, 2), "state": state,
+            "fill_ratio": round(filled / qty * 100, 1) if qty else 0.0,
+        })
+
+    trades = []
+    for r in _records(user.today_trades):
+        code = _code(_pick(r, "证券代码", "股票代码", "代码"))
+        qty = _i(_pick(r, "成交数量", "成交股数", "数量"))
+        if not code or qty <= 0:
+            continue
+        price = _f(_pick(r, "成交均价", "成交价格", "成交价"), 4)
+        trades.append({
+            "date": "", "time": _time(_pick(r, "成交时间", "时间")),
+            "code": code, "name": _s(_pick(r, "证券名称", "股票名称", "名称")) or code,
+            "side": _side(_pick(r, "买卖方向", "买卖标志")),
+            "qty": qty, "price": price, "amount": round(qty * price, 2),
+            "fee": _f(_pick(r, "手续费", "佣金")),
+        })
+    return _finish("ths", ov, positions, orders, trades,
+                   "同花顺客户端只给当日数据；历史成交请从客户端导出交割单，走实盘复盘导入。")
+
+
+# --------------------------------------------------------------------------
+# 对外入口
+# --------------------------------------------------------------------------
+
+def snapshot(source: str | None = None) -> dict:
+    cfg = load_cfg()
+    key = source or cfg["source"]
+    if key not in SOURCES:
+        return {"ok": False, "error": "未知的账户来源：" + str(key)}
+    try:
+        if key == "emt":
+            return _emt_snapshot()
+        if key == "qmt":
+            return _qmt_snapshot(cfg)
+        return _ths_snapshot(cfg)
+    except Exception as e:                          # noqa: BLE001
+        return _fail(key, e)

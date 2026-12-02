@@ -176,6 +176,30 @@ def main():
         mech_bad += 1
         print("  !! 还有 %d 个原生 title（应统一用 data-tip）" % mech["titles"])
 
+    # 本轮新功能：板块角标（候选榜 / 选股历史共用）与账户来源卡。
+    # 角标判定必须真在浏览器里跑一遍 —— jsdom 测得到函数，测不到「页面上有」。
+    feat = ev("""(() => {
+      const d = document;
+      const tags = typeof boardTag === 'function'
+        ? ['688111','600000','300750','000001','430047'].map(c => boardTag(c).tag).join('') : '';
+      return {tags: tags,
+              acct: {source: !!d.querySelector('#acctSource'),
+                     probe: !!d.querySelector('#btnAcctProbe'),
+                     snap: !!d.querySelector('#acctSnap')},
+              candRows: d.querySelectorAll('#scrBody tr').length,
+              candBadges: d.querySelectorAll('#scrBody .bd').length};
+    })()""")
+    print("新功能检查:", json.dumps(feat, ensure_ascii=False))
+    if feat["tags"] != "科沪创深北":
+        mech_bad += 1
+        print("  !! 板块判定不对：%s" % feat["tags"])
+    if not all(feat["acct"].values()):
+        mech_bad += 1
+        print("  !! 账户来源卡控件缺失: %s" % feat["acct"])
+    if feat["candRows"] and not feat["candBadges"]:
+        mech_bad += 1
+        print("  !! 候选榜有 %d 行却没有板块角标" % feat["candRows"])
+
     # 文案与裁切：这两样静态检查都看不出来 —— 叠字是数据拼出来的，
     # 裁切取决于真实字体宽度。逐条把面板里的可见文字取出来看。
     txt = ev("""(() => {
@@ -250,6 +274,42 @@ def main():
             with open("probe-shot.png", "wb") as f:
                 f.write(base64.b64decode(shot["data"]))
             print("  截图: probe-shot.png (%dpx)" % w)
+
+    # 账户来源卡藏在 hub 的「实盘账户」标签里，上面的循环只量了 target 面板。
+    # 单独切过去量窄屏：这张卡有三组条件字段，最容易在 400px 下撑宽页面。
+    ev("switchTab('hub'); hubTab('real'); 1")
+    time.sleep(2)
+    for w in (860, 400):
+        ws.call("Emulation.setDeviceMetricsOverride",
+                {"width": w, "height": 1000, "deviceScaleFactor": 1, "mobile": False})
+        ev("window.dispatchEvent(new Event('resize')); 1")
+        time.sleep(1)
+        r = ev("""(() => {
+          const d = document, de = d.documentElement;
+          const p = d.querySelector('.hub-pane[data-hubtab="real"]');
+          return {shown: !!p && !!p.offsetParent,
+                  cards: p ? p.querySelectorAll('.card').length : 0,
+                  over: de.scrollWidth - de.clientWidth};
+        })()""")
+        print("  实盘账户卡 %4d: 显示=%s 卡片=%d 溢出=%+d"
+              % (w, r["shown"], r["cards"], r["over"]))
+        if not r["shown"] or r["cards"] < 2 or r["over"] > 1:
+            mech_bad += 1
+
+    # 选股历史的角标走的是另一条渲染函数（pkDetail），jsdom 测过还不够：
+    # 真浏览器里再确认一次「有行就有角标」。
+    ev("switchTab('picks'); 1")
+    time.sleep(2.5)
+    pk = ev("""(() => {
+      const p = document.querySelector('[data-panel="picks"]');
+      return {shown: !!p && !!p.offsetParent,
+              rows: p ? p.querySelectorAll('.pk-line').length : 0,
+              badges: p ? p.querySelectorAll('.pk-line .bd').length : 0};
+    })()""")
+    print("选股历史角标:", json.dumps(pk, ensure_ascii=False))
+    if pk["rows"] and pk["badges"] != pk["rows"]:
+        mech_bad += 1
+        print("  !! 选股历史 %d 行，只有 %d 个角标" % (pk["rows"], pk["badges"]))
     try:
         ws.sock.close()
     except Exception:

@@ -35,6 +35,7 @@ import scheduler
 import emtlink
 import emtbook
 import emtai
+import acctsource
 import store
 import journal
 import listing
@@ -649,6 +650,42 @@ def spot_api():
             return jsonify(_shortcut("spot", "实时快照",
                                      lambda: spot.refresh(codes=b.get("codes") or None)))
         return fail("未知操作：" + str(b.get("action")))
+    except Exception as e:
+        return fail(e)
+
+
+# --------------------------------------------------------------------------
+# 实盘账户来源（东财 / QMT / 同花顺，统一只读快照）
+# --------------------------------------------------------------------------
+
+@app.route("/api/acct/sources")
+def acct_sources():
+    try:
+        return jsonify({"ok": True, "sources": acctsource.source_list(),
+                        "ths_clients": acctsource.THS_CLIENTS,
+                        "cfg": acctsource.load_cfg()})
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/acct/config", methods=["POST"])
+def acct_config():
+    """只保存路径 / 账号 / 客户端类型；密码一律不进这个接口。"""
+    try:
+        cfg = acctsource.save_cfg(request.get_json(force=True) or {})
+        return jsonify({"ok": True, "cfg": cfg, "sources": acctsource.source_list()})
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/acct/snapshot", methods=["GET", "POST"])
+def acct_snapshot():
+    """拉一次当前只读快照。不落账本 —— 历史回流仍走东财同步。"""
+    try:
+        b = {}
+        if request.method == "POST":
+            b = request.get_json(silent=True) or {}
+        return jsonify(acctsource.snapshot(b.get("source") or request.args.get("source")))
     except Exception as e:
         return fail(e)
 

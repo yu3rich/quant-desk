@@ -1252,6 +1252,11 @@ summary:focus-visible,a:focus-visible{outline:2px solid var(--blue);outline-offs
 .pk-na.warn{color:var(--amber);font-weight:600}
 .pk-tag{font-size:var(--fs-1);padding:1px 4px;border-radius:4px;background:var(--amber-soft);
   color:var(--amber);font-weight:600;margin-left:4px}
+/* 板块角标：候选榜 / 选股历史的名称前缀，单字区分沪 / 深 / 科 / 创 / 北。
+   淡蓝底只做标识，不和涨跌红绿抢注意力；全称走 data-tip，不放原生 title。 */
+.bd{display:inline-block;padding:0 4px;margin-right:4px;border-radius:4px;
+  background:var(--blue-soft);color:var(--blue);font-size:var(--fs-1);
+  font-weight:600;line-height:18px;vertical-align:1px}
 .pk-empty{padding:28px 4px;color:var(--ink3);font-size:var(--fs-2);text-align:center}
 
 .pk-split{display:grid;grid-template-columns:336px minmax(0,1fr);gap:12px;align-items:start;margin-top:8px}
