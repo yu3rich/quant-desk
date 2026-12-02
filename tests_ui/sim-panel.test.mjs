@@ -281,7 +281,8 @@ test("模拟账户：决策摘要带上 AI 复核只数与建议不买数", asyn
     // 不写「通过 2 只」——只判断边界票，说「全部通过」会让人误以为全量复核过
     assert.match(sum, /AI 复核/, "摘要要有 AI 复核结论");
     assert.match(sum, /建议不买/, "要显示被否掉的只数");
-    assert.match(sum, /已转待确认/, "否掉不等于删单，要说清去了哪");
+    assert.match(sum, /撤单留痕/, "否掉不等于删单，要说清去了哪（撤单留痕）");
+    assert.doesNotMatch(sum, /待确认/, "人工确认机制已删，摘要不能再出现待确认");
   } finally {
     close(ctx);
   }

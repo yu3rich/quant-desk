@@ -579,7 +579,7 @@
             data-tip-name="这个数怎么判"
             data-tip="被判 drop 的票 vs 留下的票，谁的 T+N 更好。delta 为正说明否决拦得对；为负说明在瞎拦，应当停用空头辩护。"
             aria-label="说明">?</i></h3>
-          <p class="caption">delta 为负就该停用空头辩护</p></div>
+          </div>
           <button class="btn sec sm" id="btnPkAb">计算</button>
         </div>
         <div id="pkAb" class="hint">需要先开启空头辩护并跑过至少一次选股。</div>
@@ -591,7 +591,7 @@
             data-tip-name="这个数怎么判"
             data-tip="同一批次里，按模型原始名次取 TopN 与按 LLM 重排名次取 TopN，比较两组的 T+N 收益。delta 为正则重排确实更好；长期为负就该停用重排。两组高度重叠，噪声大。"
             aria-label="说明">?</i></h3>
-          <p class="caption">delta 为负就说明重排在帮倒忙</p></div>
+          </div>
           <button class="btn sec sm" id="btnPkRerankAb">计算</button>
         </div>
         <div id="pkRerankAb" class="hint">需要至少一批「已调用 LLM 重排」的选股记录，且该批已到期。</div>
@@ -857,7 +857,7 @@
         <div class="scr-table-head">
           <div>
             <h3>委托与成交</h3>
-            <p class="caption">生成即已批准 → 按行情价成交；另有撤销 / 未成交过期</p>
+            <p class="caption">生成即按行情价成交；另有撤销 / 未成交过期</p>
           </div>
           <span class="hint" id="simOrdSum"></span>
         </div>
@@ -1000,7 +1000,6 @@
           data-tip-name="买卖点标的是什么价"
           data-tip="▲ 买入、▼ 卖出，标注的是实际成交价（T+1 开盘 + 滑点），不是信号日收盘价。可滚轮缩放。"
           aria-label="说明">?</i></h3>
-        <p class="caption">标注实际成交价，非信号日收盘价</p>
         <div id="chartK" class="chart tall"></div>
       </div>
       <div class="card">
@@ -1079,7 +1078,6 @@
               data-tip-name="因子体检看什么"
               data-tip="每个因子单独放到历史上跑一遍：RankIC 均值 / ICIR / t 值、十分位收益、多空价差、分位换手率、秩自相关、相关矩阵。回答「谁在拖后腿」「谁在重复计数」「按它换股要付多少成本」。"
               aria-label="说明">?</i></h3>
-            <p class="caption">逐因子历史检验 · 看谁在拖后腿、谁在重复计数</p>
           </div>
           <div class="btn-row" style="margin:0">
             <select class="mini-sel" id="fcHorizon" aria-label="持有期">
@@ -1112,7 +1110,6 @@
             data-tip-name="十分位怎么读"
             data-tip="每期按因子分 10 组，取各组未来收益均值再跨期平均（%）。单调才说明这个因子在排序上有效 —— 高低分组收益不递增，就是噪声。"
             aria-label="说明">?</i></h3>
-          <p class="caption">单调才说明排序有效</p>
           <div id="fcDecile" class="chart mid"></div>
         </div>
         <div class="card">
@@ -1120,7 +1117,6 @@
             data-tip-name="看趋势比看均值有用"
             data-tip="逐期截面 spearman(因子, 未来收益)。均值只说明「平均有没有用」，趋势才说明「是不是在失效」—— 一路下滑就该考虑停用这个因子。"
             aria-label="说明">?</i></h3>
-          <p class="caption">看趋势，不看均值</p>
           <div id="fcIc" class="chart mid"></div>
         </div>
       </div>
@@ -1130,7 +1126,6 @@
           data-tip-name="相关性别超过 0.8"
           data-tip="两两 spearman 的跨期平均。相关性 &gt; 0.8 基本可以认为在重复计数同一个信号，两个因子的权重叠加等于变相加倍。红为正、绿为负。"
           aria-label="说明">?</i></h3>
-        <p class="caption">&gt; 0.8 视为重复计数</p>
         <div id="fcCorr" class="chart tall"></div>
       </div>
     </section>
@@ -1296,7 +1291,6 @@
                 data-tip-name="各段多久更新一次"
                 data-tip="行情每天变：快照每日跟着重建、训练集按月补齐；模型只在手动确认后重训 —— 频繁重训会让参数在噪声里乱跳，反而不如不训。"
                 aria-label="说明">?</i></h3>
-              <p class="caption">行情每日 · 快照每日 · 训练集按月 · 模型手动</p>
             </div>
             <span class="hint" id="scrIndustryStat">行业分类：读取中…</span>
           </div>
@@ -1416,7 +1410,6 @@
                 data-tip-name="降级规则"
                 data-tip="PE / PB / 市值 / 换手 / 量比走这条链：按顺序逐个尝试，第一个「日期达标且覆盖够」的源就被采纳。腾讯排第一（本机最稳），东财降为低频备份：失败后冷却 6 小时且只记 info，不再每次都进运行日志吓人。开关关掉即不参与，↑↓ 调先后。"
                 aria-label="说明">?</i></h3>
-              <p class="caption">逐个尝试，第一个日期达标且覆盖够的源胜出</p>
             </div>
             <span class="hint" id="hubValStatus">—</span>
           </div>
@@ -1436,7 +1429,6 @@
                 data-tip-name="这些是可选的"
                 data-tip="免登录源已覆盖行情 / 名单 / 行业；以下两项只在你已有 Key 时可增强数据。凭据仅存本机（data/sources.json），界面只显示打码值。"
                 aria-label="说明">?</i></h3>
-              <p class="caption">可选 · 凭据仅存本机</p>
             </div>
           </div>
 
@@ -1504,11 +1496,10 @@
               <button class="btn sec sm" id="btnRtLogout">退出登录</button>
             </div>
             <p class="note" id="rtCfgMsg"></p>
-            <div class="src-title">自动刷新与收盘日结<small>盘中低频刷新 · 收盘日结一次</small></div>
-            <p class="caption">失败按 15/45/60 分钟退避 · 复用同一登录会话<i class="q" tabindex="0" role="button"
+            <div class="src-title">自动刷新与收盘日结<small>盘中低频刷新 · 收盘日结一次</small><i class="q" tabindex="0" role="button"
               data-tip-name="为什么默认 5 分钟"
               data-tip="emtl 不内置节流，东财网关也没有公开的频率上限，连续登录失败会把账号锁定。因此默认 5 分钟一次、复用同一登录会话，失败按 15/45/60 分钟退避而不是立刻重试。"
-              aria-label="说明">?</i></p>
+              aria-label="说明">?</i></div>
             <div class="inline" style="margin-bottom:6px">
               <label class="chk"><input type="checkbox" id="rtAutoRefresh" checked> 交易时段自动刷新</label>
               <label>每 <select id="rtRefreshMin">
@@ -1811,7 +1802,6 @@
           data-tip-name="强度怎么算"
           data-tip="20 日等权涨幅，只统计本地已有行情的成分股。强度随行情更新自动重算，不需要单独同步；行业分类本身建议每季度同步一次。"
           aria-label="说明">?</i></h3>
-        <p class="caption">20 日等权涨幅 · 随行情自动重算</p>
         <div id="indChart" class="chart" style="height:320px"></div>
       </div>
 
@@ -2126,7 +2116,6 @@
             data-tip-name="存在哪、怎么存"
             data-tip="一天一篇，按日期存成 Markdown：data/journal/YYYY-MM-DD.md。front matter 只记日期、来源与时间；正文支持标题、列表、加粗，右上角可切换「预览 / 编辑」，旧稿可点页脚「整理格式」补齐标题标记。"
             aria-label="说明">?</i></h3>
-          <p class="caption">一天一篇 Markdown，按日存档</p>
         </div>
         <div class="jn-head-r">
           <span class="jn-stat" id="jnStat">正在读取…</span>
