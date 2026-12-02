@@ -52,6 +52,28 @@ def _today() -> str:
     return dt.date.today().isoformat()
 
 
+def _fresh(upd: str) -> bool:
+    """名单是否到齐按交易日算，不按自然日。
+
+    周末 / 长假名单停在最近一个交易日是正常的；用 ``updated == 今天`` 会天天
+    误报「名单不新」，还会让 sync() 在周末重复拉一遍全量名单。日历不可用时
+    才退回自然日判断（宁可多提示一次，也不假装最新）。
+    """
+    day = str(upd or "")[:10].replace("-", "")
+    if not day:
+        return False
+    try:
+        import pipeline
+        exp = pipeline._expected_day()
+        if exp:
+            lag = pipeline._trade_lag(day, exp)
+            if lag is not None:
+                return lag == 0
+    except Exception:
+        pass
+    return str(upd)[:10] == _today()
+
+
 # --------------------------------------------------------------------------
 # 读写
 # --------------------------------------------------------------------------
@@ -121,7 +143,7 @@ def status() -> dict:
         pass
     return {"ok": True, "total": len(rows), "listed": listed,
             "delisted": len(out), "updated": upd,
-            "fresh": bool(upd == _today()),
+            "fresh": _fresh(upd),
             "file": str(LISTING_PATH),
             "sync": {k: v for k, v in _SYNC.items()},
             "prewarm": {k: v for k, v in _PREWARM.items() if k != "stop"}}

@@ -46,7 +46,8 @@ INDUSTRY_CSV = DATA / "industry.csv"
 META_JSON = DATA / "industry.json"
 STRENGTH_JSON = DATA / "industry_strength.json"
 FIELDS = ["code", "name", "industry", "level", "csrc", "source", "updated"]
-STALE_DAYS = 30
+STALE_DAYS = 30          # 日历不可用时的自然日兜底
+STALE_TRADE_DAYS = 21    # 21 个交易日 ≈ 原来的 30 个自然日（每季度同步一次）
 
 _SYNC = {"running": False, "message": "空闲", "started": 0.0, "result": None,
          "progress": "", "done_at": ""}
@@ -56,6 +57,27 @@ _LOCK = threading.Lock()
 
 def _today() -> str:
     return dt.date.today().isoformat()
+
+
+def _stale(updated: str) -> bool:
+    """行业分类按交易日算过期。
+
+    长假里自然日一直走、交易日却不动，用「距今 30 天」会在节后第一天就催一次
+    并不存在的同步。日历不可用时才退回自然日，宁可多提示一次。
+    """
+    day = str(updated or "")[:10]
+    if not day:
+        return True
+    try:
+        import pipeline
+        exp = pipeline._expected_day()
+        if exp:
+            lag = pipeline._trade_lag(day, exp)
+            if lag is not None:
+                return lag > STALE_TRADE_DAYS
+    except Exception:
+        pass
+    return day < (dt.date.today() - dt.timedelta(days=STALE_DAYS)).isoformat()
 
 
 def _read_meta() -> dict:
@@ -580,8 +602,7 @@ def status(codes: list[str] | None = None) -> dict:
            "sync": {"running": _SYNC["running"], "message": _SYNC["message"],
                     "progress": _SYNC["progress"], "done_at": _SYNC["done_at"],
                     "result": _SYNC.get("result")},
-           "stale": (meta.get("updated", "")[:10] or "1999-01-01") < (
-               dt.date.today() - dt.timedelta(days=STALE_DAYS)).isoformat()}
+           "stale": _stale(meta.get("updated", ""))}
     if codes:
         hit = sum(1 for c in codes if str(c).zfill(6) in m)
         out.update({"sample": len(codes), "sample_hit": hit,

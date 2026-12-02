@@ -120,7 +120,10 @@ _STATIC_HOLIDAYS = {
 _STATIC_FROM = dt.date(2024, 1, 1)
 _STATIC_TO = dt.date(2026, 12, 31)
 
-# 模型重训的日历上限：超过这么多天就提醒一次（行业惯例是月度）
+# 模型重训按交易日算：25 个交易日约等于一个月。长假里自然日一直在走、
+# 交易日却不动，用自然日会在节后第一天就催一条并不存在的「该重训了」。
+# 日历不可用时才退回自然日兜底（宁可多提示一次，也不假装永远不用重训）。
+RETRAIN_TRADE_DAYS = 25
 RETRAIN_CAL_DAYS = 35
 # 训练集落后多少个交易日才算「该重建」（最后 horizon+1 天本来就没有标签，属正常）
 DATASET_WARN_LAG = 25
@@ -194,6 +197,26 @@ def _expected_day(now: dt.datetime | None = None) -> str:
         return ""
     d = days[-1]
     return "%s-%s-%s" % (d[:4], d[4:6], d[6:8])
+
+
+def _retrain_overdue(train_lag: int | None, train_age: int | None) -> bool:
+    """模型「放太久没重训」按交易日算；日历不可用时才退回自然日兜底。
+
+    长假里自然日走满 35 天、交易日可能才过十来天，用自然日会在节后第一天
+    就催一条并不存在的待办。
+    """
+    return bool(
+        (train_lag is not None and train_lag > RETRAIN_TRADE_DAYS) or
+        (train_lag is None and train_age is not None and train_age > RETRAIN_CAL_DAYS))
+
+
+def _tried_since(tried: str, expected: str) -> bool:
+    """「最近一个交易日各源都试过了」：按交易日比，不用自然日。
+
+    周末 / 长假没有新数据要取，用 ``试过那天 == 今天`` 会把上周五的尝试
+    判成「不是今天试的」，待办里反复催用户手点。
+    """
+    return bool(tried and expected and _ymd(tried) >= _ymd(expected))
 
 
 def _trade_lag(day: str, ref: str) -> int | None:
@@ -417,6 +440,10 @@ def freshness() -> dict:
             train_age = (now - dt.datetime.fromisoformat(trained_at)).days
         except Exception:
             train_age = None
+    # 「多久没重训」同样按交易日算：trained_at 是时间戳，取它的日期跟应到交易日比。
+    # 日历不可用时 train_lag 为 None，下面退回自然日兜底。
+    train_lag = (_trade_lag(trained_at[:10], expected)
+                 if (trained_at and expected) else None)
     # 因子集版本变了，或模型压根没用上当前因子集里的列，都必须重训：
     # 推理列与模型训练时不一致，新因子等于白加。只看版本号会漏掉旧模型。
     mfeat = set(mmeta.get("features") or [])
@@ -452,7 +479,7 @@ def freshness() -> dict:
                                 % (cal_state["to"], cal_state["days_left"])})
     if quote_stale:
         if quote_lag == 1 and _ymd(expected) == today:
-            text = "今日行情还没入库（缓存到 %s），先做增量再重算截面" % latest
+            text = "最新交易日行情还没入库（缓存到 %s），先做增量再重算截面" % latest
         elif quote_lag == 1:
             text = ("行情落后 1 个交易日（缓存到 %s，应到 %s）：上次收盘后没跑成更新，"
                     "不补的话榜单和昨天一模一样" % (latest, expected))
@@ -495,7 +522,7 @@ def freshness() -> dict:
     # 模型刻意只用前 75% 的样本拟合，train_end 天生落后验证期约四分之一的时间跨度，
     # 拿它跟最新交易日比会永远显示「该重训」。
     retrain_due = bool(not mmeta.get("ok") or feat_drift or dataset_newer or
-                       (train_age is not None and train_age > RETRAIN_CAL_DAYS))
+                       _retrain_overdue(train_lag, train_age))
     if retrain_due:
         if not mmeta.get("ok"):
             why = "还没训练过模型"
@@ -510,16 +537,21 @@ def freshness() -> dict:
             why = "训练集已于 %s 重建，模型还是 %s 训练的" % (
                 ds_generated[:16], (trained_at[:10] or "此前"))
         else:
-            why = "模型训练于 %s（%s 天前）" % (trained_at[:10] if trained_at else "—", train_age)
+            why = "模型训练于 %s（已过 %s 个交易日）" % (
+                trained_at[:10] if trained_at else "—",
+                train_lag if train_lag is not None else "若干")
         actions.append({"key": "model", "level": "warn", "auto": False,
-                        "text": why + "；建议按月重训一次，不必天天重训"})
+                        "text": why + "；建议每 25 个交易日重训一次，不必天天重训"})
 
     vexp = _val_expected(now)
     vas = dict(_valuation_state(vexp), expected=vexp)
     if vas.get("stale") and vas.get("lag"):
         got = dash(vas["last_date"])
         src = vas.get("source_name") or "本地缓存"
-        tried_today = str(vas.get("last_try") or vas.get("last_fetch") or "")[:10] == now.strftime("%Y-%m-%d")
+        # 「各源都试过了」按估值应到交易日算：周末 / 长假不产生新数据，
+        # 用自然日会把上周五的尝试判成「不是今天试的」，反复催用户手点。
+        tried = str(vas.get("last_try") or vas.get("last_fetch") or "")[:10]
+        tried_since = _tried_since(tried, vexp)
         # 落后一天是否属正常，取决于开了哪几路源：
         #   只开 Tushare → 它 19:30 才更新，而定时任务 18:10 跑，天然落后一天；
         #   开了东财/腾讯 → 收盘 5 分钟就有，还落后一天说明确实没取到，该提醒。
@@ -535,8 +567,8 @@ def freshness() -> dict:
             # 盘中 / 退避中：能取的时刻是确定的，就别让用户反复手点
             text = ("估值停在 %s（应到 %s，落后 %d 个交易日）：%s 后系统会自动取，现在不用手动点；"
                     "PE/PB/市值暂用旧值" % (got, vexp, vas["lag"], vas["next"]))
-        elif tried_today:
-            text = ("估值只到 %s（应到 %s，落后 %d 个交易日）：今天各源都试过了%s；"
+        elif tried_since:
+            text = ("估值只到 %s（应到 %s，落后 %d 个交易日）：最近一个交易日各源都试过了%s；"
                     "PE/PB/市值暂用旧值" % (got, vexp, vas["lag"],
                                      "（%s）" % src if src else ""))
         else:
@@ -709,6 +741,7 @@ def freshness() -> dict:
                     "label_mode": dmeta.get("label_mode", ""),
                     "horizon": dmeta.get("horizon", 10)},
         "model": {"trained": trained_at, "age_days": train_age,
+                  "age_trade_days": train_lag,
                   "train_end": model_day, "fit_end_lag": model_lag,
                   "engine": mmeta.get("engine", ""),
                   "ic": (mmeta.get("metrics") or {}).get("rank_ic"),
@@ -727,7 +760,8 @@ def freshness() -> dict:
         "actions": actions,
         "stale": bool(warns),
         "data_stale": bool(data_stale),
-        "retrain_cal_days": RETRAIN_CAL_DAYS,
+        "retrain_trade_days": RETRAIN_TRADE_DAYS,
+        "retrain_cal_days": RETRAIN_CAL_DAYS,   # 兼容旧前端字段，日历不可用时才用
         "run": {"running": RUN["running"], "level": RUN["level"], "started": RUN["started"],
                 "ok": (RUN["result"] or {}).get("ok"),
                 # 运行中：step=当前段（含 index/total/detail/pct），steps=已完成的段。

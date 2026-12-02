@@ -15,6 +15,8 @@ function todayStr() {
   const d = new Date();
   return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
 }
+/* 日期串校验：交易日比较只允许完整的 YYYY-MM-DD，别让空串 / 时间戳混进来。 */
+function isDay(v) { return /^\d{4}-\d{2}-\d{2}$/.test(String(v || "")); }
 function num(n, d) { return Number(n).toFixed(d === undefined ? 2 : d); }
 /* 数字排印：显示用数字走 numText —— 千分位 + 真减号 U+2212（不是连字符），
    配合 CSS 的 tabular-nums/lining figures，列与列的小数点才能真的对齐。
@@ -3362,6 +3364,16 @@ function renderScrModel(m) {
 /* ---------------- 流水线时效：四段数据链是否跟上 ---------------- */
 const PIPE = { data: null, timer: null };
 
+/* 「此刻应该已经拿到的最新交易日」。后端 pipeline._expected_day() 已经把
+   盘中 17:45 前、周末和节假日都折算好了，前端不要再用自然日或「距今 24 小时」
+   自己判断数据新不新 —— 那样周五收盘的榜单到周六就会被误判成过期。
+   日历不可用时 expected 为空，退回数据日（宁可不提醒，也不按自然日误报）。 */
+function expectedDay() {
+  const p = PIPE.data || {};
+  const v = String(p.expected || p.as_of || "").slice(0, 10);
+  return isDay(v) ? v : "";
+}
+
 function pipeDate(v) {
   const s = String(v || "").replace(/-/g, "");
   return s.length >= 8 ? s.slice(0, 4) + "-" + s.slice(4, 6) + "-" + s.slice(6, 8) : (s || "—");
@@ -3389,7 +3401,7 @@ function pipeRender(r) {
     pill.className = "pipe-pill " +
       (run.running ? "busy" : ((dataStale || modelDue) ? "warn" : "good"));
   }
-  const lag = (n) => (n == null ? "—" : (n > 0 ? "落后 " + n + " 日" : "最新"));
+  const lag = (n) => (n == null ? "—" : (n > 0 ? "落后 " + n + " 个交易日" : "最新"));
   const qlag = Number(r.quote_lag || 0);
   const lm = r.dataset.label_mode === "rank" ? "分位标签"
     : r.dataset.label_mode === "industry" ? "行业内超额" : "全市场超额";
@@ -3397,13 +3409,16 @@ function pipeRender(r) {
     ["行情", pipeDate(r.as_of) + " · 缓存 " + r.quote_cached + " 只",
       r.quote_blocked ? "限流·快照补"
         : r.quote_source && r.quote_source.indexOf("spot") === 0 ? "快照补日线"
-        : qlag > 0 ? ("落后 " + qlag + " 日" + (r.expected ? " · 应到 " + pipeDate(r.expected) : ""))
-        : (r.quote_stale ? "今日未入库" : "最新")],
+        : qlag > 0 ? ("落后 " + qlag + " 个交易日" + (r.expected ? " · 应到 " + pipeDate(r.expected) : ""))
+        : (r.quote_stale ? "最新交易日未入库" : "最新")],
     ["快照", (r.snapshot.count || 0) + " 只 · " + pipeDate(r.snapshot.as_of), lag(r.snapshot.lag)],
     ["训练集", (r.dataset.rows || 0) + " 行 · " + pipeDate(r.dataset.date_max),
       lm + " · " + lag(r.dataset.lag)],
     ["模型", r.model.trained
-      ? (r.model.age_days == null ? "已训练" : r.model.age_days + " 天前训练") +
+      ? (r.model.age_trade_days != null
+          ? (r.model.age_trade_days === 0 ? "本交易日训练"
+              : r.model.age_trade_days + " 个交易日前训练")
+          : (r.model.age_days == null ? "已训练" : r.model.age_days + " 天前训练")) +
         (r.model.ic == null ? "" : " · RankIC " + scrFmt(r.model.ic, 3)) +
         (r.model.ic_ir == null ? "" : " · IR " + scrFmt(r.model.ic_ir, 2))
       : "未训练", r.model.retrain_due ? "建议重训" : "可用"]
@@ -3413,7 +3428,7 @@ function pipeRender(r) {
   const vas = r.valuation || {};
   if (vas.configured) {
     kv.push(["估值", vas.last_date ? pipeDate(vas.last_date) : "未拉取",
-      vas.stale ? ("落后 " + vas.lag + " 日" + (vas.expected ? " · 应到 " + pipeDate(vas.expected) : ""))
+      vas.stale ? ("落后 " + vas.lag + " 个交易日" + (vas.expected ? " · 应到 " + pipeDate(vas.expected) : ""))
         : "最新"]);
   }
   const cal = r.calendar || {};
@@ -3818,35 +3833,38 @@ function toggleScrDetail(code) {
   row.insertAdjacentHTML("afterend", scrDetailHtml(x));
   scrChartLoad(code);
 }
-/* 「重新选股」彩虹流光：只有「今天还没选过 + 榜单数据已过期」才提醒。
-   不能只看数据日（as_of）距今多久——行情天然滞后一两个交易日，
-   那样即使当天已经选过股，第二天早上按钮还是会一直闪。 */
+/* 「重新选股」彩虹流光：只有「新的交易日到了 + 榜单还停在旧数据日」才提醒。
+   A 股只在交易日产生新数据：按自然日或「距上次 24 小时」判断，周末和长假
+   会把上周五的榜单误判成过期；而周一早上盘中本来也不该有新日线。
+   判据统一用后端给的「应到交易日 expected」，不再自己算今天 / 24 小时。 */
 const SCR_RUN_KEY = "quantdesk_scr_last_run";
 function scrLastRunDay() {
   try { return String(localStorage.getItem(SCR_RUN_KEY) || "").slice(0, 10); }
   catch (e) { return ""; }
 }
+/* 记的是「用户在哪个交易日留过档」，不是点按钮那天的自然日。 */
 function scrMarkRun(day) {
-  const d = /^\d{4}-\d{2}-\d{2}$/.test(String(day || "")) ? String(day) : todayStr();
+  const d = isDay(day) ? String(day) : expectedDay();
+  if (!d) return;
   try { localStorage.setItem(SCR_RUN_KEY, d); } catch (e) { /* 隐私模式下写不了，忽略 */ }
 }
 function scrIsStale(r) {
-  // 行情落后时「今天已经选过」不算数：同一批旧数据只会选出同一批票，
+  // 行情落后时「本交易日已留档」不算数：同一批旧数据只会选出同一批票，
   // 提示必须一直亮着，直到数据补上来。
   const ql = Number((PIPE.data && PIPE.data.quote_lag) || 0);
   if (ql > 0) return true;
-  if (scrLastRunDay() === todayStr()) return false;   // 今天已经选过：不再提醒
-  const day = r && r.as_of ? String(r.as_of).slice(0, 10) : "";
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
-  // 数据日是当天收盘截面，从收盘 15:00 起算满 24 小时才算过期
-  const close = new Date(day + "T15:00:00");
-  return isFinite(close.getTime()) && Date.now() - close.getTime() > 24 * 3600 * 1000;
+  const exp = expectedDay();
+  if (!exp) return false;                    // 日历不可用：宁可不提醒，也不按自然日误报
+  if (scrLastRunDay() === exp) return false; // 本交易日已经留过档
+  const day = String((r && r.as_of) || "").slice(0, 10);
+  if (!isDay(day)) return false;
+  return day < exp;                          // 新交易日到了，榜单还停在旧数据日
 }
 function scrMarkStale(on) {
   const btn = $("#btnScrRun");
   if (!btn) return;
   btn.classList.toggle("stale", !!on);
-  btn.dataset.tip = on ? "今天还没留下选股记录，且榜单数据已超过 24 小时，建议重新选股留档" : "";
+  btn.dataset.tip = on ? "新的交易日已到，候选榜还停在旧的数据日，建议重新选股留档" : "";
 }
 /** 首屏恢复：直接显示上一次落盘的候选，不重算。
     数据是否过期交给「重新选股」按钮的彩虹流光提示（scrIsStale），
@@ -3899,7 +3917,7 @@ async function screenResume() {
   if (note) note.textContent = "显示上一次选股记录（" +
     String(r.last_pick_at || r.as_of || "").slice(5, 16) + "），不是重新计算的结果。";
 
-  // 彩虹提醒沿用原有判据：今天是否选过 + 数据是否过期
+  // 彩虹提醒沿用同一判据：本交易日是否留过档 + 榜单数据日是否已落后
   scrMarkStale(scrIsStale(r));
 
   // 恢复同批次的空头辩护与 LLM 解读（都随批次存档，读回不烧 token）：
@@ -3984,11 +4002,11 @@ async function screenRun(silent, btn) {
     }
     SCR.last = r; SCR.candidates = r.candidates || []; SCR.llmRows = null; SCR.llmMode = "";
     scrPriceNote(r);
-    // 「今天选过」以真正落盘的记录为准：首屏静默出数（record=false）只是把界面填满，
-    // 不算用户的一次选股，否则每次打开页面都会把彩虹提醒永久压掉。
-    const pickDay = String(r.last_pick_at || "").slice(0, 10);
+    // 「本交易日留过档」以真正落盘的记录为准：首屏静默出数（record=false）只是把
+    // 界面填满，不算用户的一次选股，否则每次打开页面都会把彩虹提醒永久压掉。
+    // 记的是应到交易日，不是点按钮那天的自然日（周末不产生新交易日）。
     const recorded = !!(r.record && r.record.ok && !r.record.skipped);
-    if (pickDay === todayStr() || recorded) scrMarkRun(pickDay === todayStr() ? pickDay : "");
+    if (recorded) scrMarkRun(expectedDay());
     SCR.detail.clear();
     renderScrRows();
     renderFunnel(r.funnel, r.industry, SCR.candidates.length);
@@ -4475,10 +4493,13 @@ async function picksLoad(force) {
     }
     PK.data = r;
     PK.loaded = true;
-    // 服务端最新的选股记录也能证明「今天选过」：换浏览器 / 清了缓存时照样不误闪
-    const latestDay = String((r.batches && r.batches[0] && r.batches[0].recorded_at) || "").slice(0, 10);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(latestDay) && latestDay > scrLastRunDay()) scrMarkRun(latestDay);
-    if (scrLastRunDay() === todayStr()) scrMarkStale(false);
+    // 服务端最新的留档也能证明「本交易日选过」：换浏览器 / 清了缓存时照样不误闪。
+    // 看的是批次的数据日 as_of，不是 recorded_at 的自然日 —— 周末补看上周五的
+    // 榜单不该被当成新交易日已经选过，反之也不该因为隔了两天就误报过期。
+    const latestDay = String((r.batches && r.batches[0] && r.batches[0].as_of) || "").slice(0, 10);
+    const exp = expectedDay();
+    if (exp && latestDay === exp) scrMarkRun(exp);
+    if (exp && scrLastRunDay() === exp) scrMarkStale(false);
     renderPicks(r);
   } catch (e) {
     $("#pkSum").textContent = "—";
@@ -5983,7 +6004,7 @@ function hubChain(r) {
     pill.className = "pipe-pill " +
       (run.running ? "busy" : ((dataStale || modelDue) ? "warn" : "good"));
   }
-  const lag = (n) => (n == null ? "—" : (n > 0 ? "落后 " + n + " 日" : "最新"));
+  const lag = (n) => (n == null ? "—" : (n > 0 ? "落后 " + n + " 个交易日" : "最新"));
   const qlag = Number(r.quote_lag || 0);
   const lm = r.dataset.label_mode === "rank" ? "分位标签"
     : r.dataset.label_mode === "industry" ? "行业内超额" : "全市场超额";
@@ -5991,12 +6012,15 @@ function hubChain(r) {
     ["行情", pipeDate(r.as_of) + " · 缓存 " + r.quote_cached + " 只",
       r.quote_blocked ? "限流·快照补"
         : r.quote_source && r.quote_source.indexOf("spot") === 0 ? "快照补日线"
-        : qlag > 0 ? ("落后 " + qlag + " 日" + (r.expected ? " · 应到 " + pipeDate(r.expected) : ""))
-        : (r.quote_stale ? "今日未入库" : "最新")],
+        : qlag > 0 ? ("落后 " + qlag + " 个交易日" + (r.expected ? " · 应到 " + pipeDate(r.expected) : ""))
+        : (r.quote_stale ? "最新交易日未入库" : "最新")],
     ["快照", (r.snapshot.count || 0) + " 只 · " + pipeDate(r.snapshot.as_of), lag(r.snapshot.lag)],
     ["训练集", (r.dataset.rows || 0) + " 行 · " + pipeDate(r.dataset.date_max), lm + " · " + lag(r.dataset.lag)],
     ["模型", r.model.trained
-      ? (r.model.age_days == null ? "已训练" : r.model.age_days + " 天前训练") +
+      ? (r.model.age_trade_days != null
+          ? (r.model.age_trade_days === 0 ? "本交易日训练"
+              : r.model.age_trade_days + " 个交易日前训练")
+          : (r.model.age_days == null ? "已训练" : r.model.age_days + " 天前训练")) +
         (r.model.ic == null ? "" : " · RankIC " + scrFmt(r.model.ic, 3)) +
         (r.model.ic_ir == null ? "" : " · IR " + scrFmt(r.model.ic_ir, 2))
       : "未训练", r.model.retrain_due ? "建议重训" : "可用"]
@@ -6006,7 +6030,7 @@ function hubChain(r) {
   const vas = r.valuation || {};
   if (vas.configured) {
     kv.push(["估值", vas.last_date ? pipeDate(vas.last_date) : "未拉取",
-      vas.stale ? ("落后 " + vas.lag + " 日" + (vas.expected ? " · 应到 " + pipeDate(vas.expected) : ""))
+      vas.stale ? ("落后 " + vas.lag + " 个交易日" + (vas.expected ? " · 应到 " + pipeDate(vas.expected) : ""))
         : "最新"]);
   }
   const cal = r.calendar || {};
@@ -8971,7 +8995,7 @@ function sideTodoRender(items) {
   const list = $("#sfTodoList"), cnt = $("#sfTodoCount");
   if (!list) return;
   if (!items.length) {
-    list.innerHTML = '<p class="sf-empty">今天的数据都已更新，暂无待办。</p>';
+    list.innerHTML = '<p class="sf-empty">本交易日的数据都已更新，暂无待办。</p>';
     if (cnt) { cnt.textContent = "0"; cnt.className = "sf-count good"; }
     return;
   }
@@ -9079,7 +9103,7 @@ async function sideTodoLoad(force) {
     const e = hub.emt || {};
     if (e.configured && e.eod && e.eod.pending) {
       items.push({ level: "warn",
-        text: "实盘账本今天还没同步（" + (e.eod.note || "缺少今日快照") + "），点「同步账户」补一份",
+        text: "实盘账本本交易日还没同步（" + (e.eod.note || "缺少今日快照") + "），点「同步账户」补一份",
         go: "real", spot: "#btnRtSync", tip: "同步账户" });
     }
   }
@@ -9105,7 +9129,7 @@ async function sideTodoLoad(force) {
       items.push({ level: "warn", text: "还没有行业分类，行业约束与中性化都用不了",
         go: "ind", spot: "#btnIndSync", tip: "同步分类" });
     } else if (ind.stale) {
-      items.push({ level: "warn", text: "行业分类已 30 天未更新，建议每季度同步一次（约 40~90 秒）",
+      items.push({ level: "warn", text: "行业分类已超过 21 个交易日未更新，建议每季度同步一次（约 40~90 秒）",
         go: "ind", spot: "#btnIndSync", tip: "同步分类" });
     }
   }
