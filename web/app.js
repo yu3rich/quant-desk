@@ -1495,9 +1495,11 @@ async function acctLoad() {
 }
 
 function acctPaintFields(key) {
-  const q = $("#acctQmt"), t = $("#acctThs");
+  const q = $("#acctQmt"), t = $("#acctThs"), emt = $("#acctEmtCard");
   if (q) q.hidden = key !== "qmt";
   if (t) t.hidden = key !== "ths";
+  // 东财账号卡跟来源走：选 QMT / 同花顺时不再露出一套用不上的账号密码。
+  if (emt) emt.hidden = key !== "emt";
   const s = ACCT.list.find((x) => x.key === key) || {};
   const tip = $("#acctSourceNote");
   if (tip) {

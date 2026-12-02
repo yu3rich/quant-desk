@@ -53,6 +53,7 @@ test("来源下拉：三家都在，缺依赖 / 未配置在选项里标明", as
     assert.match(opts[1].textContent, /缺依赖/, "QMT 缺 xtquant 要看得到");
     assert.match(opts[2].textContent, /未配置/, "同花顺未配置要看得到");
     assert.equal(d.querySelector("#acctSource").value, "emt", "默认东财");
+    assert.equal(d.querySelector("#acctEmtCard").hidden, false, "默认东财时显示东财账号配置");
     assert.match(d.querySelector("#acctSourceNote").textContent, /东财说明/);
     assert.equal(d.querySelector("#acctThsClient").options.length, 3, "券商定制版类型都列出");
   } finally {
@@ -60,25 +61,32 @@ test("来源下拉：三家都在，缺依赖 / 未配置在选项里标明", as
   }
 });
 
-test("切换来源只显示对应表单，不把 QMT 路径和同花顺路径混在一起", async () => {
+test("切换来源只显示对应表单，东财账号卡只在东财来源下出现", async () => {
   const ctx = pageWith();
   try {
     const w = ctx.window, d = ctx.doc;
     await w.acctLoad();
     assert.equal(d.querySelector("#acctQmt").hidden, true);
     assert.equal(d.querySelector("#acctThs").hidden, true);
+    assert.equal(d.querySelector("#acctEmtCard").hidden, false);
 
     w.eval("document.querySelector('#acctSource').value = 'qmt';");
     w.acctPaintFields("qmt");
     assert.equal(d.querySelector("#acctQmt").hidden, false);
     assert.equal(d.querySelector("#acctThs").hidden, true);
+    assert.equal(d.querySelector("#acctEmtCard").hidden, true, "QMT 下不显示东财账号配置");
     assert.match(d.querySelector("#acctSourceNote").textContent, /缺少依赖.*xtquant/);
 
     w.eval("document.querySelector('#acctSource').value = 'ths';");
     w.acctPaintFields("ths");
     assert.equal(d.querySelector("#acctQmt").hidden, true);
     assert.equal(d.querySelector("#acctThs").hidden, false);
+    assert.equal(d.querySelector("#acctEmtCard").hidden, true, "同花顺下不显示东财账号配置");
     assert.match(d.querySelector("#acctSourceNote").textContent, /同花顺说明/);
+
+    w.eval("document.querySelector('#acctSource').value = 'emt';");
+    w.acctPaintFields("emt");
+    assert.equal(d.querySelector("#acctEmtCard").hidden, false, "切回东财重新显示账号配置");
   } finally {
     close(ctx);
   }
