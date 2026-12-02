@@ -1798,7 +1798,7 @@ def sim_account_delete(aid: int) -> int:
     c = conn()
     aid = int(aid)
     n = 0
-    for t in ("sim_fill", "sim_order", "sim_nav", "sim_decision", "sim_t0"):
+    for t in ("sim_fill", "sim_order", "sim_nav", "sim_decision", "sim_t0", "sim_peak"):
         n += c.execute("DELETE FROM %s WHERE account_id=?" % t, (aid,)).rowcount
     c.execute("DELETE FROM sim_account WHERE id=?", (aid,))
     c.commit()

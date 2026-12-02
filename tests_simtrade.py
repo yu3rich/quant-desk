@@ -513,11 +513,15 @@ def test_cleanup():
     store.sim_nav_put({"account_id": aid, "date": "2026-01-05", "total": 100000,
                        "cash": 99000, "mv": 1000, "nav": 1.0})
     store.sim_decision_put({"account_id": aid, "as_of": "2026-01-05", "kind": "plan"})
+    # 峰值也要跟着删：账户 id 会被 SQLite 复用，留着上一轮的峰值，
+    # 新建账户的票一开盘就「从高位回落」，直接触发移动止盈。
+    store.sim_peak_put({"account_id": aid, "code": "600000", "peak": 12.0,
+                        "date": "2026-01-05"})
     n = store.sim_account_delete(aid)
     check(n >= 4, "删掉 %d 行关联数据" % n)
     c = store.conn()
     left = 0
-    for t in ("sim_order", "sim_fill", "sim_nav", "sim_decision"):
+    for t in ("sim_order", "sim_fill", "sim_nav", "sim_decision", "sim_t0", "sim_peak"):
         left += c.execute("SELECT COUNT(*) FROM %s WHERE account_id=?" % t, (aid,)).fetchone()[0]
     check(left == 0, "没有孤儿行（剩 %d）" % left)
 
