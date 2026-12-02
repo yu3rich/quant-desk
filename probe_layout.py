@@ -90,11 +90,11 @@ class WS:
 
 def main():
     widths = [int(x) for x in sys.argv[1:]] or [1440, 1180, 980, 760, 560]
-    subprocess.Popen([EDGE, "--headless=new", "--disable-gpu",
-                      "--remote-debugging-port=%d" % PORT,
-                      "--user-data-dir=" + PROFILE, "--no-first-run",
-                      "--no-default-browser-check", "about:blank"],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    edge = subprocess.Popen([EDGE, "--headless=new", "--disable-gpu",
+                             "--remote-debugging-port=%d" % PORT,
+                             "--user-data-dir=" + PROFILE, "--no-first-run",
+                             "--no-default-browser-check", "about:blank"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     ws_url = None
     for _ in range(60):
         time.sleep(0.5)
@@ -254,7 +254,13 @@ def main():
         ws.sock.close()
     except Exception:
         pass
-    subprocess.run(["taskkill", "/F", "/IM", "msedge.exe"], capture_output=True)
+    # 只关自己启动的那个：原来 taskkill /IM msedge.exe 会把用户正在用的浏览器
+    # 一起杀掉（无头实例和日常浏览器的进程名相同），代价远大于这点清理。
+    try:
+        edge.kill()
+        edge.wait(timeout=10)
+    except Exception:
+        pass
     return 1 if (bad or mech_bad) else 0
 
 

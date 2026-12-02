@@ -7234,10 +7234,12 @@ function simDecision(d) {
   }
   if ($("#simDecAt")) $("#simDecAt").textContent = last.at ? ("生成于 " + last.at) : "";
   if (body) {
+    // 状态文案统一取后端的 labels.states：这里原本自己写了一份三元式，
+    // 与委托表各说一套，改了一处另一处就停在旧口径上。
+    const stLabels = (SIM.data && SIM.data.labels && SIM.data.labels.states) || {};
     body.innerHTML = picks.map((c) => {
       const o = omap[String(c.code)];
-      const ost = o ? (o.status === "pending_confirm" ? "待确认" :
-        o.status === "approved" ? "已批准" : (o.side === "buy" ? "买入" : "卖出")) : "—";
+      const ost = o ? (stLabels[o.status] || (o.side === "buy" ? "买入" : "卖出")) : "—";
       return "<tr><td>" + (c.rank || "") + "</td><td><b>" + esc(c.code) + "</b></td><td>" +
         esc(c.name) + "</td><td>" + esc(c.industry || "") + "</td>" +
         '<td class="ta-r">' + simNum(c.score, 3) + "</td>" +
@@ -7467,9 +7469,9 @@ async function simPlan(btn) {
       if (!r.ok) { toast(r.error || "跑一轮失败", "err"); return; }
       if (r.skipped) { toast(r.reason || "持有期未到，本轮跳过", "warn"); return; }
       const n = (r.orders || []).length;
-      const h = r.need_human || 0;
-      toast("已生成 " + n + " 笔委托" + (h ? ("，其中 " + h + " 笔待你确认") : ""),
-        h ? "warn" : "ok");
+      // 委托生成即已批准，没有「待你确认」这一步，直接说清它接下来怎么成交
+      toast(n ? ("已生成 " + n + " 笔委托，按行情价等下一次撮合") : "本轮没有需要调整的仓位",
+        "ok");
     } finally {
       sysTaskEnd("sim-plan");
       await simLoad(SIM.aid);
