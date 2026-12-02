@@ -1509,7 +1509,13 @@ function acctPaintFields(key) {
     if ($("#acctQmtPath")) $("#acctQmtPath").value = (c.qmt || {}).path || "";
     if ($("#acctQmtAccount")) $("#acctQmtAccount").value = (c.qmt || {}).account || "";
   } else if (key === "ths") {
-    if ($("#acctThsExe")) $("#acctThsExe").value = (c.ths || {}).exe_path || "";
+    const t = c.ths || {};
+    if ($("#acctThsExe")) $("#acctThsExe").value = t.exe_path || "";
+    if ($("#acctThsAccount")) $("#acctThsAccount").value = t.account || "";
+    if ($("#acctThsAuto")) $("#acctThsAuto").checked = !!t.auto_login;
+    // 密码密文不出后端，输入框也不回填：留空＝沿用已保存的密码。
+    if ($("#acctThsPw")) $("#acctThsPw").value = "";
+    if ($("#acctThsComm")) $("#acctThsComm").value = "";
   }
 }
 
@@ -1521,7 +1527,14 @@ function acctFormCfg() {
                 account: ($("#acctQmtAccount") || {}).value || "" };
   } else if (key === "ths") {
     cfg.ths = { client: ($("#acctThsClient") || {}).value || "universal_client",
-                exe_path: ($("#acctThsExe") || {}).value || "" };
+                exe_path: ($("#acctThsExe") || {}).value || "",
+                account: ($("#acctThsAccount") || {}).value || "",
+                auto_login: !!($("#acctThsAuto") || {}).checked };
+    // 空密码不要发：后端会把「留空」理解成沿用已存的密文。
+    const pw = ($("#acctThsPw") || {}).value || "";
+    const comm = ($("#acctThsComm") || {}).value || "";
+    if (pw) cfg.ths.password = pw;
+    if (comm) cfg.ths.comm_password = comm;
   }
   return cfg;
 }
@@ -1536,7 +1549,7 @@ async function acctSourceSave() {
   }
   ACCT.cfg = r.cfg || ACCT.cfg;
   ACCT.list = r.sources || ACCT.list;
-  if (msg) msg.textContent = "已保存。只存路径与账号，不保存密码。";
+  if (msg) msg.textContent = "已保存。密码用本机密钥加密保存，不上传；只读，不下单。";
   toast("账户来源已保存", "ok");
   return true;
 }
@@ -1572,7 +1585,10 @@ async function acctProbe() {
   if (msg) msg.textContent = "正在读取…";
   // 先落配置再读，避免用户改了表单却忘了点保存，读到的是上一次的来源。
   if (!await acctSourceSave()) return;
-  const r = await post("/api/acct/snapshot", acctFormCfg());
+  const form = acctFormCfg();
+  // 密码已经加密存好了，读快照没必要再把这个表单里的明文发一遍。
+  if (form.ths) { delete form.ths.password; delete form.ths.comm_password; }
+  const r = await post("/api/acct/snapshot", form);
   acctPaintSnap(r);
 }
 

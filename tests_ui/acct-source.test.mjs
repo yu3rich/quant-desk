@@ -9,7 +9,8 @@ import { makePage, close } from "./helpers.mjs";
 const SOURCES = {
   ok: true,
   cfg: { source: "emt", qmt: { path: "", account: "" },
-         ths: { client: "universal_client", exe_path: "" } },
+         ths: { client: "universal_client", exe_path: "", account: "123456",
+                auto_login: false, has_password: true, has_comm: false } },
   ths_clients: { universal_client: "通用同花顺客户端", ths: "同花顺客户端",
                  yh_client: "银河双子星（同花顺版）" },
   sources: [
@@ -78,6 +79,41 @@ test("切换来源只显示对应表单，不把 QMT 路径和同花顺路径混
     assert.equal(d.querySelector("#acctQmt").hidden, true);
     assert.equal(d.querySelector("#acctThs").hidden, false);
     assert.match(d.querySelector("#acctSourceNote").textContent, /同花顺说明/);
+  } finally {
+    close(ctx);
+  }
+});
+
+test("同花顺账号密码自动登录：密码框不回填，读快照不重发明文", async () => {
+  const ctx = pageWith();
+  try {
+    const w = ctx.window, d = ctx.doc;
+    await w.acctLoad();
+    w.eval("document.querySelector('#acctSource').value = 'ths';");
+    w.acctPaintFields("ths");
+
+    assert.equal(d.querySelector("#acctThsPw").type, "password", "密码框不可用明文显示");
+    assert.equal(d.querySelector("#acctThsPw").value, "", "密文不出后端，也不回填输入框");
+    assert.equal(d.querySelector("#acctThsComm").value, "", "通讯密码同样不回填");
+    assert.equal(d.querySelector("#acctThsAccount").value, "123456", "资金账号可回填");
+    assert.equal(d.querySelector("#acctThsAuto").checked, false, "自动登录默认关");
+
+    d.querySelector("#acctThsPw").value = "secret";
+    d.querySelector("#acctThsComm").value = "comm";
+    d.querySelector("#acctThsAuto").checked = true;
+    await w.acctSourceSave();
+    const savedCall = ctx.calls.filter((c) => c.url.startsWith("/api/acct/config")).pop();
+    const saved = JSON.parse(savedCall.body);
+    assert.equal(saved.ths.password, "secret", "填了密码才发往后端加密");
+    assert.equal(saved.ths.comm_password, "comm");
+    assert.equal(saved.ths.auto_login, true);
+    assert.match(d.querySelector("#acctMsg").textContent, /本机密钥加密/, "说明改成加密保存");
+
+    await w.acctProbe();
+    const probeCall = ctx.calls.filter((c) => c.url.startsWith("/api/acct/snapshot")).pop();
+    const probe = JSON.parse(probeCall.body);
+    assert.equal(probe.ths.password, undefined, "读快照不再发明文密码");
+    assert.equal(probe.ths.comm_password, undefined);
   } finally {
     close(ctx);
   }

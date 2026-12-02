@@ -8,9 +8,9 @@
 但它是「一家券商一套字段」。用户换到 QMT 或同花顺客户端时，复盘页就完全没数据。
 这里把三家来源收敛成同一个快照形状，上面的人只看一种结构：
 
-    emt   东财证券交易网关（emtl）        —— 已有，唯一能回流历史成交与资金流水的来源
+    emt   东财证券交易网关（emtl）        —— 账号密码直连私有网关，唯一能回流历史成交与资金流水
     qmt   迅投 QMT / MiniQMT（xtquant）  —— 券商开通 + 本地客户端登录，只有当日明细
-    ths   同花顺客户端及券商定制版（easytrader）—— 本地客户端已登录，只有当日明细
+    ths   同花顺券商客户端（easytrader）  —— 可填资金账号密码自动登录，只有当日明细
 
 只读硬边界
 ----------
@@ -19,7 +19,9 @@
     trader.query_stock_asset / query_stock_positions / query_stock_orders / query_stock_trades
     user.balance / position / today_entrusts / today_trades
 **不引用** create_order / cancel_order / order_stock / buy / sell 等任何写接口；
-QMT 与 easytrader 都是延迟导入且连接「已登录的本地客户端」，本模块不存密码、不模拟登录。
+QMT 是延迟导入且连接「已登录的本地客户端」；同花顺券商版若填了账号密码，会调用
+easytrader 的 prepare() 让它在**本机**启动客户端并自动填表登录 —— 这是 UI 自动化，
+不是绕过券商认证的网络直连。交易密码用本机派生密钥加密落盘，明文只存在于本次调用的内存里。
 历史成交与资金流水只有 emt 能拉；其他两家请从客户端导出交割单，走 realtrades 导入。
 
 统一快照形状
@@ -33,10 +35,15 @@ QMT 与 easytrader 都是延迟导入且连接「已登录的本地客户端」�
 """
 from __future__ import annotations
 
+import base64
 import datetime as dt
+import getpass
+import hashlib
 import json
+import platform
 import re
 import threading
+import uuid
 from pathlib import Path
 
 from paths import DATA
@@ -58,9 +65,9 @@ SOURCES = {
         "deps": ["xtquant"],
     },
     "ths": {
-        "name": "同花顺客户端（含券商定制版）",
+        "name": "同花顺券商客户端（含定制版）",
         "short": "同花顺",
-        "note": "本机客户端先手动登录，本模块只连接读取，不传密码；只给当日资金、持仓、委托与成交。客户端版本升级可能导致读不到。",
+        "note": "填券商资金账号+交易密码后，easytrader 会在本机启动客户端自动登录再读取；不填密码则连接已手动登录的客户端。只给当日明细，版本升级或验证码可能导致登录失败。",
         "deps": ["easytrader"],
     },
 }
@@ -78,8 +85,38 @@ THS_CLIENTS = {
 DEFAULT_CFG = {
     "source": "emt",
     "qmt": {"path": "", "account": "", "account_type": "STOCK", "session": 10001},
-    "ths": {"client": "universal_client", "exe_path": "", "account": ""},
+    "ths": {"client": "universal_client", "exe_path": "", "account": "",
+            "auto_login": False, "pass_enc": "", "comm_enc": ""},
 }
+
+
+# --------------------------------------------------------------------------
+# 凭据：跟 emtlink 同一套本机派生密钥思路，但换个 namespace
+# --------------------------------------------------------------------------
+
+def _fernet():
+    from cryptography.fernet import Fernet
+    seed = "quantdesk::acct::%s::%s::%s" % (
+        platform.node(), getpass.getuser(), uuid.getnode())
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(seed.encode("utf-8")).digest()))
+
+
+def _enc(s: str) -> str:
+    if not s:
+        return ""
+    try:
+        return _fernet().encrypt(str(s).encode("utf-8")).decode("ascii")
+    except Exception:
+        return ""
+
+
+def _dec(s: str) -> str:
+    if not s:
+        return ""
+    try:
+        return _fernet().decrypt(str(s).encode("ascii")).decode("utf-8")
+    except Exception:
+        return ""
 
 
 # --------------------------------------------------------------------------
@@ -102,7 +139,7 @@ def load_cfg() -> dict:
 
 
 def save_cfg(patch: dict) -> dict:
-    """只接受白名单字段。任何名为 password / pass 的键都不进落盘内容。"""
+    """只接受白名单字段。明文密码不落盘，先本机加密成 *_enc 再存。"""
     with _LOCK:
         cfg = load_cfg()
         src = str(patch.get("source") or "").strip()
@@ -113,11 +150,33 @@ def save_cfg(patch: dict) -> dict:
             if not isinstance(sub, dict):
                 continue
             for k in cfg[key]:
-                if k in sub:
-                    v = sub[k]
-                    cfg[key][k] = int(v) if k == "session" else str(v).strip()
+                if k not in sub:
+                    continue
+                v = sub[k]
+                cfg[key][k] = int(v) if k == "session" else (
+                    bool(v) if k == "auto_login" else str(v).strip())
+            # 密码只在同花顺自动登录里用到；留空表示沿用已存的密文。
+            if key == "ths":
+                for raw, slot in (("password", "pass_enc"), ("comm_password", "comm_enc")):
+                    pw = str(sub.get(raw) or "")
+                    if pw:
+                        cfg[key][slot] = _enc(pw)
+                        cfg[key]["auto_login"] = True
+                if sub.get("auto_login") is False:
+                    cfg[key]["auto_login"] = False
         CFG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
         return cfg
+
+
+def safe_cfg() -> dict:
+    """给接口/前端用：密文不出后端，只说「有没有配过」。"""
+    cfg = json.loads(json.dumps(load_cfg()))
+    t = cfg.get("ths") or {}
+    t["has_password"] = bool(t.get("pass_enc"))
+    t["has_comm"] = bool(t.get("comm_enc"))
+    t.pop("pass_enc", None)
+    t.pop("comm_enc", None)
+    return cfg
 
 
 def _available(deps: list[str]) -> bool:
@@ -145,6 +204,7 @@ def source_list() -> list[dict]:
             "key": key, "name": meta["name"], "short": meta["short"],
             "note": meta["note"], "available": ready, "configured": configured,
             "deps": meta["deps"], "selected": cfg["source"] == key,
+            "auto_login": bool(cfg["ths"].get("auto_login")) if key == "ths" else False,
         })
     return out
 
@@ -354,7 +414,7 @@ def _qmt_snapshot(cfg: dict) -> dict:
 
 
 # --------------------------------------------------------------------------
-# 同花顺客户端：easytrader 连接「已登录」的本地客户端，只读属性
+# 同花顺券商客户端：可自动登录本机客户端，或连接已登录窗口；只用只读属性
 # --------------------------------------------------------------------------
 
 def _ths_overview(bal: dict) -> dict:
@@ -374,13 +434,27 @@ def _ths_snapshot(cfg: dict) -> dict:
     c = cfg["ths"]
     client = c.get("client") or "universal_client"
     if client not in THS_CLIENTS:
-        raise ValueError("未支持的客户端类型：" + client)
+        raise ValueError("不支持的客户端类型：" + client)
     user = easytrader.use(client)
-    # connect 只连接已登录的客户端窗口；不调用 login，不传账号密码。
-    if c.get("exe_path"):
-        user.connect(exe_path=c["exe_path"])
+
+    # 两种登录方式：填了账号密码就走 easytrader.prepare()（它在本机启动/连接客户端、
+    # 自动填表登录）；没填则连接用户已手动登录的窗口。两条路都只做查询。
+    auto = bool(c.get("auto_login") and c.get("account") and c.get("pass_enc"))
+    if auto:
+        if not hasattr(user, "prepare"):
+            raise RuntimeError("客户端「%s」不支持账号密码自动登录，请手动登录后重试" %
+                               THS_CLIENTS.get(client, client))
+        if not c.get("exe_path"):
+            raise ValueError("自动登录需要填下单程序路径（xiadan.exe 等）")
+        user.prepare(user=c["account"], password=_dec(c["pass_enc"]),
+                     exe_path=c["exe_path"], comm_password=_dec(c.get("comm_enc")) or None)
+        login_note = "已用本机客户端自动登录；交易密码只用于本次登录，不上传。"
     else:
-        user.connect()
+        if c.get("exe_path"):
+            user.connect(exe_path=c["exe_path"])
+        else:
+            user.connect()
+        login_note = "连接本机已登录的客户端，未使用账号密码。"
 
     # balance 在 easytrader 里是 dict；个别券商版返回 DataFrame。
     # 只读一次：这个属性会切客户端菜单，访问两次就是两轮 UI 操作。
@@ -439,7 +513,7 @@ def _ths_snapshot(cfg: dict) -> dict:
             "fee": _f(_pick(r, "手续费", "佣金")),
         })
     return _finish("ths", ov, positions, orders, trades,
-                   "同花顺客户端只给当日数据；历史成交请从客户端导出交割单，走实盘复盘导入。")
+                   login_note + " 同花顺只给当日数据；历史成交请从客户端导出交割单，走实盘复盘导入。")
 
 
 # --------------------------------------------------------------------------

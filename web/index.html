@@ -1476,7 +1476,7 @@
                 data-tip-name="三种来源的边界"
                 data-tip="东财 / QMT / 同花顺三家都只走查询接口：资金、持仓、当日委托与成交，没有任何下单入口。QMT 与同花顺连接本机已登录的客户端，本页不存密码、不模拟登录；它们没有历史资金流水接口，历史成交请从客户端导出交割单走「历史成交导入」。账本沉淀与历史回流仍走下面的东财同步。"
                 aria-label="说明">?</i></h3>
-              <p class="caption">只读快照 · 同一套复盘口径 · 不存密码</p>
+              <p class="caption">只读快照 · 同一套复盘口径 · 密码本机加密保存</p>
             </div>
           </div>
           <div class="scr-form">
@@ -1491,8 +1491,18 @@
           </div>
           <div class="scr-form" id="acctThs" hidden>
             <div class="field"><label for="acctThsClient">客户端</label><select id="acctThsClient"></select></div>
-            <div class="field"><label for="acctThsExe">下单程序路径（可选）</label>
-              <input type="text" id="acctThsExe" placeholder="留空用客户端默认路径"></div>
+            <div class="field"><label for="acctThsAccount">券商资金账号</label>
+              <input type="text" id="acctThsAccount" autocomplete="off" placeholder="不是同花顺网站账号"></div>
+            <div class="field"><label for="acctThsPw">交易密码</label>
+              <input type="password" id="acctThsPw" autocomplete="new-password" placeholder="留空沿用已保存的密码"></div>
+            <div class="field"><label for="acctThsComm">通讯密码（可选）</label>
+              <input type="password" id="acctThsComm" autocomplete="new-password" placeholder="部分券商需要"></div>
+            <div class="field"><label for="acctThsExe">下单程序路径</label>
+              <input type="text" id="acctThsExe" placeholder="自动登录必填，如 C:\...\xiadan.exe"></div>
+            <label class="check"><input type="checkbox" id="acctThsAuto"> 用账号密码自动登录本机客户端</label>
+            <p class="hint" style="margin:8px 0">同花顺网站账号读不到券商持仓，这里填的是<strong>券商资金账号</strong>。
+              自动登录由 easytrader 在本机操作客户端完成，不是网络直连；版本升级或验证码可能导致失败。
+              密码用本机密钥加密保存，不上传。</p>
           </div>
           <div class="inline" style="margin-top:8px">
             <button class="btn sm" id="btnAcctProbe">读取快照</button>

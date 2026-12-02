@@ -185,7 +185,10 @@ def main():
       return {tags: tags,
               acct: {source: !!d.querySelector('#acctSource'),
                      probe: !!d.querySelector('#btnAcctProbe'),
-                     snap: !!d.querySelector('#acctSnap')},
+                     snap: !!d.querySelector('#acctSnap'),
+                     thsAccount: !!d.querySelector('#acctThsAccount'),
+                     thsAuto: !!d.querySelector('#acctThsAuto'),
+                     pwType: (d.querySelector('#acctThsPw') || {}).type || ''},
               candRows: d.querySelectorAll('#scrBody tr').length,
               candBadges: d.querySelectorAll('#scrBody .bd').length};
     })()""")
@@ -196,6 +199,9 @@ def main():
     if not all(feat["acct"].values()):
         mech_bad += 1
         print("  !! 账户来源卡控件缺失: %s" % feat["acct"])
+    if feat["acct"]["pwType"] != "password":
+        mech_bad += 1
+        print("  !! 交易密码框不是 password 类型（会明文显示）")
     if feat["candRows"] and not feat["candBadges"]:
         mech_bad += 1
         print("  !! 候选榜有 %d 行却没有板块角标" % feat["candRows"])

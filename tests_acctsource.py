@@ -214,6 +214,82 @@ def test_ths():
     check(r["trades"][0]["fee"] == 5.0, "成交费用")
 
 
+def test_ths_auto_login():
+    print("\n[同花顺自动登录：账号密码走 prepare，且只做查询]")
+    events = []
+
+    class User:
+        balance = {"总资产": 30000.0, "可用资金": 10000.0, "持仓市值": 20000.0}
+        position = []
+        today_entrusts = []
+        today_trades = []
+
+        def prepare(self, **kw):
+            events.append(("prepare", kw))
+
+        def connect(self, **kw):
+            raise AssertionError("自动登录不该再走 connect")
+
+        def login(self, *a, **kw):
+            raise AssertionError("适配层不该直接调 login")
+
+        def buy(self, *a, **kw):
+            raise AssertionError("只读适配层碰了下单")
+
+    fake = types.ModuleType("easytrader")
+    fake.use = lambda client: User()
+    d, p = tmp_cfg()
+    try:
+        with mock.patch.object(A, "CFG_PATH", p):
+            A.save_cfg({"source": "ths", "ths": {
+                "client": "yh_client", "account": "123456", "exe_path": "C:/yh/xiadan.exe",
+                "password": "secret", "comm_password": "comm"}})
+            saved = json.loads(p.read_text(encoding="utf-8"))
+            check("password" not in saved["ths"] and bool(saved["ths"]["pass_enc"]),
+                  "交易密码不落明文")
+            check(saved["ths"]["auto_login"] is True, "填了密码即打开自动登录")
+            cfg = A.load_cfg()
+            with mock.patch.dict(sys.modules, {"easytrader": fake}):
+                r = A._ths_snapshot(cfg)
+            check(r["ok"], "自动登录快照成功：%s" % r.get("error", ""))
+            check(bool(events) and events[0][0] == "prepare", "走 prepare 而不是 connect")
+            kw = events[0][1]
+            check(kw.get("user") == "123456" and kw.get("password") == "secret",
+                  "密码解密后传给客户端")
+            check(kw.get("comm_password") == "comm" and kw.get("exe_path") == "C:/yh/xiadan.exe",
+                  "通讯密码与路径一并传入")
+            check("自动登录" in r.get("note", ""), "快照标注登录方式")
+            safe = A.safe_cfg()
+            check("pass_enc" not in safe["ths"] and safe["ths"]["has_password"] is True,
+                  "接口回包只说配过没有，不给密文")
+            # 前端留空密码＝沿用已存密文；显式关掉 auto_login 则退回手动登录
+            A.save_cfg({"ths": {"password": "", "auto_login": False}})
+            check(A.load_cfg()["ths"]["auto_login"] is False, "可以关掉自动登录")
+            check(A.load_cfg()["ths"]["pass_enc"] == saved["ths"]["pass_enc"],
+                  "关掉自动登录不清空已存密码")
+    finally:
+        d.cleanup()
+
+
+def test_ths_no_prepare():
+    print("\n[不支持自动登录的客户端：给明确提示，不假装连上]")
+
+    class User:
+        def connect(self, **kw):
+            raise AssertionError("不该静默降级到 connect")
+
+    fake = types.ModuleType("easytrader")
+    fake.use = lambda client: User()
+    cfg = {"ths": {"client": "ths", "auto_login": True, "account": "123",
+                   "pass_enc": A._enc("secret"), "exe_path": "C:/x.exe"}}
+    with mock.patch.dict(sys.modules, {"easytrader": fake}):
+        try:
+            A._ths_snapshot(cfg)
+            check(False, "应当抛错")
+        except RuntimeError as e:
+            check("不支持账号密码自动登录" in str(e), "提示人话：%s" % e)
+
+
 def test_failure():
     print("\n[失败不抛异常：给上层一句人话]")
     bad = A.snapshot("不存在的来源")
@@ -235,6 +311,8 @@ if __name__ == "__main__":
     test_fields()
     test_qmt()
     test_ths()
+    test_ths_auto_login()
+    test_ths_no_prepare()
     test_failure()
     print("\n%s：%d 项通过，%d 项失败" % ("账户来源适配层" , OK, BAD))
     raise SystemExit(1 if BAD else 0)

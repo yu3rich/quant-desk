@@ -663,17 +663,18 @@ def acct_sources():
     try:
         return jsonify({"ok": True, "sources": acctsource.source_list(),
                         "ths_clients": acctsource.THS_CLIENTS,
-                        "cfg": acctsource.load_cfg()})
+                        "cfg": acctsource.safe_cfg()})
     except Exception as e:
         return fail(e)
 
 
 @app.route("/api/acct/config", methods=["POST"])
 def acct_config():
-    """只保存路径 / 账号 / 客户端类型；密码一律不进这个接口。"""
+    """保存路径 / 账号 / 客户端类型；明文密码进来后本机加密，回包只给「配过没有」。"""
     try:
-        cfg = acctsource.save_cfg(request.get_json(force=True) or {})
-        return jsonify({"ok": True, "cfg": cfg, "sources": acctsource.source_list()})
+        acctsource.save_cfg(request.get_json(force=True) or {})
+        return jsonify({"ok": True, "cfg": acctsource.safe_cfg(),
+                        "sources": acctsource.source_list()})
     except Exception as e:
         return fail(e)
 
