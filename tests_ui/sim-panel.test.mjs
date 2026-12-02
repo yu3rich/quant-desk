@@ -10,17 +10,16 @@ import assert from "node:assert/strict";
 import { makePage, close, settle } from "./helpers.mjs";
 
 const ACCOUNT = {
-  id: 3, name: "主力账户", status: "active", auto_mode: "hybrid",
+  id: 3, name: "主力账户", status: "active", auto_mode: "auto",
   initial_capital: 1000000, cash: 132174.59, total: 493683.41,
   params: { mode: "equal", topk: 6, max_w: 0.2, cash_floor: 0.03 },
   style: { cap: "small", pe_band: "low", hold: 5, no_industry: [], prefer_industry: [] },
-  guards: { first_build: true, full_exit: true },
 };
 
 const OVERVIEW = {
   ok: true,
   as_of: "2026-11-30",
-  accounts: [ACCOUNT, { ...ACCOUNT, id: 4, name: "小盘账户", auto_mode: "manual" }],
+  accounts: [ACCOUNT, { ...ACCOUNT, id: 4, name: "小盘账户" }],
   current: ACCOUNT,
   positions: [
     { code: "600000", name: "浦发银行", qty: 500, cost: 10.1151, price: 10.5,
@@ -28,18 +27,13 @@ const OVERVIEW = {
     { code: "000001", name: "平安银行", qty: 300, cost: 11.2, price: 11.0,
       mv: 3300, pnl: -60, pnl_pct: -1.8, weight: 0.67 },
   ],
-  pending: [
-    { id: 11, as_of: "2026-11-30", code: "300750", name: "宁德时代", side: "buy",
-      qty: 100, ref_price: 200, status: "pending_confirm", need_human: 1,
-      human_reason: "单笔金额占账户 4.1%，低于阈值；空仓首次建仓需要人工确认" },
-  ],
   orders: [
     { id: 11, as_of: "2026-11-30", created: "2026-11-30 18:12", code: "300750",
       name: "宁德时代", side: "buy", qty: 100, ref_price: 200,
       status: "pending_confirm", need_human: 1, reason: "模型排名 #1" },
     { id: 10, as_of: "2026-11-27", created: "2026-11-27 18:12", code: "600000",
       name: "浦发银行", side: "buy", qty: 500, ref_price: 10.1, fill_price: 10.1151,
-      fee: 5.42, status: "filled", need_human: 0, reason: "模型排名 #3" },
+      fee: 5.42, status: "filled", reason: "模型排名 #3" },
   ],
   fills: [
     { date: "2026-11-28", code: "600000", side: "buy", qty: 500, price: 10.1151,
@@ -63,18 +57,18 @@ const OVERVIEW = {
           { code: "600000", name: "浦发银行", score: 0.127, rank: 2, w: 8.1, industry: "银行" },
         ],
         orders: [
-          { code: "300750", side: "buy", qty: 100, status: "pending_confirm", need_human: 1 },
-          { code: "600000", side: "buy", qty: 500, status: "filled", need_human: 0 },
+          { code: "300750", side: "buy", qty: 100, status: "approved" },
+          { code: "600000", side: "buy", qty: 500, status: "filled" },
         ],
         target: { capital: 1000000, invested: 925928, cash_left: 73378, turnover: 46.3, fee: 694 },
         style_dropped: { "行业禁配": 12, "市值档": 340 },
-        score_gap: 0.0053, auto_mode: "hybrid",
+        score_gap: 0.0053, auto_mode: "auto",
       } },
   ],
   // 自主运行状态与今日风控出场。后端 overview 里一并返回，页面顶部那条状态条
   // 和「今日风控出场」表卡都靠它，不额外串一个请求。
   auto: {
-    ok: true, id: 3, name: "主力账户", enabled: true, auto_mode: "hybrid",
+    ok: true, id: 3, name: "主力账户", enabled: true, auto_mode: "auto",
     in_session: true, phase: "am",
     why: "持有期未到：距上次调仓 1 天，还差 13 天（按自然日折算）；盘中仍会按止损/止盈出场",
     due: false, due_why: "持有期未到：距上次调仓 1 天，还差 13 天（按自然日折算）",
@@ -92,14 +86,13 @@ const OVERVIEW = {
       reason: "风控出场：移动止盈：持仓期最高 12.60（曾 +12.5%），现价回落 -13.5%" },
   ],
   labels: {
-    auto_modes: { auto: "全自动", hybrid: "混合（命中阈值抛给人）", manual: "全部人工确认" },
+    auto_modes: { auto: "全自动（按行情价自动判断）" },
     states: { pending_confirm: "待确认", approved: "已批准", filled: "已成交",
               rejected: "已否决", cancelled: "已撤销", expired: "未成交过期" },
     cap: { all: "不限", small: "小盘（<80亿）" }, pe: { all: "不限", low: "低估值（PE<20）" },
     cap_bands: ["all", "small"], pe_bands: ["all", "low"],
     params: { mode: "equal", topk: 10, max_w: 0.1, cash_floor: 0.03 },
     style: { cap: "all", pe_band: "all", hold: 10 },
-    guards: { first_build: true, full_exit: true },
   },
 };
 
@@ -169,17 +162,24 @@ test("模拟账户：有选股决策时摘要带目标权重与撮合回报", as
   }
 });
 
-test("模拟账户：待确认卡片在 hybrid 模式且有挂起单时可见", async () => {
+test("模拟账户：待确认卡与人工闸门已从页面移除", async () => {
   const ctx = makePage({ api: apiFor });
   try {
     await ctx.window.simLoad(3);
     const d = ctx.window.document;
-    const card = d.querySelector("#simPendCard");
-    assert.ok(card, "待确认卡片存在");
-    assert.notEqual(card.style.display, "none", "有 pending 时不应隐藏");
-    assert.equal(d.querySelectorAll("#simPendBody tr").length, 1, "待确认 1 行");
-    // 理由要全展开（闸门可能命中多条，截断会让人只看第一条就批准）
-    assert.match(d.querySelector("#simPendBody").textContent, /空仓首次建仓/);
+    // 人工确认机制已删：委托一生成就是已批准，页面上不该再有任何「等人点」的入口。
+    // 这些断言存在的意义是防止哪天有人照着旧代码把闸门加回来 —— 加回来就意味着
+    // 又会出现「单子挂在待确认里、没人看得见」的状态。
+    assert.equal(d.querySelector("#simPendCard"), null, "待确认卡片应已删除");
+    assert.equal(d.querySelector("#simMode"), null, "模式下拉应已删除");
+    for (const id of ["#simGOrder", "#simGTurn", "#simGDd", "#simGGap",
+                      "#simGFirst", "#simGExit", "#simGNew"]) {
+      assert.equal(d.querySelector(id), null, "人工闸门字段 " + id + " 应已删除");
+    }
+    // 保存设置时也不能再带 guards / auto_mode：带了会让后端合并一份没人读的旧配置
+    const body = ctx.window.simFormNums();
+    assert.equal(body.guards, undefined, "提交体不应再带 guards");
+    assert.equal(body.auto_mode, undefined, "提交体不应再带 auto_mode");
   } finally {
     close(ctx);
   }

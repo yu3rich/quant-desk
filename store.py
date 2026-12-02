@@ -140,14 +140,15 @@ CREATE TABLE IF NOT EXISTS sim_account(
   name TEXT NOT NULL UNIQUE,
   created TEXT, updated TEXT,
   initial_capital REAL, cash REAL,
-  auto_mode TEXT,          -- auto 全自动 / hybrid 命中阈值才抛给人 / manual 全部确认
+  auto_mode TEXT,          -- 只有 auto；hybrid/manual 已移除，老值启动时归一
   status TEXT,             -- active / paused
   params TEXT,             -- JSON: mode/max_w/ind_cap/turnover_cap/topk/n_drop/hold/cash_floor
   style TEXT,              -- JSON: 持股偏向（行业禁配超配/市值档/估值档/集中度）
-  guards TEXT,             -- JSON: 抛给人工的阈值开关
+  guards TEXT,             -- JSON: 历史人工闸门参数，已停用，仅为读懂老数据保留
   note TEXT);
 CREATE INDEX IF NOT EXISTS sim_account_status ON sim_account(status, id);
--- 委托单六态状态机：pending_confirm → approved → filled，另有 rejected/cancelled/expired。
+-- 委托单六态状态机：approved → filled，另有 cancelled/expired。
+-- pending_confirm / rejected 只为读懂历史数据：模拟盘已没有人机分工，新单不会落到这两态。
 -- 不设 filled 之外的成功态：partial 会让「已成交多少」出现第二个事实来源。
 CREATE TABLE IF NOT EXISTS sim_order(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -294,6 +295,8 @@ def ensure() -> None:
                 _migrate_bars(c)
             if not _flag(c, "picks_migrated"):
                 _migrate_picks(c)
+            if not _flag(c, "sim_mode_auto"):
+                _migrate_sim_mode(c)
         _ready = True
 
 
@@ -315,6 +318,30 @@ def migration_done(key: str) -> bool:
 # --------------------------------------------------------------------------
 # 旧数据迁移
 # --------------------------------------------------------------------------
+
+def _migrate_sim_mode(c) -> None:
+    """模拟盘去掉 hybrid / manual 两档后，把老账户与悬空的待确认单一次收干净。
+
+    两件事必须同时做，只做一半会留下「看不见的单」：
+      · 账户模式归一成 auto —— 否则老的 hybrid 账户再跑一轮，委托仍会落成
+        pending_confirm，而页面上的待确认队列已经删了，没人会去批准。
+      · 存量 pending_confirm 委托作废 —— 它们是几轮前的目标，早该被新一轮覆盖，
+        留在库里只会让「待确认 3 笔」这种数字在别处冒出来。
+    不删历史成交与决策记录：那些是已经发生的事，删了就没法复盘。
+    """
+    n = c.execute("UPDATE sim_account SET auto_mode='auto' "
+                  "WHERE auto_mode IS NOT NULL AND auto_mode<>'auto'").rowcount
+    m = c.execute("UPDATE sim_order SET status='cancelled', "
+                  "note='人工确认机制已移除，旧待确认单作废' "
+                  "WHERE status='pending_confirm'").rowcount
+    _set_flag(c, "sim_mode_auto")
+    if n or m:
+        try:
+            log("store", "模拟盘迁移：%d 个账户归为全自动，%d 笔待确认单作废" % (n, m),
+                level="info", act="sim")
+        except Exception:
+            pass
+
 
 def _migrate_bars(c) -> None:
     files = sorted(LEGACY_CACHE.glob("*.csv")) if LEGACY_CACHE.exists() else []
@@ -1730,7 +1757,7 @@ def sim_account_put(rec: dict) -> int:
     name 唯一：多个账户同名时页面上「主力账户」指代不清，且决策审计会串。
     重名直接报错而不是静默改名 —— 静默改名会让用户以为建了两个账户。
 
-    更新走「读-合并-写」：只传 {'id':1,'auto_mode':'manual'} 时，
+    更新走「读-合并-写」：只传 {'id':1,'status':'paused'} 时，
     没传的 cash / params / style 必须沿用旧值。直接按缺省 0 写会
     把账户现金清零、参数重置 —— 页面改一个开关就爆仓，属于最坏的那类 bug。
     """
@@ -1835,7 +1862,7 @@ def sim_order_put(rec: dict) -> int:
          str(rec.get("created") or dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
          str(rec.get("code") or ""), str(rec.get("name") or ""),
          str(rec.get("side") or "buy"), int(rec.get("qty") or 0),
-         float(rec.get("ref_price") or 0), str(rec.get("status") or "pending_confirm"),
+         float(rec.get("ref_price") or 0), str(rec.get("status") or "approved"),
          str(rec.get("source") or "auto"), 1 if rec.get("need_human") else 0,
          str(rec.get("human_reason") or ""), str(rec.get("reason") or ""),
          str(rec.get("note") or "")))

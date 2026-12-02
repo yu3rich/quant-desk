@@ -149,6 +149,68 @@ def main():
     })()""")
     print("面板状态:", json.dumps(info, ensure_ascii=False))
 
+    # 机制检查：人工确认那一整套（待确认卡 / 模式下拉 / 闸门字段）必须消失，
+    # 而自主运行那条状态条与手动下单必须还在 —— 删多了比删少了更难发现，
+    # 因为页面照样能加载，只是「想手动补一单」时找不到入口。
+    mech = ev("""(() => {
+      const d = document;
+      const gone = ['#simPendCard', '#simPendBody', '#btnSimApproveAll', '#simMode',
+                    '#simGOrder', '#simGTurn', '#simGDd', '#simGGap',
+                    '#simGFirst', '#simGExit', '#simGNew'];
+      const alive = ['#simAuto', '#simAutoTitle', '#simAutoKpi', '#simMCode', '#simMSide',
+                     '#simMQty', '#simStopLoss', '#simTakeProfit', '#simTrail', '#simRiskCard'];
+      return {stillThere: gone.filter(s => d.querySelector(s)),
+              missing: alive.filter(s => !d.querySelector(s)),
+              autoText: (d.querySelector('#simAutoTitle') || {}).textContent || '',
+              titles: d.querySelectorAll('[title]').length};
+    })()""")
+    print("机制检查:", json.dumps(mech, ensure_ascii=False))
+    mech_bad = 0
+    if mech["stillThere"]:
+        mech_bad += 1
+        print("  !! 人工确认机制仍有残留:", mech["stillThere"])
+    if mech["missing"]:
+        mech_bad += 1
+        print("  !! 自主运行/手动下单的控件丢了:", mech["missing"])
+    if mech["titles"]:
+        mech_bad += 1
+        print("  !! 还有 %d 个原生 title（应统一用 data-tip）" % mech["titles"])
+
+    # 文案与裁切：这两样静态检查都看不出来 —— 叠字是数据拼出来的，
+    # 裁切取决于真实字体宽度。逐条把面板里的可见文字取出来看。
+    txt = ev("""(() => {
+      const d = document, p = d.querySelector('[data-panel="target"]');
+      const bar = d.querySelector('#simAuto');
+      const cut = [];
+      p.querySelectorAll('td,th,span,h3,p,.hint,.caption,label').forEach(el => {
+        if (!el.offsetParent) return;
+        const cs = getComputedStyle(el);
+        if (cs.overflow === 'hidden' && cs.textOverflow === 'ellipsis') return; // 设计上就截断
+        if (el.scrollWidth > el.clientWidth + 2 && el.clientWidth > 0)
+          cut.push({t: el.tagName, c: String(el.className||'').slice(0,30),
+                    txt: String(el.textContent||'').trim().slice(0,40),
+                    sw: el.scrollWidth, cw: el.clientWidth});
+      });
+      return {bar: bar ? String(bar.textContent||'').replace(/\\s+/g,' ').trim() : '',
+              all: String(p.textContent||''),
+              cut: cut.slice(0,6), ncut: cut.length};
+    })()""")
+    print("状态条:", txt["bar"])
+    # 只查「机制性」措辞。「已批准」是委托状态的正常标签（委托生成即 approved），
+    # 不能一起查 —— 否则这个检查会永远红，等于没有检查。
+    for w in ("待确认", "人工确认", "抛给人", "批准并", "否决"):
+        if w in txt["all"]:
+            mech_bad += 1
+            print("  !! 页面里仍有「%s」字样" % w)
+    if txt["ncut"]:
+        print("  !! %d 处文字被裁切（未走 ellipsis 的硬裁）" % txt["ncut"])
+        for c in txt["cut"]:
+            print("        %s.%s %r scrollWidth=%d clientWidth=%d"
+                  % (c["t"], c["c"], c["txt"], c["sw"], c["cw"]))
+        mech_bad += 1
+    else:
+        print("  文字裁切: 0 处")
+
     bad = 0
     for w in widths:
         ws.call("Emulation.setDeviceMetricsOverride",
@@ -193,7 +255,7 @@ def main():
     except Exception:
         pass
     subprocess.run(["taskkill", "/F", "/IM", "msedge.exe"], capture_output=True)
-    return 1 if bad else 0
+    return 1 if (bad or mech_bad) else 0
 
 
 if __name__ == "__main__":

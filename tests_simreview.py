@@ -101,15 +101,15 @@ def test_t0_no_avail():
     check(r.get("skipped"), "全部 avail=0 时跳过（没有可卖底仓）")
 
 
-# ---------------------------------------------------------------- 转人工
+# ---------------------------------------------------------------- 撤单
 
-def test_drop_to_pending():
-    print("\n[AI 说 drop：转待确认而不是删单]")
+def test_drop_to_cancel():
+    print("\n[AI 说 drop：撤掉那张买单，不删单、不转待确认]")
     day = store.data_day()
     if not day:
         check(True, "没有行情数据，跳过")
         return
-    aid = _mk("转人工", 500000)
+    aid = _mk("撤单", 500000)
     # 造两张已批准的买单，然后桩掉 review_orders 让其中一只 drop
     for code in ("600000", "000001"):
         store.sim_order_put({"account_id": aid, "as_of": day, "code": code, "side": "buy",
@@ -125,21 +125,26 @@ def test_drop_to_pending():
     n = simtrade._apply_llm_drop(orders, res)
     check(n == 1, "只处理了被 drop 的那 1 笔（实际 %d）" % n)
     rows = store.sim_order_list(aid, limit=10)
-    pend = [o for o in rows if o["status"] == "pending_confirm"]
+    cancelled = [o for o in rows if o["status"] == "cancelled"]
     kept = [o for o in rows if o["status"] == "approved"]
-    check(len(pend) == 1, "被 drop 的那笔转成待确认（%d 笔）" % len(pend))
+    check(len(cancelled) == 1, "被 drop 的那笔撤单（%d 笔）" % len(cancelled))
     check(len(kept) == 1, "keep 的那笔保持已批准，没有被连带处理（%d 笔）" % len(kept))
-    check(bool(pend and "AI 复核" in str(pend[0].get("human_reason"))),
-          "理由写进 human_reason：%s" % (pend[0].get("human_reason") if pend else ""))
-    check(bool(pend and pend[0].get("need_human") == 1), "need_human 置 1")
+    check(not [o for o in rows if o["status"] == "pending_confirm"],
+          "不再落 pending_confirm（待确认队列已删，落了就没人看得见）")
+    note = str(cancelled[0].get("note") if cancelled else "")
+    check("AI 复核" in note and "42%" in note, "理由写进 note：%s" % note)
     # 没有被删：删单会让「事后回看为什么没买」变成空白
     check(len(rows) == 2, "委托一行都没删（%d 行）" % len(rows))
-    # 已经是待确认的（人工模式）不该被覆盖理由
-    store.sim_order_update(pend[0]["id"], {"human_reason": "人工模式：全部确认"})
-    o2 = store.sim_order_get(pend[0]["id"])
-    simtrade._apply_llm_drop([o2], res)
-    check(store.sim_order_get(pend[0]["id"])["human_reason"] == "人工模式：全部确认",
-          "已是待确认的单不覆盖人工理由")
+    # 已撤销的不再被覆盖：原始理由正是复盘要看的东西
+    simtrade._apply_llm_drop([store.sim_order_get(cancelled[0]["id"])], res)
+    check(store.sim_order_get(cancelled[0]["id"])["note"] == note,
+          "已撤销的单不重复处理、理由不被覆盖")
+    # 已成交的更不能被改成撤销
+    fid = store.sim_order_put({"account_id": aid, "as_of": day, "code": "600000",
+                               "side": "buy", "qty": 100, "ref_price": 10.0,
+                               "status": "filled", "source": "auto"})
+    simtrade._apply_llm_drop([store.sim_order_get(fid)], res)
+    check(store.sim_order_get(fid)["status"] == "filled", "已成交的单不受影响")
     # 复核失败时一笔都不动
     n2 = simtrade._apply_llm_drop(store.sim_order_list(aid, status="approved"),
                                   {"ok": False, "error": "超时"})
@@ -172,7 +177,7 @@ def main():
     test_skip_when_disabled()
     test_skip_when_empty()
     test_t0_no_avail()
-    test_drop_to_pending()
+    test_drop_to_cancel()
     test_llm_param_merge()
     _clean()
     print("\n" + ("=" * 60))

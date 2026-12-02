@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""模拟账户的守门测试：撮合口径、费用拆解、状态机、人工闸门、账户隔离。
+"""模拟账户的守门测试：撮合口径、费用拆解、状态机、模式归一、账户隔离。
 
 这些都是「钱算得对不对」的判定。撮合价或费用错一位，净值曲线照样平滑，
 但整条曲线的水平会系统性偏移 —— 比程序直接报错危险得多。
@@ -82,13 +82,15 @@ def test_limit_pct():
 def test_merge_update():
     print("\n[账户更新：只改一个字段不能把现金和参数清零]")
     aid = _mk("合并", 300000)
-    store.sim_account_put({"id": aid, "auto_mode": "manual"})
+    # 用 note 当「只改一个字段」的样本：auto_mode 现在只剩 auto 一个值，
+    # 拿它做样本既测不出合并语义，又会往库里种一个已经没意义的历史值。
+    store.sim_account_put({"id": aid, "note": "改备注"})
     a = store.sim_account_get(aid)
-    check(abs(a["cash"] - 300000) < 1e-6, "只改模式后现金仍是 300000（%.0f）" % a["cash"])
+    check(abs(a["cash"] - 300000) < 1e-6, "只改备注后现金仍是 300000（%.0f）" % a["cash"])
     check((a["params"] or {}).get("topk") == 10, "参数未被重置（topk=%s）"
           % (a["params"] or {}).get("topk"))
     check((a["style"] or {}).get("hold") == 10, "持股偏向未被重置")
-    check(a["auto_mode"] == "manual", "模式已更新为 manual")
+    check(a["note"] == "改备注", "备注已更新")
     store.sim_account_delete(aid)
 
 
@@ -166,115 +168,76 @@ def test_positions_until():
 # ---------------------------------------------------------------- 状态机
 
 def test_state_machine():
-    print("\n[委托状态机：只有待确认能批准，已否决不能再批准]")
+    print("\n[委托状态机：只有 approved 能成交，历史待确认单不再动]")
     aid = _mk("状态机", 100000)
     oid = store.sim_order_put({"account_id": aid, "as_of": "2026-01-05", "code": "600000",
                                "side": "buy", "qty": 100, "ref_price": 10.0,
-                               "status": "pending_confirm", "need_human": 1})
-    check(simtrade.approve(oid).get("ok"), "待确认 → 已批准")
-    check(not simtrade.approve(oid).get("ok"), "已批准不能再批准")
+                               "status": "approved"})
+    r = simtrade.fill_now(oid, 100, 10.0, "2026-01-05")
+    check(r.get("ok"), "approved → 成交（%s）" % r.get("error", ""))
+    r2 = simtrade.fill_now(oid, 100, 10.0, "2026-01-05")
+    check(not r2.get("ok") and "已成交" in str(r2.get("error")),
+          "已成交不能重复成交（%s）" % r2.get("error"))
+    # 人工确认机制已删：老库里剩的待确认单只是历史记录，不该再被撮合成交
     oid2 = store.sim_order_put({"account_id": aid, "as_of": "2026-01-05", "code": "600000",
                                 "side": "buy", "qty": 100, "ref_price": 10.0,
                                 "status": "pending_confirm", "need_human": 1})
-    check(simtrade.reject(oid2, "不看好").get("ok"), "待确认 → 已否决")
-    r = simtrade.approve(oid2)
-    check(not r.get("ok") and "已否决" in str(r.get("error")), "已否决不能再批准")
-    check(not simtrade.reject(oid2).get("ok"), "已否决不能再否决")
-    # 已成交的单不能再否决
-    oid3 = store.sim_order_put({"account_id": aid, "as_of": "2026-01-05", "code": "600000",
-                                "side": "buy", "qty": 100, "ref_price": 10.0,
-                                "status": "filled"})
-    check(not simtrade.reject(oid3).get("ok"), "已成交不能否决")
+    r3 = simtrade.fill_now(oid2, 100, 10.0, "2026-01-05")
+    check(not r3.get("ok") and "待确认" in str(r3.get("error")),
+          "历史待确认单不能成交（%s）" % r3.get("error"))
     store.sim_account_delete(aid)
 
 
-def test_approve_qty():
-    print("\n[人工改量必须是 100 股整数倍]")
-    aid = _mk("改量", 100000)
-    oid = store.sim_order_put({"account_id": aid, "as_of": "2026-01-05", "code": "600000",
-                               "side": "buy", "qty": 100, "ref_price": 10.0,
-                               "status": "pending_confirm", "need_human": 1})
-    check(not simtrade.approve(oid, {"qty": 150}).get("ok"), "150 股被拒")
-    check(not simtrade.approve(oid, {"qty": 0}).get("ok"), "0 股被拒")
-    check(not simtrade.approve(oid, {"qty": -100}).get("ok"), "负数被拒")
-    r = simtrade.approve(oid, {"qty": 300})
-    check(r.get("ok") and r["order"]["qty"] == 300, "300 股通过并落库")
-    store.sim_account_delete(aid)
+# ---------------------------------------------------------------- 模式
 
-
-# ---------------------------------------------------------------- 人工闸门
-
-def test_need_human():
-    print("\n[人工闸门：每条阈值都按「大于等于」判定，理由要全写出来]")
-    a = {"id": 0, "guards": {"max_order_pct": 10, "max_turnover_pct": 50,
-                             "first_build": True, "full_exit": False,
-                             "drawdown_pct": 8, "low_confidence": 0.5,
-                             "new_position": False}}
-    ctx = {"total": 1000000, "positions": 5, "drawdown_pct": 0, "turnover": 20,
-           "score_gap": 1.0, "as_of": "2026-01-05", "cur_codes": set()}
-    # 单笔正好 10% → 命中（>=）
-    need, why = simtrade._need_human(a, {"code": "600000", "side": "buy",
-                                         "qty": 1000, "ref_price": 100.0}, ctx)
-    check(need == 1 and "单笔" in why, "单笔正好 10%% 命中（%.0f）" % 100000)
-    need, _ = simtrade._need_human(a, {"code": "600000", "side": "buy",
-                                       "qty": 900, "ref_price": 100.0}, ctx)
-    check(need == 0, "单笔 9% 不命中")
-    # 换手
-    ctx2 = dict(ctx, turnover=50)
-    need, why = simtrade._need_human(a, {"code": "600000", "side": "buy",
-                                         "qty": 100, "ref_price": 10.0}, ctx2)
-    check(need == 1 and "换手" in why, "换手 50%% 命中")
-    # 空仓首次建仓
-    ctx3 = dict(ctx, positions=0)
-    need, why = simtrade._need_human(a, {"code": "600000", "side": "buy",
-                                         "qty": 100, "ref_price": 10.0}, ctx3)
-    check(need == 1 and "首次建仓" in why, "空仓建仓命中")
-    # 回撤
-    ctx4 = dict(ctx, drawdown_pct=-8.0)
-    need, why = simtrade._need_human(a, {"code": "600000", "side": "buy",
-                                         "qty": 100, "ref_price": 10.0}, ctx4)
-    check(need == 1 and "回撤" in why, "回撤正好 -8%% 命中")
-    # 置信度
-    ctx5 = dict(ctx, score_gap=0.4)
-    need, why = simtrade._need_human(a, {"code": "600000", "side": "buy",
-                                         "qty": 100, "ref_price": 10.0}, ctx5)
-    check(need == 1 and "分差" in why, "边界分差 0.4 < 0.5 命中")
-    # 多条同时命中：理由必须全写
-    ctx6 = dict(ctx, positions=0, drawdown_pct=-9.0, score_gap=0.1)
-    need, why = simtrade._need_human(a, {"code": "600000", "side": "buy",
-                                         "qty": 1000, "ref_price": 100.0}, ctx6)
-    check(need == 1 and why.count("；") >= 2,
-          "多条命中时理由全写（%d 条）" % (why.count("；") + 1))
-    # 阈值 0 = 关闭
-    b = {"id": 0, "guards": {"max_order_pct": 0, "max_turnover_pct": 0,
-                             "first_build": False, "full_exit": False,
-                             "drawdown_pct": 0, "low_confidence": 0,
-                             "new_position": False}}
-    need, _ = simtrade._need_human(b, {"code": "600000", "side": "buy",
-                                       "qty": 100000, "ref_price": 100.0},
-                                   dict(ctx, positions=0, drawdown_pct=-50))
-    check(need == 0, "阈值全 0 时永不抛给人")
-
-
-def test_auto_mode():
-    print("\n[三种模式：auto 全部放行、manual 全部待确认]")
-    aid = _mk("模式auto", 200000, "auto", guards={"max_order_pct": 1, "first_build": True})
-    a = store.sim_account_get(aid)
-    ctx = {"total": 200000, "positions": 0, "drawdown_pct": 0, "turnover": 10,
-           "score_gap": 1.0, "as_of": "2026-01-05", "cur_codes": set()}
-    o = simtrade._order_from_row(a, {"code": "600000", "name": "浦发", "delta": 100,
-                                     "price": 10.0, "weight": 5}, "2026-01-05", ctx,
-                                 {"picks": []})
-    check(o["status"] == "approved" and o["need_human"] == 0,
-          "auto 模式下 need_human 清零（状态 %s）" % o["status"])
-    store.sim_account_delete(aid)
+def test_mode_norm():
+    print("\n[只有一档自动：老模式值一律归一，委托一生成就 approved]")
     aid = _mk("模式manual", 200000, "manual")
     a = store.sim_account_get(aid)
+    check(a["auto_mode"] == "auto", "建账户传 manual 也落 auto（%s）" % a["auto_mode"])
+    simtrade.update({"id": aid, "auto_mode": "hybrid"})
+    check(store.sim_account_get(aid)["auto_mode"] == "auto",
+          "改成 hybrid 也归一成 auto")
     o = simtrade._order_from_row(a, {"code": "600000", "name": "浦发", "delta": 100,
-                                     "price": 10.0, "weight": 5}, "2026-01-05", ctx,
+                                     "price": 10.0, "weight": 5}, "2026-01-05",
                                  {"picks": []})
-    check(o["status"] == "pending_confirm" and o["need_human"] == 1,
-          "manual 模式全部待确认")
+    check(o["status"] == "approved", "委托一生成就是 approved（%s）" % o["status"])
+    check("need_human" not in o, "委托里不再有 need_human 字段")
+    store.sim_account_delete(aid)
+
+
+# ---------------------------------------------------------------- 跑一轮
+
+def test_plan_orders_approved():
+    print("\n[跑一轮：生成的委托全是 approved，不再有待确认]")
+    day = store.data_day()
+    if not day:
+        check(True, "没有行情数据，跳过")
+        return
+    aid = _mk("跑一轮", 300000)
+    # 只桩选股（真跑漏斗要几十秒，且结果随行情变），portfolio.target 与
+    # _order_from_row 必须走真的 —— 人机分工那套拆掉时改的正是这一段：
+    # _ctx 删了、_order_from_row 少了一个参数，桩掉它们等于什么都没测。
+    real = simtrade.pick_for
+    simtrade.pick_for = lambda a, as_of: {"ok": True, "picks": [
+        {"code": "600000", "name": "浦发银行", "score": 0.12, "rank": 1,
+         "industry": "银行", "close_real": 10.0, "close": 10.0},
+        {"code": "000001", "name": "平安银行", "score": 0.11, "rank": 2,
+         "industry": "银行", "close_real": 11.0, "close": 11.0}]}
+    try:
+        r = simtrade.plan(aid, as_of=day, force=True, record=False)
+    finally:
+        simtrade.pick_for = real
+    check(r.get("ok"), "跑一轮成功（%s）" % (r.get("error") or ""))
+    orders = r.get("orders") or []
+    check(len(orders) > 0, "生成了委托（%d 笔）" % len(orders))
+    check(all(o.get("status") == "approved" for o in orders),
+          "全部 approved（%s）" % sorted({o.get("status") for o in orders}))
+    check(all("need_human" not in o for o in orders), "委托里没有 need_human")
+    rows = store.sim_order_list(aid, limit=50)
+    check(not [o for o in rows if o["status"] == "pending_confirm"], "库里没有待确认单")
+    # 委托得对得上账户：串号会让 A 的单出现在 B 的账上
+    check(all(o["account_id"] == aid for o in rows), "委托都挂在这个账户上")
     store.sim_account_delete(aid)
 
 
@@ -536,9 +499,8 @@ def main():
     test_positions_cost()
     test_positions_until()
     test_state_machine()
-    test_approve_qty()
-    test_need_human()
-    test_auto_mode()
+    test_mode_norm()
+    test_plan_orders_approved()
     test_match_slippage()
     test_match_sell_first()
     test_match_cash_short()

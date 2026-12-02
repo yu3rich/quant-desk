@@ -7,15 +7,15 @@ QuantDesk · 模拟盘的 AI 复核
   simreview                   在**组合**层面，回答「在我的账户里，这笔单该不该下 / 这个仓该不该留」
 
 三个能力：
-  review_orders     下单复核：keep / drop，drop 的转人工确认而不是直接砍掉
+  review_orders     下单复核：keep / drop，drop 的直接撤掉那张买单（理由进 note 与决策档案）
   review_positions  持仓复查：hold / trim / exit，只作提示，不自动生成委托
   t0_hint           做T建议：A 股 T+1，只能「反 T」（先卖底仓、尾盘买回），只出建议
   deep_review       持仓深度体检：复用单股分析（多空辩论 + 五节报告），
                     结论按「负面 → 次日强制卖出」单向影响下单
 
 三条纪律：
-1. **LLM 说 drop 不等于自动否决**：转成 pending_confirm 抛给人。一次误判少买一只，
-   和「模型说买、LLM 说别买、系统直接不买」是两种完全不同的责任边界。
+1. **LLM 说 drop 就撤那张买单，不删单**：撤单会留在委托表里、note 写清理由，
+   事后能复盘「模型想买、AI 拦了」。不转人工确认 —— 模拟盘没有人机分工这一步。
 2. **只判断边界票**：Top1、排名最后一只、仓位最大的几只、已有异议的。
    全量判断的边际信息量低，成本却是线性的。
 3. **未配置就整段跳过**：返回 skipped，不报错、不阻塞主流程。模拟盘每轮都要跑，
@@ -126,9 +126,9 @@ def boundary_codes(picks: list[dict], orders: list[dict],
                  key=lambda x: -float(x.get("mv") or 0))
     for p in pos[:3]:
         add(p.get("code"))
-    # 已有 AI 异议的：订单上带过 human_reason 且来自 AI 的
+    # 已被 AI 判 drop 撤掉的买单：同一只票在别的轮次里也该重点看一眼
     for o in (orders or []):
-        if o.get("need_human") and "AI" in str(o.get("human_reason") or ""):
+        if "AI" in str(o.get("note") or ""):
             add(o.get("code"))
     return seen[:max(1, limit)]
 
@@ -168,7 +168,7 @@ def _ctx_payload(acct: dict, picks: list[dict], orders: list[dict],
                         "cash_pct": round(float(acct.get("cash") or 0) / tot * 100, 1) if tot else 0,
                         "positions": len(positions or []),
                         "drawdown_pct": round(float(acct.get("drawdown_pct") or 0), 2),
-                        "auto_mode": acct.get("auto_mode")},
+                        "auto_mode": "auto"},
             "style": {k: v for k, v in (acct.get("style") or {}).items()
                       if k in ("cap", "pe_band", "hold", "no_industry", "prefer_industry")},
             "industry_weight_pct": ind,

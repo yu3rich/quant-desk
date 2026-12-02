@@ -668,22 +668,21 @@
           <div>
             <h3>模拟账户 <span class="pill sim" id="simPill">模拟盘</span><i class="q" tabindex="0"
               role="button" data-tip-name="这一页在做什么"
-              data-tip="收盘后按每个账户自己的持股偏向跑一遍选股，生成委托；次日开盘价撮合，全程不接券商、不下真实委托。自动模式下系统自己拍；切到「命中阈值才确认」时，金额过大 / 首次建仓 / 清仓 / 回撤超限 / 模型边界分差过小的单子会抛给你。价格是后复权口径，收益率可用，金额不要跟真实账户直接比。"
+              data-tip="每个账户是一套独立的策略任务，可以并行跑多套参数、互不影响。收盘后按它自己的持股偏向跑一遍选股、生成委托，次日开盘价撮合，盘中按行情价格自动止损/止盈与做T —— 全程不接券商、不下真实委托，也不需要你确认任何一单。价格是后复权口径，收益率可用，金额不要跟真实账户直接比。"
               aria-label="说明">?</i></h3>
-            <p class="caption">收盘后生成委托 · 盘中撮合与做T · 自动 / 半自动 / 全人工三档</p>
+            <p class="caption">收盘后生成委托 · 盘中撮合、做T 与风控 · 全程自动，不需要人确认</p>
           </div>
           <div class="btn-row" style="margin:0">
             <button class="btn sec sm" id="btnSimNew">新建账户</button>
             <button class="btn sec sm" id="btnSimDel">删除</button>
             <button class="btn sec sm" id="btnSimIntraday"
-              data-tip="盘中手动跑一轮：撮合已批准委托 → 高位卖底仓做T → 回落买回。自动模式下调度器每 2 分钟自己跑，这个按钮是给你想看即时效果用的。">跑一轮盘中</button>
+              data-tip="盘中手动跑一轮：撮合委托 → 风控出场 → 高位卖底仓做T → 回落买回。调度器每 2 分钟自己跑，这个按钮是给你想看即时效果用的。">跑一轮盘中</button>
             <button class="btn sec sm" id="btnSimMatch">撮合</button>
             <button class="btn sm" id="btnSimPlan">跑一轮</button>
           </div>
         </div>
         <div class="tg-form">
           <label class="field"><span>账户</span><select id="simAcc"></select></label>
-          <label class="field"><span>自动模式</span><select id="simMode"></select></label>
           <label class="field"><span>运行状态</span>
             <select id="simStat">
               <option value="active">运行中</option>
@@ -698,6 +697,8 @@
             <input id="simNewCap" type="number" min="1000" step="10000" value="1000000"></label>
           <label class="field"><span>&nbsp;</span>
             <button class="btn sm" id="btnSimNewOk">创建（空仓起步）</button></label>
+          <p class="hint" style="flex:1 1 260px;margin:0 0 8px">每个账户是一套独立策略，
+            可以建多个并行跑、互不影响：同一批行情下用不同参数，直接比净值就知道哪套更好。</p>
         </div>
         <div class="kpis" id="simKpis"></div>
         <div class="sim-auto" id="simAuto">
@@ -709,27 +710,6 @@
             data-tip="暂停后不再自动下单（风控、做T、每日调仓全停），手动下单仍然可用。恢复后下一分钟接着跑。">暂停自动</button>
         </div>
         <div class="tg-sum" id="simSum">还没有模拟账户。点右上角「新建账户」，从纯现金起步。</div>
-      </div>
-
-      <!-- ===== 待确认委托（hybrid / manual 才有） ===== -->
-      <div class="card" id="simPendCard" hidden>
-        <div class="scr-table-head">
-          <div>
-            <h3>待确认委托 <span class="pill todo" id="simPendN">0</span><i class="q" tabindex="0"
-              role="button" data-tip-name="为什么要你确认"
-              data-tip="系统判不准的单子抛给你。批准后进入下一轮撮合；否决会连同原因写进决策档案，事后能检验「人工干预到底拦得对不对」。改量必须是 100 股整数倍。"
-              aria-label="说明">?</i></h3>
-            <p class="caption">批准进下一轮撮合 · 否决记进决策档案</p>
-          </div>
-          <div class="btn-row" style="margin:0">
-            <button class="btn sec sm" id="btnSimApproveAll">全部批准</button>
-          </div>
-        </div>
-        <div class="scroll"><table class="pool-table"><thead><tr>
-          <th>代码</th><th>名称</th><th>方向</th><th class="num">股数</th><th class="num">参考价</th>
-          <th class="num">金额</th><th>为什么要人看</th><th>操作</th>
-        </tr></thead><tbody id="simPendBody"></tbody></table></div>
-        <div class="empty" id="simPendEmpty">没有待确认的委托</div>
       </div>
 
       <!-- ===== 净值 ===== -->
@@ -869,7 +849,7 @@
         <div class="scr-table-head">
           <div>
             <h3>委托与成交</h3>
-            <p class="caption">六态状态机：待确认 → 已批准 → 已成交；另有否决 / 撤销 / 未成交过期</p>
+            <p class="caption">生成即已批准 → 按行情价成交；另有撤销 / 未成交过期</p>
           </div>
           <span class="hint" id="simOrdSum"></span>
         </div>
@@ -963,30 +943,9 @@
         <div class="sim-flags">
           <label><input type="checkbox" id="simT0Auto"> 盘中自动做T（每 2 分钟一轮，交易时段内）</label>
         </div>
-        <div class="sim-sec">人工闸门<span class="hint" style="display:inline;margin-left:8px">只在「命中阈值才确认」模式生效；全自动模式下这些单子直接放行，但会记下「若切模式会抛哪些」</span></div>
-        <div class="tg-form">
-          <label class="field"><span>单笔金额 ≥ %</span>
-            <input id="simGOrder" type="number" min="0" max="100" step="1" value="0" data-tip="占账户总资产的百分比。0 表示关闭。">
-          </label>
-          <label class="field"><span>单轮换手 ≥ %</span>
-            <input id="simGTurn" type="number" min="0" max="200" step="5" value="0" data-tip="0 表示关闭。">
-          </label>
-          <label class="field"><span>回撤 ≥ %</span>
-            <input id="simGDd" type="number" min="0" max="100" step="1" value="0" data-tip="账户从峰值回撤超过此值就抛给人。0 表示关闭。">
-          </label>
-          <label class="field"><span>边界分差 &lt;</span>
-            <input id="simGGap" type="number" min="0" max="100" step="0.1" value="0"
-              data-tip="Top1 与最后一只入选票的分数差。分差过小说明模型对边界不敏感，调仓更像在拟合噪音。0 表示关闭。">
-          </label>
-        </div>
-        <div class="sim-flags">
-          <label><input type="checkbox" id="simGFirst"> 空仓首次建仓抛给人</label>
-          <label><input type="checkbox" id="simGExit"> 清仓某只抛给人</label>
-          <label><input type="checkbox" id="simGNew"> 新开仓抛给人</label>
-        </div>
         <h3 class="sim-sec">AI 复核 <i class="q" tabindex="0" role="button"
           data-tip-name="AI 复核在做什么"
-          data-tip="只判断边界票：模型排名第一与最后一只、仓位最大的三只、已有异议的。全量判断的边际信息量低，成本却是线性的。结论说「不买」时转成待确认抛给你，不会直接删单——一次误判少买一只，和系统自己决定不买，是两种不同的责任边界。只复核买单：卖单是执行既定目标持仓，拦掉卖单的风险比拦买单大。"
+          data-tip="只判断边界票：模型排名第一与最后一只、仓位最大的三只、已有异议的。全量判断的边际信息量低，成本却是线性的。结论说「不买」时直接撤掉那张买单，理由写进委托备注与决策档案——撤单会留痕，事后能复盘「模型想买、AI 拦了」。只复核买单：卖单是执行既定目标持仓，拦掉卖单的风险比拦买单大。"
           aria-label="说明">?</i></h3>
         <div class="sim-flags">
           <label><input type="checkbox" id="simLlmCheck"> 下单复核（每轮跑，慢 1~2 分钟）</label>

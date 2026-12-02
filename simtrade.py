@@ -6,11 +6,14 @@ QuantDesk · 模拟账户自动交易（sim trade）
   「目标持仓」页只回答「现在该持有什么」，回答不了三件事：
     1) 真的按计划成交了吗？成交价多少？滑点吃掉多少？
     2) 三个不同风格的账户各跑一套约束，一个月后谁更好？
-    3) 哪些单子该让系统自己拍，哪些必须人来点一下？
+    3) 三个不同风格的账户各跑一套约束，一个月后谁更好？
 
-  这一层补的就是这三件事：账户状态 + T+1 撮合 + 人工干预闸门。
+  这一层补的就是这三件事：账户状态 + T+1 撮合 + 多套参数并行。
   策略代码仍然只有一份（screener → mlmodel → funnel → portfolio.target），
   所以模拟盘的成交和回测是同一套判断，不存在「两套逻辑对不上」。
+
+  这里没有「把单子抛给人确认」这一步：委托一生成就是 approved，下一次撮合
+  按真实行情价成交。多个账户 = 多套并行跑的独立策略任务，互不影响。
 
 与实盘账本的关系：
   · 不读不写 ledger_days / fills / orders / flows（那是用户手工记账）
@@ -80,7 +83,8 @@ STYLE_DEFAULT = {"no_industry": [],          # 禁配行业（如 ["银行","房
                  "hold": 10,                 # 持有期偏好（交易日），决定再平衡节奏
                  "funnel": {}}               # 追加的漏斗开关（如 {"st": True}）
 
-# 人工闸门：hybrid 模式下命中任意一条就抛给人
+# 人工闸门：已停用（模拟盘只按行情价格自己判断，不再把单子抛给人）。
+# 常量与字段保留只为读得懂老数据、老账户不炸；没有任何代码再读它做判定。
 GUARD_DEFAULT = {"max_order_pct": 0,      # 单笔金额占账户 % 超过就抛（0=关）
                  "max_turnover_pct": 0,   # 单轮换手 % 超过就抛（0=关）
                  "first_build": True,     # 从空仓首次建仓整批抛
@@ -89,7 +93,20 @@ GUARD_DEFAULT = {"max_order_pct": 0,      # 单笔金额占账户 % 超过就抛
                  "low_confidence": 0,     # Top1 与 TopN 边界分差 < 此值就抛（0=关）
                  "new_position": False}   # 新开仓（原来没有这只票）抛
 
-AUTO_MODES = {"auto": "全自动", "hybrid": "命中阈值才确认", "manual": "全部人工确认"}
+# 只有一档：自动。hybrid / manual 已删，老账户读回来会被 _norm_mode() 归一成 auto。
+AUTO_MODES = {"auto": "全自动（按行情价自动判断）"}
+
+
+def _norm_mode(v) -> str:
+    """把任何历史模式值归一到 auto。
+
+    不做「保留旧值」：保留的话，某个老账户的 hybrid 会在 _order_from_row 里
+    再走一遍已经不存在的分支，最后落成 pending_confirm —— 而页面上的待确认
+    队列已经删了，这些单会永远挂在那里没人看得见。
+    """
+    return "auto"
+
+
 CAP_BANDS = {"all": (0, 1e9), "large": (300, 1e9), "mid": (80, 300), "small": (0, 80)}
 CAP_LABEL = {"all": "不限", "large": "大盘（≥300亿）", "mid": "中盘（80-300亿）",
              "small": "小盘（<80亿）"}
@@ -97,9 +114,11 @@ PE_BANDS = {"all": None, "low": (0, 20), "mid": (20, 50), "high": (50, 1e9)}
 PE_LABEL = {"all": "不限", "low": "低估值（PE<20）", "mid": "中估值（20-50）",
             "high": "高估值（>50）"}
 
+# pending_confirm / rejected 只为读得懂历史数据：新单不会再落到这两个状态。
 ORDER_STATES = ("pending_confirm", "approved", "filled", "rejected", "cancelled", "expired")
-STATE_LABEL = {"pending_confirm": "待确认", "approved": "已批准", "filled": "已成交",
-               "rejected": "已否决", "cancelled": "已撤销", "expired": "未成交过期"}
+STATE_LABEL = {"pending_confirm": "待确认（历史遗留）", "approved": "已批准",
+               "filled": "已成交", "rejected": "已否决", "cancelled": "已撤销",
+               "expired": "未成交过期"}
 
 
 def _now() -> str:
@@ -245,7 +264,7 @@ def create(rec: dict) -> dict:
         return {"ok": False, "error": "初始资金必须大于 0"}
     body = {"name": str(rec.get("name") or "").strip() or ("账户%d" % (len(store.sim_account_list()) + 1)),
             "initial_capital": cap, "cash": cap,
-            "auto_mode": str(rec.get("auto_mode") or "auto"),
+            "auto_mode": _norm_mode(rec.get("auto_mode")),
             "status": "active",
             "params": _clamp_params({**d["params"],
                                      **{k: v for k, v in (rec.get("params") or {}).items()
@@ -255,8 +274,6 @@ def create(rec: dict) -> dict:
             "guards": {**d["guards"], **{k: v for k, v in (rec.get("guards") or {}).items()
                                          if k in GUARD_DEFAULT}},
             "note": str(rec.get("note") or "")}
-    if body["auto_mode"] not in AUTO_MODES:
-        return {"ok": False, "error": "未知的自动模式：%s" % body["auto_mode"]}
     if str(body["params"].get("source")) not in ("self", "rank"):
         return {"ok": False, "error": "未知的候选来源：%s" % body["params"].get("source")}
     try:
@@ -274,11 +291,11 @@ def update(patch: dict) -> dict:
     if not old:
         return {"ok": False, "error": "账户不存在"}
     body = {"id": aid}
-    for k in ("name", "auto_mode", "status", "note"):
+    for k in ("name", "status", "note"):
         if k in patch:
             body[k] = patch[k]
-    if str(body.get("auto_mode") or old["auto_mode"]) not in AUTO_MODES:
-        return {"ok": False, "error": "未知的自动模式：%s" % body.get("auto_mode")}
+    if "auto_mode" in patch:
+        body["auto_mode"] = _norm_mode(patch["auto_mode"])
     # 参数类字段做「合并」而不是替换：页面只发改动的那一项时，
     # 其余项必须保留，否则一次改单票上限就把权重方式重置成等权。
     for k, allowed in (("params", PARAM_DEFAULT), ("style", STYLE_DEFAULT),
@@ -443,7 +460,7 @@ def state(aid: int, date: str = "") -> dict:
     dd = (total / peak - 1) * 100 if peak > 0 else 0.0
     last = store.sim_nav_last(aid)
     day_pnl = total - _f(last.get("total")) if last else 0.0
-    return {"id": a["id"], "name": a["name"], "auto_mode": a["auto_mode"],
+    return {"id": a["id"], "name": a["name"], "auto_mode": _norm_mode(a.get("auto_mode")),
             "status": a["status"], "params": _params_of(a), "style": a["style"],
             "guards": a["guards"], "initial_capital": round(init, 2),
             "cash": round(cash, 2), "mv": round(mv, 2), "total": round(total, 2),
@@ -645,10 +662,8 @@ def _due(acct: dict, as_of: str) -> tuple[bool, str]:
 def plan(aid: int, as_of: str = "", force: bool = False, record: bool = True) -> dict:
     """生成一轮目标持仓与委托。
 
-    默认遵守持有期节奏（force=True 可跳过）。委托落库后状态由 auto_mode 决定：
-      auto    → approved（次日直接撮合）
-      hybrid  → 命中 guards 的 pending_confirm，其余 approved
-      manual  → 全部 pending_confirm
+    默认遵守持有期节奏（force=True 可跳过）。委托一律落成 approved，等下一次
+    撮合按真实价成交 —— 模拟盘只按行情价格自己判断，没有「先问人」这一步。
     """
     import portfolio
     a = store.sim_account_get(_i(aid))
@@ -678,7 +693,6 @@ def plan(aid: int, as_of: str = "", force: bool = False, record: bool = True) ->
                            save_plan=False)
     if not res.get("ok"):
         return {**res, "account": st, "as_of": as_of}
-    ctx = _ctx(a, st, res, picked, as_of)
     # 同一信号日重复跑：先把上一轮还没成交的单撤掉，避免「跑两次两倍仓」
     store.conn().execute(
         "UPDATE sim_order SET status='cancelled', note='同一信号日重新生成，旧委托撤销' "
@@ -687,15 +701,15 @@ def plan(aid: int, as_of: str = "", force: bool = False, record: bool = True) ->
     store.conn().commit()
     orders = []
     for row in (res.get("buys") or []) + (res.get("sells") or []):
-        o = _order_from_row(a, row, as_of, ctx, picked)
+        o = _order_from_row(a, row, as_of, picked)
         if not o:
             continue
         orders.append(o)
     # ---- AI 复核（可选，默认关）----
     # 只复核**买单**：卖单是执行既定目标持仓（减仓/清仓），LLM 拦卖单的风险
     # 比拦买单大得多 —— 该减的没减掉，风险是留在账上的。
-    # 结论为 drop 时**转人工确认**，不是直接删单：一次误判少买一只，
-    # 和「系统自己决定不买」是两种完全不同的责任边界。
+    # 判 drop 就直接撤掉这张买单，理由写进 note 与决策档案。不转人工：
+    # 模拟盘已经没有人机分工这一步，转成待确认只会变成一笔永远不成交的悬空单。
     llm_res: dict = {}
     if _llm_cfg(a).get("check"):
         try:
@@ -742,11 +756,9 @@ def plan(aid: int, as_of: str = "", force: bool = False, record: bool = True) ->
                                                        "turnover": res.get("turnover"),
                                                        "fee": res.get("fee")},
                                             "orders": [{"code": o["code"], "side": o["side"],
-                                                        "qty": o["qty"], "status": o["status"],
-                                                        "need_human": o["need_human"],
-                                                        "human_reason": o["human_reason"]}
+                                                        "qty": o["qty"], "status": o["status"]}
                                                        for o in orders],
-                                            "auto_mode": a.get("auto_mode"),
+                                            "auto_mode": "auto",
                                             "source": picked.get("source") or "self",
                                             "rank_as_of": picked.get("rank_as_of"),
                                             "llm": {k: v for k, v in llm_res.items()
@@ -755,31 +767,33 @@ def plan(aid: int, as_of: str = "", force: bool = False, record: bool = True) ->
                                                      if k != "items"} | {"items": deep_res.get("items") or {}}}})
     return {"ok": True, "as_of": as_of, "account": state(aid), "target": res,
             "picks": cand, "orders": orders, "picked": picked,
-            "need_human": sum(1 for o in orders if o["need_human"]),
-            "auto_mode": a.get("auto_mode"), "llm": llm_res, "deep": deep_res}
+            "auto_mode": "auto", "llm": llm_res, "deep": deep_res}
 
 
 def _apply_llm_drop(orders: list[dict], llm_res: dict) -> int:
-    """把 AI 判为 drop 的委托转成待确认，返回转了几笔。
+    """把 AI 判为 drop 的买单撤掉，返回撤了几笔。
 
-    **不删单**：删掉之后「为什么没买」在页面上就没有任何痕迹了，
-    事后复盘时既看不到模型想买、也看不到 AI 拦了 —— 那是审计黑洞。
-    转成待确认还有个好处：人可以直接批准，AI 的意见变成一次提醒而不是一道闸门。
+    撤单而不是删单：删掉之后「为什么没买」在页面上就没有任何痕迹了，事后复盘
+    既看不到模型想买、也看不到 AI 拦了 —— 那是审计黑洞。撤单会留在委托表里，
+    note 写清理由，决策档案里也有。
 
-    只处理 status 还不是 pending_confirm 的：已经是待确认的单不该被覆盖理由
-    （人工模式下的「全部确认」比 AI 的理由更优先，人已经在看了）。
+    不转「待确认」：模拟盘已没有人机分工，转过去只会变成一笔永远不成交、
+    也没人看得见的悬空单。
     """
     if not (llm_res.get("ok") and not llm_res.get("skipped")):
         return 0
     n = 0
     for o in orders:
-        v = (llm_res.get("items") or {}).get(o["code"]) or {}
-        if v.get("verdict") != "drop" or o.get("status") == "pending_confirm":
+        # 只撤还没成交的单：已成交的改状态会让成交记录与委托对不上，
+        # 已撤销的再撤一次会把原始理由覆盖掉（那正是复盘要看的东西）。
+        if o.get("status") != "approved":
             continue
-        note = "AI 复核建议不买：%s" % (v.get("reason") or "未给理由")
-        store.sim_order_update(o["id"], {"status": "pending_confirm", "need_human": 1,
-                                         "human_reason": note})
-        o["status"], o["need_human"], o["human_reason"] = "pending_confirm", 1, note
+        v = (llm_res.get("items") or {}).get(o["code"]) or {}
+        if v.get("verdict") != "drop":
+            continue
+        note = "AI 复核建议不买，已撤单：%s" % (v.get("reason") or "未给理由")
+        store.sim_order_update(o["id"], {"status": "cancelled", "note": note[:200]})
+        o["status"], o["note"] = "cancelled", note[:200]
         n += 1
     return n
 
@@ -818,7 +832,7 @@ def _apply_deep_sell(a: dict, verdicts: dict, orders: list[dict],
         o = {"account_id": a["id"], "as_of": as_of, "code": code,
              "name": p.get("name"), "side": "sell", "qty": _i(p.get("qty")),
              "ref_price": round(_f(p.get("price")), 3),
-             "status": "approved", "source": "deep", "need_human": 0,
+             "status": "approved", "source": "deep",
              "human_reason": "",
              "reason": "AI 深度体检判负面（置信度 %d%%）：%s"
                        % (_i(v.get("confidence")),
@@ -829,17 +843,12 @@ def _apply_deep_sell(a: dict, verdicts: dict, orders: list[dict],
     return {"ok": True, "added": added, "items": hits}
 
 
-def _ctx(a: dict, st: dict, res: dict, picked: dict, as_of: str) -> dict:
-    """人工闸门需要的上下文，一次算好传下去。"""
-    return {"total": _f(st.get("total")), "cash_pct": _f(st.get("cash_pct")),
-            "drawdown_pct": _f(st.get("drawdown_pct")),
-            "turnover": _f(res.get("turnover")),
-            "score_gap": _f(picked.get("score_gap")),
-            "positions": _i(st.get("positions")), "as_of": as_of,
-            "cur_codes": {p["code"] for p in positions_of(a["id"], as_of)}}
+def _order_from_row(a: dict, row: dict, as_of: str, picked: dict) -> dict | None:
+    """把组合层的差额行落成一条委托。
 
-
-def _order_from_row(a: dict, row: dict, as_of: str, ctx: dict, picked: dict) -> dict | None:
+    状态恒为 approved：模拟盘只按行情价格自己判断，没有「先问人」这一步。
+    委托生成后等下一次撮合按真实价成交（次日开盘价，或盘中价）。
+    """
     qty = abs(_i(row.get("delta")))
     if qty <= 0:
         return None
@@ -847,31 +856,13 @@ def _order_from_row(a: dict, row: dict, as_of: str, ctx: dict, picked: dict) -> 
     code = _code(row.get("code"))
     px = _f(row.get("price"))
     reason = _reason(row, side, picked)
-    need, why = _need_human(a, {"code": code, "side": side, "qty": qty,
-                                "ref_price": px, "name": row.get("name")}, ctx)
-    mode = str(a.get("auto_mode") or "auto")
-    hit_note = ""
-    if mode == "manual":
-        status = "pending_confirm"
-        need, why = 1, ("人工模式：全部确认" + ("；" + why if why else ""))
-    elif mode == "hybrid" and need:
-        status = "pending_confirm"
-    else:
-        # auto 模式：闸门判定不生效，need_human 必须清零。
-        # 但命中的理由要留下来 —— 用户切到 hybrid 之前想知道「会抛哪些」，
-        # 事后回看也需要知道「这笔单在别的模式下本来是要人确认的」。
-        status = "approved"
-        if need:
-            hit_note = "全自动放行（若切 hybrid 会抛：%s）" % why
-        need, why = 0, ""
     oid = store.sim_order_put({"account_id": a["id"], "as_of": as_of, "code": code,
                                "name": row.get("name") or "", "side": side, "qty": qty,
-                               "ref_price": px, "status": status, "source": "auto",
-                               "need_human": need, "human_reason": why, "reason": reason,
-                               "note": hit_note})
+                               "ref_price": px, "status": "approved", "source": "auto",
+                               "reason": reason})
     return {"id": oid, "code": code, "name": row.get("name") or "", "side": side,
-            "qty": qty, "ref_price": px, "status": status, "need_human": need,
-            "human_reason": why, "reason": reason}
+            "qty": qty, "ref_price": px, "status": "approved",
+            "reason": reason}
 
 
 def _reason(row: dict, side: str, picked: dict) -> str:
@@ -890,95 +881,6 @@ def _reason(row: dict, side: str, picked: dict) -> str:
     if rk:
         return "模型排名 #%d，减至目标权重 %.1f%%" % (_i(rk), w)
     return "本期未入选，降至目标权重 %.1f%%" % w
-
-
-def _need_human(a: dict, order: dict, ctx: dict) -> tuple[int, str]:
-    """hybrid 模式的闸门。命中任意一条就抛给人，并把命中的理由全写下来。
-
-    为什么理由要全写而不是只写第一条：人看到「单笔超限」可能直接批准，
-    但如果同时命中「回撤止损」，这两个信号的处置方向相反，只显示一条会误导。
-    """
-    g = {**GUARD_DEFAULT, **(a.get("guards") or {})}
-    reasons = []
-    amt = _f(order.get("qty")) * _f(order.get("ref_price"))
-    total = _f(ctx.get("total"))
-    pct = _f(g.get("max_order_pct"))
-    if pct > 0 and total > 0 and amt / total * 100 >= pct:
-        reasons.append("单笔 %.0f 元占 %.1f%% ≥ %.0f%%" % (amt, amt / total * 100, pct))
-    tp = _f(g.get("max_turnover_pct"))
-    if tp > 0 and _f(ctx.get("turnover")) >= tp:
-        reasons.append("本轮换手 %.1f%% ≥ %.0f%%" % (_f(ctx.get("turnover")), tp))
-    if g.get("first_build") and _i(ctx.get("positions")) == 0:
-        reasons.append("空仓首次建仓")
-    dd = _f(g.get("drawdown_pct"))
-    if dd > 0 and _f(ctx.get("drawdown_pct")) <= -dd:
-        reasons.append("账户回撤 %.1f%% ≤ -%.0f%%" % (_f(ctx.get("drawdown_pct")), dd))
-    if g.get("full_exit") and order.get("side") == "sell":
-        # 清仓判定：这次卖完之后该票持仓归零
-        if _i(order.get("qty")) >= _position_qty(a["id"], order.get("code"), ctx):
-            reasons.append("清仓 %s" % order.get("code"))
-    if g.get("new_position") and order.get("side") == "buy":
-        if _code(order.get("code")) not in (ctx.get("cur_codes") or set()):
-            reasons.append("新开仓 %s" % order.get("code"))
-    lc = _f(g.get("low_confidence"))
-    if lc > 0 and _f(ctx.get("score_gap")) < lc:
-        reasons.append("模型边界分差 %.3f < %.3f" % (_f(ctx.get("score_gap")), lc))
-    return (1 if reasons else 0), "；".join(reasons)
-
-
-def _position_qty(aid: int, code: str, ctx: dict) -> int:
-    for p in positions_of(aid, ctx.get("as_of") or ""):
-        if p["code"] == _code(code):
-            return int(p["qty"])
-    return 0
-
-
-def approve(oid: int, patch: dict | None = None) -> dict:
-    """人工批准。可同时改量（qty），改量必须是 100 股整数倍。"""
-    o = store.sim_order_get(_i(oid))
-    if not o:
-        return {"ok": False, "error": "委托不存在"}
-    if o["status"] != "pending_confirm":
-        return {"ok": False, "error": "只有「待确认」的委托能批准，当前是「%s」"
-                % STATE_LABEL.get(o["status"], o["status"])}
-    body = {"status": "approved", "decided": _now(),
-            "decided_by": str((patch or {}).get("by") or "人工"),
-            "need_human": 0}
-    q = (patch or {}).get("qty")
-    if q is not None:
-        q = _i(q)
-        if q <= 0:
-            return {"ok": False, "error": "数量必须大于 0"}
-        if q % 100:
-            return {"ok": False, "error": "数量必须是 100 股整数倍（当前 %d）" % q}
-        body["qty"] = q
-        body["note"] = "人工改量：%d → %d 股" % (o["qty"], q)
-    store.sim_order_update(_i(oid), body)
-    store.sim_decision_put({"account_id": o["account_id"], "as_of": o["as_of"],
-                            "kind": "approve",
-                            "payload": {"order_id": _i(oid), "code": o["code"],
-                                        "qty": body.get("qty") or o["qty"],
-                                        "human_reason": o.get("human_reason")}})
-    return {"ok": True, "order": store.sim_order_get(_i(oid))}
-
-
-def reject(oid: int, reason: str = "") -> dict:
-    o = store.sim_order_get(_i(oid))
-    if not o:
-        return {"ok": False, "error": "委托不存在"}
-    if o["status"] not in ("pending_confirm", "approved"):
-        return {"ok": False, "error": "当前状态「%s」不能否决"
-                % STATE_LABEL.get(o["status"], o["status"])}
-    store.sim_order_update(_i(oid), {"status": "rejected", "decided": _now(),
-                                     "decided_by": "人工",
-                                     "note": ("人工否决：" + reason) if reason else "人工否决"})
-    store.sim_decision_put({"account_id": o["account_id"], "as_of": o["as_of"],
-                            "kind": "reject",
-                            "payload": {"order_id": _i(oid), "code": o["code"],
-                                        "side": o["side"], "qty": o["qty"],
-                                        "reason": reason or "",
-                                        "human_reason": o.get("human_reason")}})
-    return {"ok": True, "order": store.sim_order_get(_i(oid))}
 
 
 # --------------------------------------------------------------------------
@@ -1196,8 +1098,10 @@ def fill_now(oid: int, qty: int, px: float, date: str = "",
     o = store.sim_order_get(_i(oid))
     if not o:
         return {"ok": False, "error": "委托不存在"}
-    if o["status"] not in ("approved", "pending_confirm"):
-        return {"ok": False, "error": "委托状态「%s」不能成交" % o["status"]}
+    if o["status"] != "approved":
+        # 用中文标签而不是原始状态码：这句会原样进前端 toast，看到「filled」不知道是什么
+        return {"ok": False, "error": "委托状态「%s」不能成交"
+                % STATE_LABEL.get(o["status"], o["status"])}
     date = str(date or dt.date.today().strftime("%Y-%m-%d"))[:10]
     qty = _i(qty)
     px = _f(px)
@@ -1277,11 +1181,9 @@ def auto_plan_all(as_of: str = "", force: bool = False) -> dict:
         out.append({"id": a["id"], "name": a.get("name"), "ok": r.get("ok"),
                     "skipped": r.get("skipped"), "error": r.get("error"),
                     "orders": len(r.get("orders") or []),
-                    "need_human": r.get("need_human") or 0,
                     "reason": r.get("reason") or ""})
     return {"ok": True, "accounts": out,
-            "planned": sum(1 for x in out if x["ok"] and not x["skipped"]),
-            "need_human": sum(x.get("need_human") or 0 for x in out)}
+            "planned": sum(1 for x in out if x["ok"] and not x["skipped"])}
 
 
 def auto_match_all(date: str = "") -> dict:
@@ -1315,7 +1217,6 @@ def overview(aid: int = 0) -> dict:
             break
     cur = cur or lst[0]
     aid = cur["id"]
-    pend = store.sim_order_list(aid, status="pending_confirm", limit=200)
     # 做T配对：页面要能回答「今天做T赚了还是亏了」「有没有卖了没买回」。
     # 从成交流水反推不出来 —— 买回失败的那笔卖出和普通减仓长得一模一样。
     today = dt.date.today().strftime("%Y-%m-%d")
@@ -1340,7 +1241,6 @@ def overview(aid: int = 0) -> dict:
         auto, risk = {}, []
     return {"ok": True, "accounts": lst, "current": cur,
             "positions": positions_of(aid),
-            "pending": pend,
             "orders": store.sim_order_list(aid, limit=120),
             "fills": store.sim_fill_list(aid, 120),
             "nav": store.sim_nav_list(aid, 400),

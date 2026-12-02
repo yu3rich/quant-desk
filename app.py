@@ -2049,7 +2049,7 @@ def plan_generate():
 
 @app.route("/api/sim/overview")
 def sim_overview():
-    """首屏一次性拿全：账户列表、当前账户、持仓、待确认、委托、成交、净值、决策。"""
+    """首屏一次性拿全：账户列表、当前账户、持仓、委托、成交、净值、决策。"""
     try:
         aid = int(request.args.get("aid") or 0)
         return jsonify(simtrade.overview(aid))
@@ -2086,23 +2086,6 @@ def sim_plan():
         return jsonify(simtrade.plan(int(b.get("id") or 0),
                                      as_of=str(b.get("as_of") or ""),
                                      force=bool(b.get("force"))))
-    except Exception as e:
-        return fail(e)
-
-
-@app.route("/api/sim/decide", methods=["POST"])
-def sim_decide():
-    """人工干预：approve（可改量）/ reject（记原因）。"""
-    try:
-        b = request.get_json(silent=True) or {}
-        act = str(b.get("action") or "approve")
-        oid = int(b.get("order_id") or 0)
-        if act == "approve":
-            return jsonify(simtrade.approve(oid, {"qty": b.get("qty"),
-                                                  "by": b.get("by") or "人工"}))
-        if act == "reject":
-            return jsonify(simtrade.reject(oid, str(b.get("reason") or "")))
-        return jsonify({"ok": False, "error": "未知 action：%s" % act})
     except Exception as e:
         return fail(e)
 

@@ -48,7 +48,7 @@ def _order(a: dict, code: str, name: str, side: str, qty: int, px: float,
     return store.sim_order_put({
         "account_id": a["id"], "as_of": today, "code": code, "name": name,
         "side": side, "qty": qty, "ref_price": round(px, 3),
-        "status": "approved", "source": source, "need_human": 0,
+        "status": "approved", "source": source,
         "reason": why})
 
 
@@ -364,12 +364,15 @@ def status(aid: int) -> dict:
         import simintraday
         phase = simintraday.phase()
         in_session = simintraday.in_session()
+        phase_label = simintraday.PHASE_LABEL.get(phase, "休市")
     except Exception:
-        phase, in_session = "", False
+        phase, in_session, phase_label = "", False, "休市"
     if str(a.get("status")) != "active":
         why = "账户已暂停（手动操作仍可用）"
     elif not in_session:
-        why = "非交易时段（%s），盘中风控与做T 在 9:25~15:00 自动运行" % (phase or "休市")
+        # phase 是 pre/am/noon/pm/tail/post 这类内部码，直接拼进句子会变成
+        # 「非交易时段（noon）」，用户读不懂 —— 这行是状态条正文，必须给人看。
+        why = "非交易时段（%s），盘中风控与做T 在 9:25~15:00 自动运行" % phase_label
     elif not p.get("risk_auto") and not p.get("t0_auto"):
         why = "风控与做T 都已关闭，只在每日调仓时动仓"
     elif due_why and not due:
@@ -381,7 +384,7 @@ def status(aid: int) -> dict:
         why = "运行中：每分钟检查风控与做T"
     return {"ok": True, "id": a["id"], "name": a.get("name"),
             "enabled": str(a.get("status")) == "active",
-            "auto_mode": a.get("auto_mode"), "in_session": in_session,
+            "auto_mode": "auto", "in_session": in_session,
             "phase": phase, "why": why,
             "due": due, "due_why": due_why,
             "params": {k: p.get(k) for k in ("risk_auto", "stop_loss", "take_profit",

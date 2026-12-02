@@ -2332,11 +2332,11 @@ th.num,td.num,.num{text-align:right}
   color:var(--ink2);cursor:pointer}
 .sim-flags input{width:14px;height:14px;margin:0;accent-color:var(--blue)}
 .sim-nav-chart{height:260px}
-/* 待确认行的操作按钮：批准/否决并排，不换行占两行高度 */
-.sim-act{display:flex;gap:8px;white-space:nowrap}
-.sim-act .btn{padding:2px 8px;font-size:var(--fs-1)}
-/* 理由列：闸门可能命中多条，全展开而不是截断——截断会让人只看第一条就批准 */
-.sim-why{max-width:280px;line-height:1.5;color:var(--ink2);font-size:var(--fs-1)}
+/* 理由列：可能有多条原因，全展开而不是截断——截断会让人只看第一条。
+   white-space 必须显式写 normal：全局 td 是 nowrap，nowrap 下 max-width 形同
+   虚设，长理由（风控出场、AI 撤单那种带数字的）会横向溢出压到右边的列上。 */
+.sim-why{max-width:280px;white-space:normal;overflow-wrap:anywhere;
+  line-height:1.5;color:var(--ink2);font-size:var(--fs-1)}
 .sim-why b{color:var(--amber);font-weight:600}
 /* 空仓/未运行时的提示条：比一行灰字更容易被看见，但不用整屏遮罩 */
 .sim-note{font-size:var(--fs-2);color:var(--ink2);line-height:1.8;padding:8px 12px;

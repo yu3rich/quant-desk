@@ -443,11 +443,10 @@ def _sim_cycle() -> None:
         rv = simauto.daily_review_all(wait_ids) if wait_ids else {"accounts": [], "sold": 0}
         import store
         store.log("scheduler",
-                  "模拟账户：撮合 %d 笔、未成交 %d 笔；%d 个账户生成委托、待确认 %d 笔；"
+                  "模拟账户：撮合 %d 笔、未成交 %d 笔；%d 个账户生成委托；"
                   "每日复查卖出 %d 笔"
                   % (m.get("filled") or 0, m.get("expired") or 0,
-                     p.get("planned") or 0, p.get("need_human") or 0,
-                     rv.get("sold") or 0),
+                     p.get("planned") or 0, rv.get("sold") or 0),
                   level="info", act="sim",
                   detail="；".join("%s：%s" % (x.get("name"),
                                               x.get("error") or ("%d 笔" % (x.get("orders") or 0)))

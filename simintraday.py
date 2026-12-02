@@ -92,6 +92,12 @@ def phase(now: dt.datetime | None = None) -> str:
     return "post"
 
 
+# phase() 的内部码 → 给人看的中文。放这里而不是前端：这几处「非交易时段（…）」
+# 是后端拼好的整句，前端再替换一遍就变成两处各改一半，迟早对不上。
+PHASE_LABEL = {"pre": "开盘前", "am": "上午盘", "noon": "午间休市",
+               "pm": "下午盘", "tail": "尾盘", "post": "已收盘"}
+
+
 def quotes_for(codes: list[str], today: str = "") -> tuple[dict, str]:
     """只刷关注的几十只票的实时价。返回 ({code: 快照}, 说明)。
 
@@ -156,7 +162,7 @@ def _new_order(a: dict, code: str, name: str, side: str, qty: int, px: float,
     return store.sim_order_put({
         "account_id": a["id"], "as_of": today, "code": code, "name": name,
         "side": side, "qty": qty, "ref_price": round(px, 3),
-        "status": "approved", "source": "t0", "need_human": 0,
+        "status": "approved", "source": "t0",
         "reason": why})
 
 
@@ -236,7 +242,7 @@ def tick(aid: int, now: dt.datetime | None = None) -> dict:
     """
     now = now or dt.datetime.now()
     if not in_session(now):
-        return {"ok": True, "skipped": True, "note": "非交易时段（%s）" % phase(now)}
+        return {"ok": True, "skipped": True, "note": "非交易时段（%s）" % PHASE_LABEL.get(phase(now), "休市")}
     a = store.sim_account_get(_i(aid))
     if not a:
         return {"ok": False, "error": "账户不存在"}
@@ -410,7 +416,7 @@ def run_all(now: dt.datetime | None = None) -> dict:
     """所有活跃账户跑一轮。一个账户失败不影响其它账户。"""
     now = now or dt.datetime.now()
     if not in_session(now):
-        return {"ok": True, "skipped": True, "note": "非交易时段（%s）" % phase(now)}
+        return {"ok": True, "skipped": True, "note": "非交易时段（%s）" % PHASE_LABEL.get(phase(now), "休市")}
     rows, errs = [], 0
     for a in store.sim_account_list():
         if str(a.get("status") or "active") != "active":

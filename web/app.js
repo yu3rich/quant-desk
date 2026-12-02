@@ -6912,11 +6912,10 @@ function simPaint(d) {
       $("#simSum").innerHTML = "<b>还没有模拟账户。</b>点右上角「新建账户」，从纯现金起步——" +
         "每个账户独立选股、独立持仓、独立净值，互不影响。";
     }
-    ["#simPendBody", "#simPosBody", "#simDecBody", "#simOrdBody",
+    ["#simPosBody", "#simDecBody", "#simOrdBody",
       "#simT0Body", "#simDeepBody", "#simRiskBody"].forEach((s) => {
       const el = $(s); if (el) el.innerHTML = "";
     });
-    if ($("#simPendCard")) $("#simPendCard").hidden = true;
     if ($("#simRiskCard")) $("#simRiskCard").hidden = true;
     // 没有账户时状态条不能留着上一个账户的「运行中」——那会让人以为系统还在
     // 自动跑，其实下面一条持仓都没有。
@@ -6925,13 +6924,6 @@ function simPaint(d) {
     return;
   }
   const labels = d.labels || {};
-  const modeSel = $("#simMode");
-  if (modeSel) {
-    const m = labels.auto_modes || {};
-    modeSel.innerHTML = Object.keys(m).map((k) => '<option value="' + k + '">' +
-      esc(m[k]) + "</option>").join("");
-    modeSel.value = cur.auto_mode;
-  }
   if ($("#simStat")) $("#simStat").value = cur.status;
   if ($("#simPill")) {
     $("#simPill").textContent = cur.status === "paused" ? "已暂停" : "模拟盘";
@@ -6939,7 +6931,6 @@ function simPaint(d) {
   }
   simKpis(cur, d.nav || []);
   simAuto(d.auto || {}, cur);
-  simPending(d.pending || []);
   simChart(d.nav || []);
   simPositions(cur, d.positions || []);
   simRisk(d.risk || []);
@@ -7026,31 +7017,6 @@ function simRisk(risk) {
     $("#simRiskSum").textContent = list.length
       ? ("今日 " + list.length + " 笔 · 已从持仓中扣除") : "";
   }
-}
-
-function simPending(pend) {
-  const card = $("#simPendCard");
-  if (!card) return;
-  card.hidden = !pend.length;
-  if ($("#simPendN")) $("#simPendN").textContent = String(pend.length);
-  const body = $("#simPendBody");
-  if (body) {
-    body.innerHTML = pend.map((o) => {
-      const amt = Number(o.qty) * Number(o.ref_price);
-      return "<tr><td><b>" + esc(o.code) + "</b></td><td>" + esc(o.name) + "</td>" +
-        '<td class="' + (o.side === "buy" ? "up" : "down") + '">' +
-        (o.side === "buy" ? "买入" : "卖出") + "</td>" +
-        '<td class="ta-r">' + numText(o.qty, 0) + "</td>" +
-        '<td class="ta-r">' + simNum(o.ref_price, 2) + "</td>" +
-        '<td class="ta-r">' + simMoney(amt) + "</td>" +
-        '<td class="sim-why">' + esc(o.human_reason || "—") + "</td>" +
-        '<td><div class="sim-act">' +
-        '<button class="btn sec sm" data-sim-approve="' + o.id + '">批准</button>' +
-        '<button class="btn sec sm" data-sim-reject="' + o.id + '">否决</button>' +
-        "</div></td></tr>";
-    }).join("");
-  }
-  if ($("#simPendEmpty")) $("#simPendEmpty").hidden = !!pend.length;
 }
 
 function simChart(nav) {
@@ -7263,9 +7229,6 @@ function simDecision(d) {
       simNum(tgt.turnover, 1) + "%</b> · 预计费用 <b>" + simMoney(tgt.fee) + "</b>" +
       (p.score_gap != null ? " · 边界分差 " + simNum(p.score_gap, 3) : "") +
       (sdTxt ? '<br><span class="hint">持股偏向：' + esc(sdTxt) + "</span>" : "") +
-      (p.auto_mode ? '<br><span class="hint">本轮按「' +
-        esc((d.labels && d.labels.auto_modes && d.labels.auto_modes[p.auto_mode]) ||
-          p.auto_mode) + "」生成委托</span>" : "") +
       (llmTxt ? "<br>" + llmTxt : "") +
       (mtxt ? "<br>" + mtxt : "");
   }
@@ -7314,7 +7277,6 @@ function simOrders(orders) {
 function simFillForm(cur, labels) {
   const p = cur.params || {};
   const st = cur.style || {};
-  const g = cur.guards || {};
   const set = (sel, v) => { const el = $(sel); if (el && v != null) el.value = v; };
   const chk = (sel, v) => { const el = $(sel); if (el) el.checked = !!v; };
   // 下拉选项按后端给的档位重建，避免前后端枚举漂移
@@ -7345,13 +7307,6 @@ function simFillForm(cur, labels) {
   set("#simTurn", Math.round((p.turnover_cap || 0.6) * 100));
   set("#simCashFloor", Math.round((p.cash_floor || 0.03) * 100));
   set("#simMinTrade", p.min_trade == null ? 2000 : p.min_trade);
-  set("#simGOrder", g.max_order_pct == null ? 0 : g.max_order_pct);
-  set("#simGTurn", g.max_turnover_pct == null ? 0 : g.max_turnover_pct);
-  set("#simGDd", g.drawdown_pct == null ? 0 : g.drawdown_pct);
-  set("#simGGap", g.low_confidence == null ? 0 : g.low_confidence);
-  chk("#simGFirst", g.first_build);
-  chk("#simGExit", g.full_exit);
-  chk("#simGNew", g.new_position);
   const ll = p.llm || {};
   chk("#simLlmCheck", ll.check);
   chk("#simLlmPos", ll.positions);
@@ -7385,8 +7340,8 @@ function simFillForm(cur, labels) {
   if ($("#simSum")) {
     $("#simSum").innerHTML = "<b>" + esc(cur.name) + "</b> · 建于 " +
       esc(String(cur.created || "").slice(0, 10)) + " · 初始 " + simMoney(cur.initial_capital) +
-      " · 当前模式「" + esc(((labels && labels.auto_modes) || {})[cur.auto_mode] || cur.auto_mode) +
-      "」。价格与成本为后复权口径，收益率可用，金额不要跟真实账户直接比。";
+      "。这是一套独立的策略任务，和别的账户并行跑、互不影响。" +
+      "价格与成本为后复权口径，收益率可用，金额不要跟真实账户直接比。";
   }
 }
 
@@ -7436,15 +7391,6 @@ function simFormNums() {
              t0: !!($("#simLlmT0") || {}).checked,
              deep: !!($("#simLlmDeep") || {}).checked,
              watch: !!($("#simLlmWatch") || {}).checked }
-    },
-    guards: {
-      max_order_pct: Math.max(0, num("#simGOrder", 0)),
-      max_turnover_pct: Math.max(0, num("#simGTurn", 0)),
-      drawdown_pct: Math.max(0, num("#simGDd", 0)),
-      low_confidence: Math.max(0, num("#simGGap", 0)),
-      first_build: !!($("#simGFirst") || {}).checked,
-      full_exit: !!($("#simGExit") || {}).checked,
-      new_position: !!($("#simGNew") || {}).checked
     }
   };
 }
@@ -7627,16 +7573,6 @@ async function simOpenReport(id, code) {
   await stkLoadReports();
 }
 
-async function simDecide(kind, oid, extra) {
-  const r = await api("/api/sim/decide", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: kind, order_id: Number(oid), ...(extra || {}) })
-  });
-  if (!r.ok) { toast(r.error || "操作失败", "err"); return; }
-  toast(kind === "approve" ? "已批准，等下一轮撮合" : "已否决，原因已记进决策档案", "ok");
-  await simLoad(SIM.aid);
-}
-
 async function simNew(btn) {
   const name = String(($("#simNewName") || {}).value || "").trim();
   const cap = Number(($("#simNewCap") || {}).value || 0);
@@ -7668,23 +7604,6 @@ async function simDel(btn) {
     toast("已删除「" + name + "」及其全部委托与净值", "ok");
     SIM.aid = 0;
     await simLoad();
-  });
-}
-
-async function simApproveAll(btn) {
-  const pend = (SIM.data && SIM.data.pending) || [];
-  if (!pend.length) { toast("没有待确认的委托", "warn"); return; }
-  await withBusy(btn, async () => {
-    let ok = 0, bad = 0;
-    for (const o of pend) {
-      const r = await api("/api/sim/decide", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "approve", order_id: o.id })
-      });
-      if (r.ok) ok++; else bad++;
-    }
-    toast("批准 " + ok + " 笔" + (bad ? ("，" + bad + " 笔失败") : ""), bad ? "warn" : "ok");
-    await simLoad(SIM.aid);
   });
 }
 
@@ -9310,32 +9229,18 @@ function bind() {
   });
   if ($("#btnSimNewOk")) $("#btnSimNewOk").addEventListener("click", (e) => simNew(e.currentTarget));
   if ($("#btnSimDel")) $("#btnSimDel").addEventListener("click", (e) => simDel(e.currentTarget));
-  if ($("#btnSimApproveAll")) $("#btnSimApproveAll").addEventListener("click",
-    (e) => simApproveAll(e.currentTarget));
-  // 模式和状态改完立刻落库：留着等「保存设置」的话，用户以为切了模式，
-  // 结果下一轮还是按旧模式生成委托 —— 这种「设置了没生效」最难查。
-  const simQuick = (sel, field, label) => {
-    if (!$(sel)) return;
-    $(sel).addEventListener("change", async (e) => {
-      if (!SIM.aid) return;
-      const v = e.currentTarget.value;
-      const r = await api("/api/sim/account", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "update", id: SIM.aid, [field]: v })
-      });
-      if (!r.ok) { toast(r.error || (label + "切换失败"), "err"); return; }
-      toast(label + "已切换", "ok");
-      await simLoad(SIM.aid);
+  // 运行状态改完立刻落库：留着等「保存设置」的话，用户以为暂停了，
+  // 结果下一分钟调度器照样下单 —— 这种「设置了没生效」最难查。
+  if ($("#simStat")) $("#simStat").addEventListener("change", async (e) => {
+    if (!SIM.aid) return;
+    const v = e.currentTarget.value;
+    const r = await api("/api/sim/account", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "update", id: SIM.aid, status: v })
     });
-  };
-  simQuick("#simMode", "auto_mode", "自动模式");
-  simQuick("#simStat", "status", "运行状态");
-  // 待确认行的批准 / 否决：行是动态渲染的，用事件委托而不是逐行绑定
-  document.addEventListener("click", (e) => {
-    const ap = e.target.closest("[data-sim-approve]");
-    if (ap) { simDecide("approve", ap.dataset.simApprove); return; }
-    const rj = e.target.closest("[data-sim-reject]");
-    if (rj) { simDecide("reject", rj.dataset.simReject, { reason: "人工否决" }); return; }
+    if (!r.ok) { toast(r.error || "运行状态切换失败", "err"); return; }
+    toast(v === "paused" ? "已暂停：不再自动下单，手动操作仍可用" : "已恢复自动运行", "ok");
+    await simLoad(SIM.aid);
   });
   if ($("#btnGateExp")) $("#btnGateExp").addEventListener("click", (e) => withBusy(e.currentTarget, gtExpLoad));
   // 选股页的空头辩护
