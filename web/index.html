@@ -1496,49 +1496,41 @@
               <button class="btn sec sm" id="btnRtLogout">退出登录</button>
             </div>
             <p class="note" id="rtCfgMsg"></p>
-            <details class="src-block">
-              <summary><span>自动刷新与收盘日结</span><small>盘中低频刷新 · 收盘日结一次</small></summary>
-              <div class="src-body">
-                <p class="caption">失败按 15/45/60 分钟退避 · 复用同一登录会话<i class="q" tabindex="0" role="button"
-                  data-tip-name="为什么默认 5 分钟"
-                  data-tip="emtl 不内置节流，东财网关也没有公开的频率上限，连续登录失败会把账号锁定。因此默认 5 分钟一次、复用同一登录会话，失败按 15/45/60 分钟退避而不是立刻重试。"
-                  aria-label="说明">?</i></p>
-                <div class="inline" style="margin-bottom:6px">
-                  <label class="chk"><input type="checkbox" id="rtAutoRefresh" checked> 交易时段自动刷新</label>
-                  <label>每 <select id="rtRefreshMin">
-                    <option value="1">1</option><option value="2">2</option>
-                    <option value="5" selected>5</option><option value="10">10</option>
-                    <option value="15">15</option><option value="30">30</option>
-                  </select> 分钟</label>
-                  <span class="hint" id="rtRefreshState">—</span>
-                </div>
-                <p class="note" id="rtRefreshMsg"></p>
-                <div class="inline" style="margin-top:10px">
-                  <label class="chk"><input type="checkbox" id="rtAutoSync"> 每个交易日收盘后日结</label>
-                  <input type="time" id="rtAutoTime" value="15:35">
-                  <span class="hint">补当天成交，留正式日快照</span>
-                </div>
-                <p class="note" id="rtAutoMsg"></p>
-              </div>
-            </details>
-            <details class="src-block">
-              <summary><span>历史数据回流</span><small>按月切片拉取成交 / 委托 / 流水</small></summary>
-              <div class="src-body">
-                <div class="inline" style="margin-bottom:8px">
-                  <label class="rt-date">起始<input type="date" id="rtHistFrom"></label>
-                  <label class="rt-date">截止<input type="date" id="rtHistTo"></label>
-                </div>
-                <div class="inline" style="margin-top:8px">
-                  <label class="chk"><input type="checkbox" id="rtHistTrades" checked> 成交</label>
-                  <label class="chk"><input type="checkbox" id="rtHistOrders" checked> 委托</label>
-                  <label class="chk"><input type="checkbox" id="rtHistFlows" checked> 流水</label>
-                  <button class="btn sm" id="btnRtPull">开始拉取</button>
-                  <button class="btn sec sm" id="btnRtProbe">字段诊断</button>
-                </div>
-                <p class="note" id="rtHistMsg">默认拉最近 12 个月。已经拉过的区间不会重复写入（按成交编号去重）。</p>
-                <pre class="rt-probe" id="rtProbeOut" hidden></pre>
-              </div>
-            </details>
+            <div class="src-title">自动刷新与收盘日结<small>盘中低频刷新 · 收盘日结一次</small></div>
+            <p class="caption">失败按 15/45/60 分钟退避 · 复用同一登录会话<i class="q" tabindex="0" role="button"
+              data-tip-name="为什么默认 5 分钟"
+              data-tip="emtl 不内置节流，东财网关也没有公开的频率上限，连续登录失败会把账号锁定。因此默认 5 分钟一次、复用同一登录会话，失败按 15/45/60 分钟退避而不是立刻重试。"
+              aria-label="说明">?</i></p>
+            <div class="inline" style="margin-bottom:6px">
+              <label class="chk"><input type="checkbox" id="rtAutoRefresh" checked> 交易时段自动刷新</label>
+              <label>每 <select id="rtRefreshMin">
+                <option value="1">1</option><option value="2">2</option>
+                <option value="5" selected>5</option><option value="10">10</option>
+                <option value="15">15</option><option value="30">30</option>
+              </select> 分钟</label>
+              <span class="hint" id="rtRefreshState">—</span>
+            </div>
+            <p class="note" id="rtRefreshMsg"></p>
+            <div class="inline" style="margin-top:10px">
+              <label class="chk"><input type="checkbox" id="rtAutoSync"> 每个交易日收盘后日结</label>
+              <input type="time" id="rtAutoTime" value="15:35">
+              <span class="hint">补当天成交，留正式日快照</span>
+            </div>
+            <p class="note" id="rtAutoMsg"></p>
+            <div class="src-title">历史数据回流<small>按月切片拉取成交 / 委托 / 流水</small></div>
+            <div class="inline" style="margin-bottom:8px">
+              <label class="rt-date">起始<input type="date" id="rtHistFrom"></label>
+              <label class="rt-date">截止<input type="date" id="rtHistTo"></label>
+            </div>
+            <div class="inline" style="margin-top:8px">
+              <label class="chk"><input type="checkbox" id="rtHistTrades" checked> 成交</label>
+              <label class="chk"><input type="checkbox" id="rtHistOrders" checked> 委托</label>
+              <label class="chk"><input type="checkbox" id="rtHistFlows" checked> 流水</label>
+              <button class="btn sm" id="btnRtPull">开始拉取</button>
+              <button class="btn sec sm" id="btnRtProbe">字段诊断</button>
+            </div>
+            <p class="note" id="rtHistMsg">默认拉最近 12 个月。已经拉过的区间不会重复写入（按成交编号去重）。</p>
+            <pre class="rt-probe" id="rtProbeOut" hidden></pre>
           </div>
           <div class="scr-form" id="acctQmt" hidden>
             <div class="field"><label for="acctQmtPath">QMT userdata_mini 路径</label>
@@ -1570,33 +1562,29 @@
         </div>
 
         <div class="card">
-          <details class="src-block" style="margin:0">
-            <summary><span>口径与能力边界</span><small>收益口径 / 费用 / 历史数据限制</small></summary>
-            <div class="src-body">
-              <dl class="set-doc">
-                <dt>资金曲线两个收益口径</dt>
-                <dd><b>总资产涨跌</b>含出入金；<b>剔除出入金</b>是逐日扣掉当日净转账后连乘（TWR）。转钱进来那天曲线会跳，别用总资产涨跌判断自己做得好不好。</dd>
-                <dt>净入金</dt>
-                <dd>资金流水里「银行转证券」为 +、「证券转银行」为 −。分红、利息算收益，<b>不算出入金</b>，否则收益率会被自己的分红低估。</dd>
-                <dt>真实费用 vs 估算</dt>
-                <dd>成交回报里带佣金/印花税/过户费时直接用真实值；只有委托没带回费用时才按 万2.5 / 最低5元 / 印花税 0.05% / 过户费 0.001% 估算，界面会标出「估算 N 笔」。</dd>
-                <dt>胜率 / 盈亏比</dt>
-                <dd>把所有成交按 FIFO 配对成「平仓笔」：每笔卖出配最早的买入成本，费用按份额摊薄。没卖出过的仓位不计入胜率。</dd>
-                <dt>撤单率 / 滑点</dt>
-                <dd>来自历史委托。撤单率 = 已撤 ÷ 总委托；滑点 = 成交均价相对委托价的不利偏差（买贵/卖便宜为正），只统计有成交的委托。</dd>
-                <dt>年化换手</dt>
-                <dd>成交额 ÷ 平均总资产 ÷ 样本天数 × 244。<b>样本不足 5 个交易日不外推</b>，否则三天的成交能算出几万百分比。</dd>
-              </dl>
-              <ul class="set-tips">
-                <li><b>历史要自己拉</b>：emtl 有 <code>query_history_trades</code> / <code>query_funds_flow</code>，但单次查询有条数上限，所以按月切片；<b>拉过一次就落盘</b>，以后只补增量。</li>
-                <li><b>成本价只有快照能给</b>：成交明细能算出成交流水，但券商摊薄后的成本价（含分红送转调整）只有当日持仓接口返回，所以每日快照仍然要留。</li>
-                <li><b>不碰真钱</b>：本模块只调用查询方法，<code>create_order</code> / <code>cancel_order</code> 从未被 import，界面上也没有下单按钮。</li>
-                <li><b>字段名靠别名匹配</b>：东财没公开这些接口的字段字典，解析用候选别名（Cjrq / Cjsl / Fse ...）。若出现「未识别字段」，点「字段诊断」能看到原始字段名，补一个别名即可。</li>
-                <li><b>分红送转仍不全</b>：资金流水能拿到现金分红与红利税，但<b>送转股</b>不产生现金流，只有持仓快照里的数量变化能反映。</li>
-                <li><b>仅供个人复盘</b>：不构成投资建议，也不验证任何策略的有效性。</li>
-              </ul>
-            </div>
-          </details>
+          <div class="src-title" style="margin-top:0">口径与能力边界<small>收益口径 / 费用 / 历史数据限制</small></div>
+          <dl class="set-doc">
+            <dt>资金曲线两个收益口径</dt>
+            <dd><b>总资产涨跌</b>含出入金；<b>剔除出入金</b>是逐日扣掉当日净转账后连乘（TWR）。转钱进来那天曲线会跳，别用总资产涨跌判断自己做得好不好。</dd>
+            <dt>净入金</dt>
+            <dd>资金流水里「银行转证券」为 +、「证券转银行」为 −。分红、利息算收益，<b>不算出入金</b>，否则收益率会被自己的分红低估。</dd>
+            <dt>真实费用 vs 估算</dt>
+            <dd>成交回报里带佣金/印花税/过户费时直接用真实值；只有委托没带回费用时才按 万2.5 / 最低5元 / 印花税 0.05% / 过户费 0.001% 估算，界面会标出「估算 N 笔」。</dd>
+            <dt>胜率 / 盈亏比</dt>
+            <dd>把所有成交按 FIFO 配对成「平仓笔」：每笔卖出配最早的买入成本，费用按份额摊薄。没卖出过的仓位不计入胜率。</dd>
+            <dt>撤单率 / 滑点</dt>
+            <dd>来自历史委托。撤单率 = 已撤 ÷ 总委托；滑点 = 成交均价相对委托价的不利偏差（买贵/卖便宜为正），只统计有成交的委托。</dd>
+            <dt>年化换手</dt>
+            <dd>成交额 ÷ 平均总资产 ÷ 样本天数 × 244。<b>样本不足 5 个交易日不外推</b>，否则三天的成交能算出几万百分比。</dd>
+          </dl>
+          <ul class="set-tips">
+            <li><b>历史要自己拉</b>：emtl 有 <code>query_history_trades</code> / <code>query_funds_flow</code>，但单次查询有条数上限，所以按月切片；<b>拉过一次就落盘</b>，以后只补增量。</li>
+            <li><b>成本价只有快照能给</b>：成交明细能算出成交流水，但券商摊薄后的成本价（含分红送转调整）只有当日持仓接口返回，所以每日快照仍然要留。</li>
+            <li><b>不碰真钱</b>：本模块只调用查询方法，<code>create_order</code> / <code>cancel_order</code> 从未被 import，界面上也没有下单按钮。</li>
+            <li><b>字段名靠别名匹配</b>：东财没公开这些接口的字段字典，解析用候选别名（Cjrq / Cjsl / Fse ...）。若出现「未识别字段」，点「字段诊断」能看到原始字段名，补一个别名即可。</li>
+            <li><b>分红送转仍不全</b>：资金流水能拿到现金分红与红利税，但<b>送转股</b>不产生现金流，只有持仓快照里的数量变化能反映。</li>
+            <li><b>仅供个人复盘</b>：不构成投资建议，也不验证任何策略的有效性。</li>
+          </ul>
         </div>
       </div>
 

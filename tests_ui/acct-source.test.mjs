@@ -291,3 +291,31 @@ test("读取失败：错误原文显示，不伪装成成功", async () => {
     close(ctx);
   }
 });
+
+test("自动刷新 / 历史回流 / 口径边界：直接展开，不再套折叠容器", () => {
+  const ctx = pageWith();
+  try {
+    const d = ctx.doc;
+    const titles = Array.from(d.querySelectorAll(".src-title"));
+    const has = (re) => titles.some((el) => re.test(el.textContent));
+    assert.ok(has(/自动刷新与收盘日结/), "自动刷新标题存在");
+    assert.ok(has(/历史数据回流/), "历史回流标题存在");
+    assert.ok(has(/口径与能力边界/), "口径边界标题存在");
+    assert.equal(titles.filter((el) => el.closest(".src-block")).length, 0,
+      "三块标题都不在折叠块里");
+    assert.equal(d.querySelector("#acctEmt").querySelectorAll("details").length, 0,
+      "东财配置内不再有 details");
+
+    const border = titles.find((el) => /口径与能力边界/.test(el.textContent));
+    assert.equal(border.closest(".card").querySelectorAll("details").length, 0,
+      "口径说明卡里也不再套一层折叠");
+
+    // 内容不用点开就在 DOM 里摆着
+    assert.ok(d.querySelector("#rtAutoRefresh"), "自动刷新开关直接可见");
+    assert.ok(d.querySelector("#btnRtPull"), "历史回流按钮直接可见");
+    assert.match(border.closest(".card").querySelector(".set-doc").textContent,
+      /资金曲线两个收益口径/);
+  } finally {
+    close(ctx);
+  }
+});

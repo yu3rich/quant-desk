@@ -996,6 +996,10 @@ button.codelink::after{content:" ⓘ";font-size:var(--fs-1);color:var(--ink3);fo
 .src-block[open] > summary::before{content:"▾"}
 .src-block > summary small{color:var(--ink3);font-weight:400;font-size:var(--fs-1);margin-left:auto}
 .src-body{padding:12px 12px 12px;border-top:1px solid var(--line2)}
+/* 账户来源下的说明块：标题 + 内容直接展开，不再套 details 折叠容器 */
+.src-title{font-size:var(--fs-2);font-weight:650;margin:16px 0 8px;padding:0 0 8px;
+  border-bottom:1px solid var(--line2)}
+.src-title small{color:var(--ink3);font-weight:400;font-size:var(--fs-1);margin-left:8px}
 
 /* ---------- 下载进度 ---------- */
 .chip.q{width:22px;height:22px;padding:0;display:inline-grid;place-items:center;border-radius:50%;
