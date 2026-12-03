@@ -138,6 +138,26 @@ def test_source_guard():
     check("scrLastRunDay() === todayStr()" not in js, "前端不再用自然日判今天选过")
 
 
+def test_quote_todo_gate():
+    """覆盖缺口类待办只在 17:45 之后提示（当天，不等第二天）。
+
+    盘中数据源还在补最后几只，催「重跑一次增量即可补齐」只会让人白跑一趟，
+    跑完缺口仍在又催一次。17:45 是系统认定「当天该有数据」的时点，提示挪到这里。
+    """
+    D = dt.datetime
+    check(pipeline._quote_todo_ready(D(2026, 12, 3, 9, 0)) is False, "09:00 不提示覆盖缺口")
+    check(pipeline._quote_todo_ready(D(2026, 12, 3, 15, 0)) is False, "收盘 15:00 也不提示")
+    check(pipeline._quote_todo_ready(D(2026, 12, 3, 17, 44)) is False, "17:44 仍不提示")
+    check(pipeline._quote_todo_ready(D(2026, 12, 3, 17, 45)) is True, "17:45 起提示（当天）")
+    check(pipeline._quote_todo_ready(D(2026, 12, 3, 21, 30)) is True, "晚上照常提示")
+    # 「行情落后」不走这条闸：昨晚没跑成时，早上是唯一的兜底
+    src = (__import__("pathlib").Path(__file__).resolve().parent / "pipeline.py").read_text(
+        encoding="utf-8")
+    check("if quote_stale and _quote_todo_ready" not in src,
+          "行情落后不受 17:45 限制（早上仍要提醒昨晚没跑成）")
+    check('"今天的行情还没入库' in src, "17:45 之后的落后文案要说「今天」")
+
+
 def main():
     test_expected_day()
     test_trade_lag()
@@ -145,6 +165,7 @@ def main():
     test_retrain_overdue()
     test_listing_fresh()
     test_industry_stale()
+    test_quote_todo_gate()
     test_source_guard()
     print("交易日判据：%d 通过 / %d 失败" % (OK[0], FAIL[0]))
     return 1 if FAIL[0] else 0

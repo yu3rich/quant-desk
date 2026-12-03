@@ -199,6 +199,22 @@ def _expected_day(now: dt.datetime | None = None) -> str:
     return "%s-%s-%s" % (d[:4], d[4:6], d[6:8])
 
 
+def _quote_todo_ready(now: dt.datetime | None = None) -> bool:
+    """行情类待办（覆盖缺口）的提示时点：17:45 之后。
+
+    17:45 之前 `_expected_day()` 还停在上一交易日 —— 按系统自己的口径，此刻
+    没有「该到没到」的数据，跑增量也拿不到当天日线（baostock 约 17:30 才入库）。
+    这时报出来的覆盖缺口只是数据源还在补最后几只，跑一次往往补不齐，却会让
+    待办一直挂着「重跑一次即可补齐」。所以覆盖类提示只在 17:45 之后出现：
+    当天提示，不用等到第二天早上。
+
+    「行情落后」（数据日比应到日旧）不受这条限制：那是昨晚真的没跑成，
+    早上提醒是唯一的兜底；压到 17:45 会让人拿隔两天的价格选一整天股。
+    """
+    now = now or dt.datetime.now()
+    return now.strftime("%H%M") >= DATA_READY_HM
+
+
 def _retrain_overdue(train_lag: int | None, train_age: int | None) -> bool:
     """模型「放太久没重训」按交易日算；日历不可用时才退回自然日兜底。
 
@@ -479,7 +495,7 @@ def freshness() -> dict:
                                 % (cal_state["to"], cal_state["days_left"])})
     if quote_stale:
         if quote_lag == 1 and _ymd(expected) == today:
-            text = "最新交易日行情还没入库（缓存到 %s），先做增量再重算截面" % latest
+            text = "今天的行情还没入库（缓存到 %s），先做增量再重算截面" % latest
         elif quote_lag == 1:
             text = ("行情落后 1 个交易日（缓存到 %s，应到 %s）：上次收盘后没跑成更新，"
                     "不补的话榜单和昨天一模一样" % (latest, expected))
@@ -489,7 +505,10 @@ def freshness() -> dict:
         actions.append({"key": "quote", "level": "warn", "auto": True, "text": text})
     # 数据日取的是「多数股票到齐」那天，所以总有一小撮票掉队却不影响判断。
     # 掉队的数量多到影响截面时（< 97%）要单独提示，否则选股样本会悄悄缩水。
-    if latest and not quote_stale and 0 < cover < 0.97:
+    # 但只在 17:45 之后提示：盘中数据源还在补最后几只，催了也补不齐 ——
+    # 早上跑一次 20 分钟、撞限流留下一批缺口，跑完立刻再催「重跑一次即可补齐」，
+    # 用户只会被赶着白跑第二趟（2026-12-03 就是这样连跑了两遍）。
+    if latest and not quote_stale and 0 < cover < 0.97 and _quote_todo_ready(now):
         try:
             miss = store.conn().execute(
                 "SELECT COUNT(*) FROM bar_meta WHERE last_date<>? AND last_date<>''",
@@ -775,7 +794,7 @@ def freshness() -> dict:
 
 
 def _wait_bulk(timeout: int = 1800, on_tick=None) -> dict:
-    """等增量行情跑完（bulkdata 是异步线程，pipeline 需要同步语义）。
+    """等行情增量跑完（bulkdata 是异步线程，pipeline 需要同步语义）。
 
     超时不等于完成：bulkdata 可能还在逐只写库。此时必须明确返回 running=True，
     调用方跳过后续快照/训练集，避免在一半新、一半旧的行情上算截面。
@@ -803,7 +822,7 @@ def _wait_bulk(timeout: int = 1800, on_tick=None) -> dict:
     st = bulkdata.status()
     return {"ok": False, "running": bool(st.get("running")),
             "done": st.get("done"), "total": st.get("total"),
-            "error": "增量行情超过 %d 秒仍未结束（%s/%s），已跳过后续快照与训练集"
+            "error": "行情增量超过 %d 秒仍未结束（%s/%s），已跳过后续快照与训练集"
                      % (timeout, st.get("done") or 0, st.get("total") or 0)}
 
 
@@ -844,7 +863,7 @@ def run(level: str = "auto", quote: bool = False, workers: int | None = None,
     """执行流水线，并把本次运行落进 store.runs（数据中枢统一更新记录）。
 
     level: quick=只重算快照 / full=快照+训练集+模型 / auto=行情+快照+训练集（不自动重训模型）
-    quote: 是否先做增量行情（auto 下若行情过期会自动打开）
+    quote: 是否先做行情增量（auto 下若行情过期会自动打开）
     trigger: manual / scheduled / shortcut，记录触发来源
     only: 显式选段 ["quote","snapshot","dataset","model"]，给了就忽略 level/auto 判断
     """
@@ -921,7 +940,7 @@ def run(level: str = "auto", quote: bool = False, workers: int | None = None,
                     s["pct"] = max(0.0, min(1.0, float(pct)))
 
         # 本次实际会跑几段，决定进度分母（用户点「更新到最新」时最关心还剩几步）。
-        # 行情分支最多带 6 个子步骤（名单/上市名单/实时快照/估值/资金流/增量行情），
+        # 行情分支最多带 6 个子步骤（名单/上市名单/实时快照/估值/资金流/行情增量），
         # 其中估值和资金流要看配置是否启用 —— 事先尽量数准，数不准时 _mark 会兜底。
         _quote_steps = 0
         if quote:
@@ -938,7 +957,7 @@ def run(level: str = "auto", quote: bool = False, workers: int | None = None,
                 _quote_steps += 1                  # 资金流
             except Exception:
                 pass
-            _quote_steps += 1                      # 增量行情
+            _quote_steps += 1                      # 行情增量
         _total = _quote_steps + (1 if do_snap else 0) + (1 if do_ds else 0) + (1 if do_train else 0)
         if _total <= 0:
             _total = 1
@@ -1006,20 +1025,22 @@ def run(level: str = "auto", quote: bool = False, workers: int | None = None,
             import bulkdata
             r = bulkdata.start("incremental", None, "all", workers, log=False)
             if not r.get("ok"):
-                steps.append({"name": "增量行情", "ok": False, "detail": r.get("error", "")})
+                steps.append({"name": "行情增量", "ok": False, "detail": r.get("error", "")})
             else:
-                _mark("quote", "增量行情", _total)
+                _mark("quote", "行情增量", _total)
 
                 def _tick(st):
                     d, t = int(st.get("done") or 0), int(st.get("total") or 0)
+                    # bulkdata.status() 里的 "ok" 是接口成功标志（恒 True），
+                    # 成功只数在 "ok_count"。取错字段会在状态灯里写成「成功 True」。
                     _progress("%d / %d 只 · 成功 %s · 跳过 %s · 失败 %s"
-                              % (d, t, st.get("ok") or 0, st.get("skip") or 0,
+                              % (d, t, st.get("ok_count") or 0, st.get("skip") or 0,
                                  st.get("fail") or 0),
                               (d / t) if t else None)
 
                 st = _wait_bulk(on_tick=_tick)
                 detail = "更新 %s 只，失败 %s 只，缓存共 %s 只" \
-                         % (st.get("ok") or 0, st.get("fail", ""), st.get("cached_total", ""))
+                         % (st.get("ok_count") or 0, st.get("fail", ""), st.get("cached_total", ""))
                 # rows=0 说明本轮没下载到新行（行情源没出当天日线、或已是最新），
                 # 此时把「对账后确认已到最新」的只数说出来，否则「更新 0 只」像没干活
                 if not st.get("rows") and st.get("fresh"):
@@ -1038,14 +1059,14 @@ def run(level: str = "auto", quote: bool = False, workers: int | None = None,
                     detail = "baostock 登录被限流（黑名单用户）· " + detail
                 err = st.get("error") or ""
                 quote_failed = bool(err)
-                steps.append({"name": "增量行情", "ok": not err,
+                steps.append({"name": "行情增量", "ok": not err,
                               "detail": (err or detail)})
 
         # 行情还在写库时绝不能往下算截面：让本次流水线以失败结束，
         # 前端会显示增量超时，用户可等它跑完再点「更新到最新」。
         if quote_failed:
             after = freshness()
-            msg = next((s.get("detail", "") for s in steps if not s.get("ok") and not s.get("soft")), "增量行情未完成")
+            msg = next((s.get("detail", "") for s in steps if not s.get("ok") and not s.get("soft")), "行情增量未完成")
             store.run_finish(rid, False, steps, data_day=after.get("as_of", ""), error=msg)
             return {"ok": False, "level": level, "quote": quote, "steps": steps,
                     "before": before, "after": after, "error": msg}

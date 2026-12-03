@@ -260,7 +260,7 @@ def _shortcut(kind: str, name: str, fn, data_day: str = ""):
     """各页快捷单步操作：执行并把结果落进 store.runs（数据中枢统一更新记录）。
 
     流水线整段更新由 pipeline.run 自己落库；这里只记各页按钮触发的单步，
-    trigger=shortcut 与流水线/定时任务区分开。异步任务（增量行情/行业）在各自
+    trigger=shortcut 与流水线/定时任务区分开。异步任务（行情增量/行业）在各自
     模块的完成点落库，不走这个同步包装。
     """
     import store
@@ -962,7 +962,7 @@ def screen_freshness():
 @app.route("/api/screen/pipeline", methods=["POST"])
 def screen_pipeline():
     """一键更新流水线。level=auto（按需）/ quick（只重算快照）/ full（全套）。
-    quote=true 时先做增量行情；全程后台跑，前端轮询 freshness 看进度。"""
+    quote=true 时先做行情增量；全程后台跑，前端轮询 freshness 看进度。"""
     try:
         b = request.get_json(silent=True) or {}
         level = str(b.get("level") or "auto")
@@ -1197,6 +1197,9 @@ def tasks_status():
     用户得满屏找「现在到底在跑什么」。这里统一成一组 {name, done, total, pct}，
     顶栏只显示一条总进度，悬停看明细。
 
+    一条真实任务只报一行：流水线内部调 bulkdata 时两处都 running，那是同一次
+    下载，不能各算一条（否则总进度被重复加权，悬停里还并排两条一样的进度条）。
+
     返回：
       running  是否有任何任务在跑
       tasks    正在跑的任务列表（含进度与文案）
@@ -1206,18 +1209,34 @@ def tasks_status():
     try:
         tasks = []
 
+        # 流水线现在跑到哪一段：它跑「行情增量」时，bulkdata 的 done/total/pct
+        # 已经被透传成这一段的进度（见 pipeline._wait_bulk 的 on_tick），两处
+        # 同时 running 说的是同一件事。各报一条的后果是状态灯里并排两条进度条、
+        # 详情一字不差，名字还一个叫「行情增量」一个叫「增量行情」—— 用户会以为
+        # 排了两个更新任务。这里只留流水线那条（它带「第 6/6 步」，信息更全）。
+        pipe_step = {}
+        try:
+            import pipeline as _pipe_probe
+            if (_pipe_probe.RUN or {}).get("running"):
+                pipe_step = (_pipe_probe.RUN or {}).get("step") or {}
+        except Exception:
+            pipe_step = {}
+        pipe_on_quote = bool(pipe_step.get("key") == "quote")
+
         # 1) 行情增量（bulkdata）：最慢的一段，进度最值得看
         try:
             import bulkdata
             st = bulkdata.status() or {}
-            if st.get("running"):
+            if st.get("running") and not pipe_on_quote:
                 d, t = int(st.get("done") or 0), int(st.get("total") or 0)
                 tasks.append({
                     "key": "quote", "name": "行情增量",
                     "done": d, "total": t,
                     "pct": (d / t) if t else None,
+                    # "ok" 是 bulkdata.status() 的接口成功标志（恒 True），
+                    # 成功只数在 "ok_count" —— 取错会写成「成功 True · 跳过 0」。
                     "detail": ("%d / %d 只 · 成功 %s · 跳过 %s · 失败 %s"
-                               % (d, t, st.get("ok") or 0, st.get("skip") or 0, st.get("fail") or 0)),
+                               % (d, t, st.get("ok_count") or 0, st.get("skip") or 0, st.get("fail") or 0)),
                 })
         except Exception:
             pass

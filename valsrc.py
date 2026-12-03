@@ -447,6 +447,22 @@ _TX_URL = "https://qt.gtimg.cn/q="
 _TX_HEAD = {"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"}
 
 
+def _tx_row(f: list[str]) -> dict | None:
+    """腾讯批量行情的一行（"~" 分隔）→ 估值行；字段不够就返回 None。"""
+    if len(f) < 50:
+        return None
+    code = str(f[2] or "")
+    if len(code) != 6:
+        return None
+    day = str(f[30] or "")[:8]
+    circ, tot = _f(f[44]), _f(f[45])       # 亿元
+    return _row(code, date=day, name=f[1],
+                price=_f(f[3]), pe=None, pe_ttm=_f(f[39]), pb=_f(f[46]),
+                total_mv=(tot * 10000 if tot else None),   # 亿 → 万元
+                circ_mv=(circ * 10000 if circ else None),
+                turnover=_f(f[38]), vr=_f(f[49]))
+
+
 def _tx_batch(codes: list[str]) -> list[dict]:
     import spot
     keys = [spot._prefix(c) + c for c in codes]      # _prefix 只给 sh/sz/bj，不拼代码
@@ -456,44 +472,54 @@ def _tx_batch(codes: list[str]) -> list[dict]:
     for line in r.text.split(";"):
         if "~" not in line:
             continue
-        f = line.split("~")
-        if len(f) < 50:
-            continue
-        code = str(f[2] or "")
-        if len(code) != 6:
-            continue
-        day = str(f[30] or "")[:8]
-        circ, tot = _f(f[44]), _f(f[45])       # 亿元
-        out.append(_row(code, date=day, name=f[1],
-                        price=_f(f[3]), pe=None, pe_ttm=_f(f[39]), pb=_f(f[46]),
-                        total_mv=(tot * 10000 if tot else None),   # 亿 → 万元
-                        circ_mv=(circ * 10000 if circ else None),
-                        turnover=_f(f[38]), vr=_f(f[49])))
+        row = _tx_row(line.split("~"))
+        if row:
+            out.append(row)
     return out
 
 
 def _src_tx(date: str) -> dict:
     t0 = time.time()
     import store
+    import spot
     codes = store.cached_codes()
     if not codes:
         raise RuntimeError("本地还没有股票池，先预热行情")
-    chunks = [codes[i:i + 60] for i in range(0, len(codes), 60)]
+    # 管线里「实时快照」刚用同一个接口（qt.gtimg.cn、每批 60 只）抓过全市场，
+    # 同一份响应里就带着 PE/PB/市值/换手/量比。再抓一遍等于把近百个请求打两遍、
+    # 多占一份限流额度。能复用就复用，只补缓存里没有的那几只（多为退市残留）。
+    raw = spot.recent_raw(240)
     rows, day, fails = [], "", 0
-    with cf.ThreadPoolExecutor(4) as ex:
-        for got in ex.map(_tx_batch, chunks):
-            if got:
-                rows.extend(got)
-                for r in got:
-                    if r.get("trade_date"):
-                        day = max(day, r["trade_date"])
-            else:
-                fails += 1
+    for c in codes:
+        f = raw.get(c)
+        if not f:
+            continue
+        row = _tx_row(f)
+        if row:
+            rows.append(row)
+            if row.get("trade_date"):
+                day = max(day, row["trade_date"])
+    todo = [c for c in codes if c not in raw]
+    chunks = [todo[i:i + 60] for i in range(0, len(todo), 60)]
+    if chunks:
+        with cf.ThreadPoolExecutor(4) as ex:
+            for got in ex.map(_tx_batch, chunks):
+                if got:
+                    rows.extend(got)
+                    for r in got:
+                        if r.get("trade_date"):
+                            day = max(day, r["trade_date"])
+                else:
+                    fails += 1
     if not rows:
         raise RuntimeError("腾讯行情返回空（可能被限流）")
+    reuse = len(codes) - len(todo)
+    note = ("复用实时快照同一次抓取 %d 只" % reuse) if reuse else ""
+    if chunks:
+        note += ("，" if note else "") + "%d 批%s" % (
+            len(chunks), "，%d 批空" % fails if fails else "")
     return {"ok": True, "date": day or date, "rows": rows,
-            "note": "%d 批%s" % (len(chunks), "，%d 批空" % fails if fails else ""),
-            "ms": int((time.time() - t0) * 1000)}
+            "note": note, "ms": int((time.time() - t0) * 1000)}
 
 
 # ---------------------------------------------------------------- 新浪（纯行情兜底）

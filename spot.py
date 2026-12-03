@@ -35,6 +35,12 @@ FIELDS = ["code", "name", "price", "pct", "prev_close", "open", "high", "low",
           "volume", "amount", "turnover", "time"]
 HEADERS = {"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"}
 
+# 最近一次 refresh() 抓到的原始字段（code → 腾讯 "~" 分隔数组）。
+# 同一份响应里既有行情也有 PE/PB/市值/换手/量比，而管线里「实时快照」与
+# 「全市场估值」前后脚跑、都用 qt.gtimg.cn 每批 60 只 —— 各抓一遍等于把近百个
+# 请求打两遍，还多占一份限流额度。这里留一份短时缓存给估值复用（见 recent_raw）。
+_RAW: dict = {"at": 0.0, "by": {}}
+
 
 def _prefix(code: str) -> str:
     from bulkdata import market_kind
@@ -46,7 +52,8 @@ def _chunks(seq: list, n: int):
         yield seq[i:i + n]
 
 
-def _fetch_chunk(keys: list[str]) -> dict[str, dict]:
+def _fetch_chunk(keys: list[str], keep: bool = False) -> dict[str, dict]:
+    """抓一批（≤60 只）腾讯行情。keep=True 时把原始字段留在 _RAW 里给估值复用。"""
     url = "https://qt.gtimg.cn/q=" + ",".join(keys)
     r = __import__("requests").get(url, headers=HEADERS, timeout=10)
     txt = r.content.decode("gbk", errors="ignore")
@@ -58,9 +65,11 @@ def _fetch_chunk(keys: list[str]) -> dict[str, dict]:
         try:
             _, val = seg.split("=", 1)
             p = val.strip().strip('"').split("~")
+            code = p[2].strip() if len(p) > 2 else ""
+            if len(code) == 6 and keep and len(p) >= 39:
+                _RAW["by"][code] = p
             if len(p) < 39:
                 continue
-            code = p[2].strip()
             if len(code) != 6:
                 continue
             out[code] = {
@@ -92,9 +101,11 @@ def refresh(codes: list[str] | None = None, workers: int = 4, merge: bool = Fals
     if not keys:
         return {"ok": False, "error": "没有可刷新的股票代码"}
     got: dict[str, dict] = {}
+    # 每轮重新累积，避免上一轮的残行混进本轮估值（本轮失败时 at 不更新，缓存自然失效）
+    _RAW["by"] = {}
     try:
         with cf.ThreadPoolExecutor(max_workers=max(1, int(workers))) as ex:
-            futs = [ex.submit(_fetch_chunk, ch) for ch in _chunks(keys, 60)]
+            futs = [ex.submit(_fetch_chunk, ch, True) for ch in _chunks(keys, 60)]
             for fu in cf.as_completed(futs):
                 try:
                     got.update(fu.result())
@@ -123,9 +134,21 @@ def refresh(codes: list[str] | None = None, workers: int = 4, merge: bool = Fals
     tmp_meta.write_text(json.dumps({"updated": now, "count": len(rows),
                                     "source": "腾讯行情"}, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp_meta, SPOT_META)
+    _RAW["at"] = time.time()      # 这份原始字段从现在起可被估值复用（见 recent_raw）
     return {"ok": True, "count": len(rows), "updated": now,
             "up": sum(1 for r in rows if _f(r["pct"]) > 0),
             "down": sum(1 for r in rows if _f(r["pct"]) < 0)}
+
+
+def recent_raw(ttl: float = 240) -> dict[str, list[str]]:
+    """最近一次 refresh() 的原始字段（code → 腾讯 "~" 数组）；过期或没抓过返回空。
+
+    给「全市场估值」复用：同一份响应里就有 PE/PB/市值/换手/量比，没必要为同一批
+    5600 只再打近百个请求。返回副本，调用方改不到缓存。
+    """
+    if not _RAW["by"] or (time.time() - float(_RAW["at"] or 0)) > ttl:
+        return {}
+    return dict(_RAW["by"])
 
 
 def _f(v):

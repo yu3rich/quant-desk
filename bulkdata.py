@@ -962,7 +962,7 @@ def _run(codes: list[str], mode: str, workers: int = 1):
             if not err and nfail:
                 err = "行情更新未全部成功：%d 只失败（详见运行日志的失败原因）" % nfail
             store.run_log("quote", okf,
-                          steps=[{"name": "增量行情", "ok": okf, "ms": ms, "detail": detail}],
+                          steps=[{"name": "行情增量", "ok": okf, "ms": ms, "detail": detail}],
                           trigger="shortcut", error=err, ms=ms)
         except Exception:
             pass
