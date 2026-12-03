@@ -42,10 +42,6 @@ DEFAULT = {
     "quote": True,            # 顺带做行情增量，否则快照建在旧数据上
     "level": "auto",          # auto = 按 freshness 决定做哪几段
     "window_min": 240,        # 错过时刻 4 小时内仍补跑（晚开机也不至于当天没数据）
-    # 盘中执行：交易时段内每隔这么多秒跑一轮模拟账户（撮合待成交单 + 做T）。
-    # 0 = 关闭。默认 120 秒：做T 要抓当日区间的高低位，5 分钟一次会错过拐点；
-    # 而每轮只刷持仓那十几只票的快照，成本远小于全市场刷新。
-    "sim_intraday_sec": 120,
     "last": None,
 }
 
@@ -63,13 +59,6 @@ _VAL_TTL = 60
 _VAL: dict = {"at": 0.0, "can": False}
 _val_running = False
 _PRUNE_DAY = {"day": ""}          # 系统日志每天清一次（保留 30 天 / 5 万条）
-# 盘中执行：每 30 秒醒一次，但真正跑一轮的间隔由 cfg.sim_intraday_sec 控制。
-# running 防止「上一轮还在刷行情，下一轮又进来」把腾讯接口打成并发风暴。
-_INTRADAY = {"last": 0.0, "running": False, "at": "", "note": ""}
-# 收盘结算与深度体检都是「每天一次」，用日期当幂等键，
-# 服务中途重启不会重复跑（深度体检重跑一次要十几分钟 LLM 调用）。
-_SETTLE_DAY = {"day": ""}
-_DEEP_DAY = {"day": "", "running": False}
 
 
 def _prune_once(now: dt.datetime) -> None:
@@ -385,10 +374,6 @@ def _go(cfg: dict, trigger: str):
             brief = "、".join(s.get("name", "") for s in steps) + " 完成"
         _record(ok=bool(res.get("ok", not bad)), brief=brief[:120],
                 ms=int((time.time() - t0) * 1000))
-        # 行情已经落库，模拟账户才有「今天的开盘价」可用。放在这里而不是
-        # 另开一个定时器：独立定时可能早于行情入库，会拿昨天的数据算今天的单。
-        if not bad:
-            _sim_cycle()
         try:
             import store
             if bad:
@@ -415,180 +400,6 @@ def _go(cfg: dict, trigger: str):
         _LAG.update(at=0.0, lag=0)
 
 
-def _sim_cycle() -> None:
-    """行情更新完成后跑一轮模拟账户：**先撮合上一批，再生成新一批**。
-
-    顺序不能反。反过来会拿「还没成交的旧持仓」去算新目标：
-    账户还是空仓，于是又生成一批买单，第二天两批一起成交，仓位直接翻倍。
-    这类 bug 在页面上表现为「净值突然跳一下」，很难联想到调度顺序。
-
-    撮合用今天的数据日开盘价，因此 T 日生成的委托在 T+1 收盘后成交 ——
-    比真实盘晚一天，但价格是真实的 T+1 开盘价，不是估算。
-
-    注意：如果盘中执行（simintraday）已经把这批单成交掉了，这里会自然空跑，
-    因为 `match()` 只认 approved。两条路不会重复成交。
-    """
-    try:
-        import simauto
-        import simtrade
-        if not simtrade.store.sim_account_list():
-            return
-        m = simtrade.auto_match_all()
-        p = simtrade.auto_plan_all()
-        # 持有期把正式调仓挡住了的账户，跑一次「每日轻量复查」：只砍已经跌出
-        # 候选池、单票超配、深检判负面的票，补仓留给下一次正式调仓。
-        # 不做这一步的话，持仓期 10 天里模型已经不想要的票会一直留在账上。
-        wait_ids = [x["id"] for x in (p.get("accounts") or [])
-                    if x.get("ok") and x.get("skipped")]
-        rv = simauto.daily_review_all(wait_ids) if wait_ids else {"accounts": [], "sold": 0}
-        import store
-        store.log("scheduler",
-                  "模拟账户：撮合 %d 笔、未成交 %d 笔；%d 个账户生成委托；"
-                  "每日复查卖出 %d 笔"
-                  % (m.get("filled") or 0, m.get("expired") or 0,
-                     p.get("planned") or 0, rv.get("sold") or 0),
-                  level="info", act="sim",
-                  detail="；".join("%s：%s" % (x.get("name"),
-                                              x.get("error") or ("%d 笔" % (x.get("orders") or 0)))
-                                  for x in (p.get("accounts") or []))[:1200])
-    except Exception as e:                              # noqa: BLE001
-        try:
-            import store
-            store.log("scheduler", "模拟账户自动交易失败：%s" % e, level="error", act="sim",
-                      detail=str(e)[:800])
-        except Exception:
-            pass
-    # 深度体检放在最后、单独线程：单只 60~120 秒，10 只就是十几分钟，
-    # 同步跑会把「本轮调度完成」这条日志拖到很晚，看起来像卡死了。
-    try:
-        _sim_deep_async()
-    except Exception:
-        pass
-
-
-def _sim_deep_async() -> None:
-    """收盘后对持仓跑单股分析（AI 深度体检）。每天一次，后台线程。"""
-    day = dt.date.today().strftime("%Y-%m-%d")
-    if _DEEP_DAY["day"] == day or _DEEP_DAY["running"]:
-        return
-    import simtrade
-    accs = [a for a in simtrade.store.sim_account_list()
-            if str(a.get("status") or "active") == "active"
-            and simtrade._llm_cfg(a).get("deep")]
-    if not accs:
-        return
-    _DEEP_DAY["day"] = day
-    _DEEP_DAY["running"] = True
-
-    def _work():
-        try:
-            import simreview
-            import store
-            for a in accs:
-                try:
-                    pos = simtrade.positions_of(a["id"])
-                    if not pos:
-                        continue
-                    r = simreview.deep_review(a, pos)
-                    if r.get("skipped"):
-                        continue
-                    store.sim_decision_put({"account_id": a["id"], "as_of": day,
-                                            "kind": "deep",
-                                            "payload": {"items": r.get("items") or {},
-                                                        "failed": r.get("failed") or [],
-                                                        "note": r.get("note") or ""}})
-                    store.log("scheduler",
-                              "%s：持仓深度体检 %d 只" % (a.get("name"), r.get("n") or 0),
-                              level="info", act="sim",
-                              detail="；".join("%s %s(%d%%)" % (
-                                  k, v.get("stance"), v.get("confidence") or 0)
-                                  for k, v in (r.get("items") or {}).items())[:800])
-                except Exception as e:                  # noqa: BLE001
-                    try:
-                        store.log("scheduler", "%s：深度体检失败 %s" % (a.get("name"), e),
-                                  level="error", act="sim", detail=str(e)[:500])
-                    except Exception:
-                        pass
-        finally:
-            _DEEP_DAY["running"] = False
-
-    threading.Thread(target=_work, name="sim-deep", daemon=True).start()
-
-
-def _sim_intraday_tick(now: dt.datetime, cfg: dict) -> None:
-    """交易时段内的盘中执行：撮合待成交单 + 做T。
-
-    单独一个线程跑：一轮要刷十几只票的实时价（几百毫秒到几秒），
-    占着 _tick_lock 会让定时器整体变慢，也可能跟数据链线程抢网络。
-    """
-    sec = int(cfg.get("sim_intraday_sec") or 0)
-    if sec <= 0 or _INTRADAY["running"]:
-        return
-    if time.time() - float(_INTRADAY["last"] or 0) < sec:
-        return
-    import simintraday
-    if not simintraday.in_session(now):
-        return
-    _INTRADAY["running"] = True
-
-    def _work():
-        try:
-            import store
-            if not store.sim_account_list():
-                return
-            r = simintraday.run_all(now)
-            _INTRADAY["last"] = time.time()
-            _INTRADAY["at"] = r.get("at") or ""
-            rows = r.get("accounts") or []
-            n = sum((a.get("sold") or 0) + (a.get("bought") or 0) +
-                    (a.get("risk") or 0) + (a.get("matched") or 0) for a in rows)
-            _INTRADAY["note"] = "；".join(
-                "%s：风控%d 做T卖%d 买回%d 成交%d%s" % (
-                    a.get("name"), a.get("risk") or 0, a.get("sold") or 0,
-                    a.get("bought") or 0, a.get("matched") or 0,
-                    ("（%s）" % a["error"]) if a.get("error") else "")
-                for a in rows)[:400]
-            # 只有真发生了交易才写日志：每 2 分钟一条「本轮无操作」会把日志刷爆
-            if n:
-                store.log("scheduler", "盘中执行：%d 笔" % n, level="info", act="sim",
-                          detail=_INTRADAY["note"])
-        except Exception as e:                          # noqa: BLE001
-            try:
-                import store
-                store.log("scheduler", "盘中执行失败：%s" % e, level="error", act="sim",
-                          detail=str(e)[:600])
-            except Exception:
-                pass
-        finally:
-            _INTRADAY["running"] = False
-
-    threading.Thread(target=_work, name="sim-intraday", daemon=True).start()
-
-
-def _sim_settle(now: dt.datetime) -> None:
-    """收盘结算：把还没买回的做T配对标成 unpaired。每天 15:05 后跑一次。"""
-    if now.hour * 60 + now.minute < 15 * 60 + 5:
-        return
-    day = now.strftime("%Y-%m-%d")
-    if _SETTLE_DAY["day"] == day:
-        return
-    _SETTLE_DAY["day"] = day
-    try:
-        import simintraday
-        import store
-        r = simintraday.settle_all(day, now)
-        if r.get("unpaired"):
-            store.log("scheduler", "做T未买回 %d 笔（已标为 unpaired）" % r["unpaired"],
-                      level="warn", act="sim",
-                      detail="这些卖出没有配对买回，等同减仓；请到「模拟账户」页确认")
-    except Exception as e:                              # noqa: BLE001
-        try:
-            import store
-            store.log("scheduler", "做T收盘结算失败：%s" % e, level="error", act="sim")
-        except Exception:
-            pass
-
-
 def _tick():
     """每 30 秒看一眼是否到点。轻量：只读一个小 json。"""
     global _running, _val_running
@@ -601,11 +412,6 @@ def _tick():
         now = dt.datetime.now()
         _prune_once(now)
         cfg = load()
-        # 盘中执行 / 收盘结算：跟「定时」总开关联动 —— 关了定时却还在盘中
-        # 自动下单，等于开关没生效。它们不等 18:10 那班，交易时段内自己走。
-        if cfg.get("enabled"):
-            _sim_intraday_tick(now, cfg)
-            _sim_settle(now)
         due, _why = _due(cfg, now)
         if due:
             _running = True

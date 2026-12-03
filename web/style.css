@@ -1125,9 +1125,6 @@ summary:focus-visible,a:focus-visible{outline:2px solid var(--blue);outline-offs
   /* 11 列候选表压进窄屏容器：收紧单元格内边距与解读列，避免右侧列只能横滚才看见 */
   #scrTable td,#scrTable th{padding-left:8px;padding-right:8px}
   #scrTable .reason{min-width:104px;max-width:140px}
-  /* 模拟账户委托表同理：理由列 280px 会把 9 列表撑到 702px，900 宽下也得横滚 */
-  #simOrdBody .sim-why{min-width:104px;max-width:140px}
-  #simDecBody,#simOrdBody{font-size:var(--fs-1)}
 }
 @media(max-width:980px){
   .expo-kv{grid-template-columns:1fr}
@@ -2329,52 +2326,3 @@ th.num,td.num,.num{text-align:right}
 #gtExp td.note-cell{white-space:normal;min-width:180px;max-width:320px;color:var(--ink3)}
 #gtSurf td.gt-cell{text-align:right;font-weight:650}
 
-/* ===== 模拟账户（模拟盘）=====
-   与「目标持仓」共用一页：账户栏 → 待确认 → 净值 → 持仓 → 决策 → 委托 → 设置。
-   不新增断点，靠 .tg-form / .grid2 / .scroll 已有的折行规则适配窄屏。 */
-.sim-sec{font-size:var(--fs-2);font-weight:650;color:var(--ink2);margin:16px 0 8px;
-  padding-bottom:4px;border-bottom:1px solid var(--line)}
-.sim-sec:first-of-type{margin-top:8px}
-.sim-flags{display:flex;flex-wrap:wrap;gap:8px 16px;margin-top:4px}
-.sim-flags label{display:flex;align-items:center;gap:8px;font-size:var(--fs-2);
-  color:var(--ink2);cursor:pointer}
-.sim-flags input{width:14px;height:14px;margin:0;accent-color:var(--blue)}
-.sim-nav-chart{height:260px}
-/* 理由列：可能有多条原因，全展开而不是截断——截断会让人只看第一条。
-   white-space 必须显式写 normal：全局 td 是 nowrap，nowrap 下 max-width 形同
-   虚设，长理由（风控出场、AI 撤单那种带数字的）会横向溢出压到右边的列上。 */
-.sim-why{max-width:280px;white-space:normal;overflow-wrap:anywhere;
-  line-height:1.5;color:var(--ink2);font-size:var(--fs-1)}
-.sim-why b{color:var(--amber);font-weight:600}
-/* 空仓/未运行时的提示条：比一行灰字更容易被看见，但不用整屏遮罩 */
-.sim-note{font-size:var(--fs-2);color:var(--ink2);line-height:1.8;padding:8px 12px;
-  border-radius:9px;background:var(--inset);border:1px solid var(--line);margin-top:8px}
-.sim-note b{color:var(--ink)}
-
-/* 自主运行状态条：一眼看出「在不在跑 / 今天做了什么 / 为什么不动」。
-   只有一颗绿点是不够的 —— 用户看到持仓没变，还是分不清「没到条件」和「坏了」，
-   所以原因文字必须常显，且占满剩余宽度（flex:1）而不是被挤成省略号。 */
-.sim-auto{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;
-  margin:12px 0 0;padding:8px 12px;border-radius:9px;font-size:var(--fs-2);
-  background:var(--inset);border:1px solid var(--line)}
-.sim-auto b{font-weight:650;color:var(--ink);flex:0 0 auto}
-.sim-auto .hint{flex:1 1 240px;min-width:0;line-height:1.5}
-.sim-auto-kpi{color:var(--ink2);font-variant-numeric:tabular-nums lining-nums;
-  white-space:nowrap;flex:0 0 auto}
-.sim-auto-kpi b{color:var(--ink)}
-.sim-auto .btn{flex:0 0 auto}
-/* 三态灯：绿=正在自动跑；琥珀=开着但没有盘中动作；灰=暂停或休市。
-   绿用 --down（跌绿）而不是涨红：这里表达「运行正常」，与涨跌无关。 */
-.sim-dot{width:8px;height:8px;border-radius:50%;background:var(--ink3);flex:0 0 auto}
-.sim-dot.on{background:var(--down);box-shadow:0 0 0 3px var(--down-soft)}
-.sim-dot.wait{background:var(--amber);box-shadow:0 0 0 3px var(--amber-soft)}
-.sim-dot.off{background:var(--ink3);box-shadow:0 0 0 3px var(--canvas)}
-
-/* AI 复核结果：一行一只票，动作胶囊 + 理由。理由 flex 换行而不是截断 ——
-   只给动作不给理由的话，人还是得自己再判断一遍，等于没做。 */
-.sim-ai-head{font-size:var(--fs-2);font-weight:600;color:var(--ink2);margin:8px 0 4px}
-.sim-ai-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;padding:4px 0;
-  border-top:1px solid var(--line);font-size:var(--fs-2)}
-.sim-ai-row b{font-variant-numeric:tabular-nums;color:var(--ink)}
-.sim-ai-why{color:var(--ink2);flex:1 1 240px;line-height:1.5;min-width:0}
-.sim-ai-px{color:var(--ink2);font-variant-numeric:tabular-nums lining-nums}

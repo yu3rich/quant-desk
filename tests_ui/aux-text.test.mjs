@@ -2,8 +2,7 @@
  * 辅助文案清理回归。
  *
  * 设计意图（别退化成实现细节断言）：
- *  - 人工确认闸门 / 三档模式已经从模拟盘彻底删除，前端任何位置都不能再描述它，
- *    尤其是会真实显示在决策摘要里的「已转待确认」；
+ *  - 模拟账户整块功能已删除，前端任何位置都不能再出现它的页面、接口与文案；
  *  - 「? 气泡 + caption 复述同一句」只删 caption，权威说明必须留在 data-tip 里，
  *    不能为了减字把解释一起删掉；
  *  - 隐私声明、长任务耗时、空态占位是有决策价值的可见文字，必须保留；
@@ -52,7 +51,6 @@ const KEPT_VISIBLE = [
   "只发送账本聚合数据，不含账号/密码/流水",
   "首次全量约 1 小时 · 日常增量约 8 分钟",
   "需要先开启空头辩护并跑过至少一次选股。",
-  "生成即按行情价成交；另有撤销 / 未成交过期",
 ];
 
 function page() {
@@ -60,15 +58,15 @@ function page() {
   return makePage({ api: () => ({ ok: false }) });
 }
 
-test("已删的模拟盘机制：前端不再出现三档模式 / 人工确认 / 已转待确认", () => {
-  const banned = ["三档模式", "命中阈值才确认", "全部人工确认", "待确认」队列",
-    "已转待确认", "生成即已批准", "已批准 →"];
+test("已删的模拟账户：页面、导航、接口与关于页都不再出现", () => {
+  const banned = ["模拟账户", "模拟盘", "/api/sim/", "simLoad", "simtrade"];
   for (const w of banned) {
     assert.ok(!html.includes(w) && !js.includes(w), "不该再出现「" + w + "」");
   }
-  assert.match(js, /只有全自动一档/, "关于页地图改成单档全自动");
-  assert.match(js, /撤单留痕，无需确认/, "AI 复核摘要说清 drop 去了哪");
-  assert.match(html, /生成即按行情价成交/, "委托卡不再带人工闸门语义");
+  // 回测里的「模拟成交」是另一件事（虚拟成交价），不能一起删掉
+  assert.match(js, /模拟成交是策略推算的虚拟成交/, "回测的模拟成交口径还在");
+  // 仓位算法仍被实盘「生成计划」使用，关于页要接住它
+  assert.match(js, /title: "仓位算法"/, "关于页保留仓位算法一节");
 });
 
 test("纯复述 caption 已删，但权威解释仍在 data-tip 里", () => {
@@ -126,8 +124,8 @@ test("删 caption 没破坏 HTML 结构：div 配对、卡片数量不塌", () =
   assert.equal(open, closeTags, "div 开合标签数量一致");
   const ctx = page();
   try {
-    assert.ok(ctx.doc.querySelectorAll(".card").length > 80, "卡片没有被误删");
-    assert.ok(ctx.doc.querySelectorAll(".q[data-tip]").length >= 30, "说明图标没有被误删");
+    assert.ok(ctx.doc.querySelectorAll(".card").length > 70, "卡片没有被误删");
+    assert.ok(ctx.doc.querySelectorAll(".q[data-tip]").length >= 25, "说明图标没有被误删");
   } finally {
     close(ctx);
   }
