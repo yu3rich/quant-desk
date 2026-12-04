@@ -374,6 +374,13 @@ def _go(cfg: dict, trigger: str):
             brief = "、".join(s.get("name", "") for s in steps) + " 完成"
         _record(ok=bool(res.get("ok", not bad)), brief=brief[:120],
                 ms=int((time.time() - t0) * 1000))
+        # 顺手落一份 ETF 当日份额。份额变化列没有公开历史源，只能自己每天攒，
+        # 定时任务跑完正是「收盘后数据已定」的时刻。
+        try:
+            import etfdata
+            etfdata.snapshot_shares()
+        except Exception:
+            pass
         try:
             import store
             if bad:

@@ -131,6 +131,14 @@ CREATE TABLE IF NOT EXISTS experiments(
   feature_version INTEGER, params TEXT, metrics TEXT, artifacts TEXT, note TEXT);
 CREATE INDEX IF NOT EXISTS experiments_created ON experiments(created DESC);
 CREATE INDEX IF NOT EXISTS experiments_kind ON experiments(kind, created DESC);
+-- ETF 每日份额：份额变化列的唯一来源。
+-- 没有任何公开源给 ETF 历史份额（上交所两个 sqlId 都返回 0 条、东财两个报表都不存在），
+-- 只能自己每天收盘后落一份。第一天的数据只是基准，第二天起才有「变化」。
+-- 注意：这张表只服务「行情走势」页的展示，不进 bars、不进选股。
+CREATE TABLE IF NOT EXISTS etf_share(
+  code TEXT NOT NULL, date TEXT NOT NULL,
+  share REAL, iopv REAL,
+  PRIMARY KEY(code, date)) WITHOUT ROWID;
 """
 
 
@@ -1600,3 +1608,43 @@ def amount_sum(codes: list[str], start: str, end: str) -> dict[str, float]:
             if amt:
                 out[str(code)] = float(amt)
     return out
+
+# ---------- ETF 每日份额（攒历史用，见 etfdata.snapshot_shares） ----------
+def etf_share_write(rows: list[tuple[str, str, float, float | None]]) -> int:
+    """写入 ETF 份额，rows 为 [(code, date, share, iopv)]，同键覆盖。
+
+    同一天重复调用只覆盖不追加 —— 收盘后多跑几次不会把历史写脏。
+    """
+    if not rows:
+        return 0
+    conn().executemany(
+        "INSERT INTO etf_share(code,date,share,iopv) VALUES(?,?,?,?) "
+        "ON CONFLICT(code,date) DO UPDATE SET share=excluded.share,iopv=excluded.iopv",
+        [(str(c), str(d)[:10], float(v), None if n is None else float(n))
+         for c, d, v, n in rows])
+    conn().commit()
+    return len(rows)
+
+
+def etf_share_prev(codes: list[str], day: str) -> dict[str, float]:
+    """取每个代码在 day **之前**最近一次的份额（不含 day 当天）。
+
+    不含当天是关键：当日份额已经在快照里，再拿当天的历史来比就是自己比自己，
+    份额变化恒为 0 —— 页面上看起来「永远没有资金进出」。
+    """
+    if not codes or not day:
+        return {}
+    out: dict[str, float] = {}
+    q = ("SELECT share FROM etf_share WHERE code=? AND date<? AND share IS NOT NULL "
+         "ORDER BY date DESC LIMIT 1")
+    for c in codes:
+        r = conn().execute(q, (str(c).zfill(6), str(day)[:10])).fetchone()
+        if r and r[0] is not None:
+            out[str(c).zfill(6)] = float(r[0])
+    return out
+
+
+def etf_share_days(code: str) -> int:
+    r = conn().execute("SELECT count(*) FROM etf_share WHERE code=?",
+                       (str(code).zfill(6),)).fetchone()
+    return int(r[0] or 0) if r else 0

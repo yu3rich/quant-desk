@@ -1458,6 +1458,150 @@ summary:focus-visible,a:focus-visible{outline:2px solid var(--blue);outline-offs
   font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mk-today-note{margin:8px 0 0;font-size:var(--fs-1);line-height:1.5;color:var(--ink3)}
 #chartMK{margin-top:0}
+/* ---------- 行情走势：当日衍生品与资金 / 当日资讯 ----------
+   两块都在主卡下方。区 A 三栏是同一类问题的三个答案（钱今天往哪走），
+   区 B 单独一行给资讯 —— 文字流需要宽度，阅读节奏也和数字表不同。
+   三栏靠 flex-wrap 自然折行，不写新媒体查询。 */
+.mkx-row{display:flex;flex-wrap:wrap;gap:12px;margin-top:12px;align-items:stretch}
+.mkx-card{flex:1 1 0;min-width:272px;box-sizing:border-box;padding:12px 16px;margin:0}
+.mkx-card.wide{flex:2 1 0;min-width:340px}
+.mkx-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;
+  flex-wrap:wrap;margin-bottom:8px}
+.mkx-head h3{margin:0;font-size:var(--fs-3)}
+.mkx-sub{font-size:var(--fs-1);color:var(--ink3);font-variant-numeric:tabular-nums}
+.mkx-tabs{display:inline-flex;gap:2px}
+.mkx-tab{border:0;background:none;color:var(--ink3);font-size:var(--fs-1);
+  padding:2px 8px;border-radius:5px;cursor:pointer;white-space:nowrap;
+  transition:background .15s,color .15s}
+.mkx-tab:hover{color:var(--ink);background:var(--inset)}
+.mkx-tab.on{color:var(--blue);background:var(--blue-soft);font-weight:600}
+.mkx-empty{margin:0;font-size:var(--fs-2);color:var(--ink3);padding:12px 0;line-height:1.5}
+.mkx-sum{margin:8px 0 0;padding-top:8px;border-top:1px solid var(--hairline);
+  font-size:var(--fs-1);color:var(--ink2);font-variant-numeric:tabular-nums}
+.mkx-note{margin:8px 0 0;font-size:var(--fs-1);line-height:1.5;color:var(--ink3)}
+/* 四列表：名称占满剩余宽度，三个数字列定宽右对齐，小数点才对得齐 */
+.mkx-tbl{display:flex;flex-direction:column}
+.mkx-hd,.mkx-tr{display:grid;grid-template-columns:minmax(0,1fr) 56px 68px 52px;
+  gap:8px;align-items:baseline;font-variant-numeric:tabular-nums}
+.mkx-hd{font-size:var(--fs-1);color:var(--ink3);padding:0 0 4px;
+  border-bottom:1px solid var(--hairline)}
+.mkx-hd span:not(:first-child){text-align:right}
+.mkx-tr{padding:8px 0;border-bottom:1px solid var(--hairline);font-size:var(--fs-2)}
+.mkx-tr:last-child{border-bottom:0}
+.mkx-tr>span:not(:first-child){text-align:right;white-space:nowrap}
+.mkx-tr .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mkx-tr .nm em{font-style:normal;color:var(--ink3);font-size:var(--fs-1);margin-left:4px}
+.mkx-tr.link{cursor:pointer;border-radius:5px}
+.mkx-tr.link:hover{background:var(--inset)}
+.mkx-tr.link:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+/* 涨红跌绿：表格行与资金面的净买入/净买额共用一套，别只在表格里生效 */
+.mkx-card .up{color:var(--up)}
+.mkx-card .down{color:var(--down)}
+/* 资金面：标签 + 数值。auto-fit 让窄卡单列、整行宽时自动铺成 2~3 列 ——
+   否则卡片被挤到整行宽后，标签和数值会隔着 700 多像素对望。 */
+.mkx-kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0 20px}
+.mkx-kv>div{display:flex;justify-content:space-between;align-items:baseline;gap:8px;
+  padding:8px 0;border-top:1px solid var(--hairline);min-width:0}
+.mkx-kv dt{margin:0;color:var(--ink3);font-size:var(--fs-2)}
+.mkx-kv dd{margin:0;font-size:var(--fs-2);font-weight:650;font-variant-numeric:tabular-nums}
+.mkx-kv dd em{font-style:normal;color:var(--ink3);font-size:var(--fs-1);margin-left:4px}
+/* 资讯流：时间单独一列，读起来是一条时间轴而不是一堆标题 */
+.mkx-news{list-style:none;margin:0;padding:0;max-height:272px;overflow:auto}
+.mkx-news li{display:grid;grid-template-columns:42px minmax(0,1fr);gap:8px;
+  padding:8px 0;border-top:1px solid var(--hairline);font-size:var(--fs-2);line-height:1.45}
+.mkx-news li:first-child{border-top:0;padding-top:0}
+.mkx-news.dated li{grid-template-columns:76px minmax(0,1fr)}
+.mkx-news time{color:var(--ink3);font-size:var(--fs-1);font-variant-numeric:tabular-nums;
+  line-height:1.7}
+.mkx-news a{color:var(--ink);text-decoration:none}
+.mkx-news a:hover{color:var(--blue);text-decoration:underline}
+.mkx-news .media{color:var(--ink3);font-size:var(--fs-1);margin-left:4px}
+
+/* ---------- ETF 资金 / 期货主力：独立页 ----------
+   这两页是「看钱」的，不是「看价」的，所以版式与行情页不同：
+   上面一横排概览（规模/成交/资金/涨跌家数），中间左图右表，
+   下面一张可排序全表。所有数字都用 tabular-nums，否则一列数字会左右跳。 */
+.mkp-head{display:flex;justify-content:space-between;align-items:flex-start;
+  gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.mkp-title h2{margin:0;font-size:var(--fs-5);letter-spacing:.2px}
+.mkp-sub{margin:4px 0 0;font-size:var(--fs-2);color:var(--ink3);
+  font-variant-numeric:tabular-nums}
+.mkp-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mkp-seg{display:flex;flex-wrap:wrap;gap:2px;padding:2px;border-radius:8px;
+  background:var(--inset);border:1px solid var(--stroke)}
+.mkp-seg button{border:0;background:transparent;color:var(--ink2);cursor:pointer;
+  font-size:var(--fs-2);padding:4px 12px;border-radius:6px;white-space:nowrap}
+.mkp-seg button:hover{color:var(--ink)}
+.mkp-seg button.on{background:var(--surface);color:var(--blue);font-weight:600;
+  box-shadow:var(--ctl-shadow)}
+
+/* 概览条：auto-fit 让窄屏自动落到两列，不写媒体查询 */
+.mkp-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));
+  gap:12px;margin-bottom:12px}
+.mkp-kpi{background:var(--surface);border:1px solid var(--stroke);border-radius:12px;
+  padding:12px 16px;min-width:0}
+.mkp-kpi .k{display:flex;align-items:center;gap:4px;font-size:var(--fs-1);
+  color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mkp-kpi .v{margin-top:4px;font-size:var(--fs-5);font-weight:700;line-height:1.3;
+  letter-spacing:-.2px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.mkp-kpi .v small{margin-left:2px;font-size:var(--fs-2);font-weight:600;color:var(--ink3)}
+/* 副标题允许折两行：窄屏下一行放不下「30 只 · 宽基 / 行业 / 跨境 / 商品」，
+   nowrap 会把它截成「30 只 · 宽基 / 行业 / 跨…」，这一行本身就是说明，截了等于没写 */
+.mkp-kpi .s{margin-top:2px;font-size:var(--fs-1);color:var(--ink3);
+  font-variant-numeric:tabular-nums;line-height:1.5;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.mkp-kpi .v.up,.mkp-kpi .s.up{color:var(--up)}
+.mkp-kpi .v.down,.mkp-kpi .s.down{color:var(--down)}
+
+/* 左图右表：min-width 让它在 1100 以下自己折成上下两块 */
+.mkp-split{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:12px;align-items:stretch}
+.mkp-split > .mkp-card:first-child{flex:1 1 480px;min-width:320px}
+.mkp-split > .mkp-card:last-child{flex:0 1 392px;min-width:288px}
+.mkp-card{margin:0;min-width:0}
+.mkp-card-head{display:flex;justify-content:space-between;align-items:center;
+  gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.mkp-card-head h3{margin:0;font-size:var(--fs-4);display:flex;align-items:center;gap:4px}
+.mkp-hint{font-size:var(--fs-1);color:var(--ink3)}
+.mkp-legend{display:flex;align-items:center;gap:4px;font-size:var(--fs-1);color:var(--ink3)}
+.mkp-legend .lg{width:8px;height:8px;border-radius:2px;display:inline-block;margin-left:8px}
+.mkp-legend .lg.up{background:var(--up)}
+.mkp-legend .lg.down{background:var(--down)}
+.mkp-chart{height:272px}
+.mkp-side{min-height:0}
+.mkp-empty{margin:8px 0;font-size:var(--fs-2);color:var(--ink3)}
+
+.mkp-tw{overflow-x:auto;min-width:0}
+/* 表头吸顶：明细动辄 30 多行，滚到一半看不见列名就只能靠猜 */
+.mkp-tbl th{position:sticky;top:0;z-index:2;background:var(--inset);
+  box-shadow:0 1px 0 var(--line);white-space:nowrap}
+.mkp-tbl th[data-sort]{cursor:pointer;user-select:none}
+.mkp-tbl th[data-sort]:hover{color:var(--blue)}
+.mkp-tbl th.sorted{color:var(--blue)}
+.mkp-tbl th.sorted::after{content:"▾";margin-left:4px}
+.mkp-tbl th.sorted.asc::after{content:"▴"}
+.mkp-tbl tbody tr{cursor:pointer}
+.mkp-tbl tbody tr:hover td{background:var(--inset)}
+.mkp-tbl .nm{font-weight:600}
+.mkp-tbl .cd{margin-left:4px;font-size:var(--fs-1);color:var(--ink3);
+  font-variant-numeric:tabular-nums}
+.mkp-tbl .up{color:var(--up);font-weight:600}
+.mkp-tbl .down{color:var(--down);font-weight:600}
+.mkp-tbl .dim{color:var(--ink3)}
+/* 份额历史还没攒够两天时，整列收起来 —— 一屏 30 个「—」比没有这列更糟 */
+.mkp-tbl.no-flow th[data-sort="flow"],
+.mkp-tbl.no-flow td[data-c="flow"]{display:none}
+.mkp-search{width:200px;max-width:100%;padding:4px 12px;border:1px solid var(--ctl-bd);
+  border-radius:var(--ctl-r);background:var(--ctl-bg);font-size:var(--fs-2)}
+.mkp-search:focus{outline:0;border-color:var(--blue);box-shadow:var(--ctl-ring)}
+.mkp-note{margin:12px 0 0;font-size:var(--fs-1);line-height:1.7;color:var(--ink3)}
+.mkp-note b{color:var(--ink2);font-weight:600}
+/* 分组/板块汇总是一张「小表」，行不点击，所以不要手型 */
+.mkp-mini tbody tr{cursor:default}
+.mkp-mini .nm{font-weight:600}
+.mkp-mini .cd{margin-left:4px;font-size:var(--fs-1);color:var(--ink3);
+  font-variant-numeric:tabular-nums}
+.mkp-tbl.static tbody tr{cursor:default}
+
 /* 可点击跳转的表格行（行业成分股 → 行情走势） */
 tr.rowlink{cursor:pointer}
 tr.rowlink:hover td{background:var(--inset)}

@@ -608,6 +608,512 @@ async function mkIndicesLoad() {
   }).join("");
 }
 
+/* ---------------- 当日资金面 / 当日资讯 ----------------
+   挂在行情走势页主卡下方：资金面跟随当天，与上方代码无关；快讯跟随当天、
+   个股资讯跟随代码。这个区分必须靠版面和标题说清 —— 否则换个代码后快讯不变，
+   会被当成没刷新。
+   ETF 与期货的完整版已独立成页（导航「ETF 资金」「期货主力」），
+   这里不再重复画一份精简表，避免同一个数在两处各说一遍。 */
+const MKX = { cap: null, news: null, stock: null,
+              stockKey: "", loaded: false };
+
+/* 卡片上只留一句定位，口径细节统一指到「关于 → 行情走势」，避免同一个口径在页面里写两遍 */
+function mkxAbout(id, label) {
+  return ' <button type="button" class="linklike" data-about="' + id + '">' +
+    (label || "口径") + "</button>";
+}
+
+/* 金额统一按「亿」写，过万亿再降一级：2.19 万亿比 21901 亿好读 */
+function mkxAmt(v) {
+  const n = Number(v);
+  if (v == null || !Number.isFinite(n)) return ["—", ""];
+  return Math.abs(n) >= 1e4 ? [numText(n / 1e4, 2), "万亿"] : [numText(n, 2), "亿"];
+}
+
+function mkxRenderCap() {
+  const box = $("#mkCapBody"), note = $("#mkCapNote"), at = $("#mkCapAt");
+  if (!box) return;
+  const d = MKX.cap || {};
+  if (!d.ok) {
+    box.innerHTML = '<p class="mkx-empty">' + esc(d.error || "暂未取到资金流数据") + "</p>";
+    if (note) note.textContent = "";
+    if (at) at.textContent = "";
+    return;
+  }
+  const [mb, mbu] = mkxAmt(d.margin_bal);
+  const [mn, mnu] = mkxAmt(d.margin_net);
+  const [la, lau] = mkxAmt(d.lhb_amt);
+  const [lh, lhu] = mkxAmt(d.lhb_net);
+  const [bl, blu] = mkxAmt(d.blk_amt);
+  const sgn = (v) => (v > 0 ? "+" : "") + numText(v, 2);
+  const cls = (v) => (v > 0 ? "up" : (v < 0 ? "down" : ""));
+  const kv = (k, v, u, extra, c) => "<div><dt>" + k + "</dt><dd" +
+    (c ? ' class="' + c + '"' : "") + ">" + v + unitTag(u) + (extra || "") + "</dd></div>";
+  // 按数据源两两成对：余额/净买入、成交/净买、成交/折溢价
+  box.innerHTML = '<dl class="mkx-kv">' +
+    kv("两融余额", mb, mbu, "<em>" + numText(d.margin_n, 0) + " 只</em>") +
+    kv("两融净买入", sgn(d.margin_net), mnu, "", cls(d.margin_net)) +
+    kv("龙虎榜成交", la, lau, "<em>" + numText(d.lhb_n, 0) + " 家</em>") +
+    kv("龙虎榜净买", sgn(d.lhb_net), lhu, "", cls(d.lhb_net)) +
+    kv("大宗成交", bl, blu, "<em>" + numText(d.blk_n, 0) + " 笔</em>") +
+    kv("大宗折溢价", d.blk_prem == null ? "—" : (d.blk_prem > 0 ? "+" : "") +
+      numText(d.blk_prem, 2) + "%", "", "", cls(d.blk_prem)) +
+    "</dl>";
+  if (at) at.textContent = "数据日 " + (d.date || "—") + (d.lag ? " · 滞后 " + d.lag + " 日" : "");
+  if (note) {
+    note.innerHTML = "两融、龙虎榜、大宗都是 T+1 披露，上面标的是数据日期，不是今天。" +
+      mkxAbout("market");
+  }
+}
+
+function mkxNewsTime(s, dated) {
+  const t = String(s || "");
+  const m = t.match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+  if (!m) return t ? t.slice(0, 5) : "—";
+  return dated ? m[2] + "-" + m[3] + " " + m[4] + ":" + m[5] : m[4] + ":" + m[5];
+}
+
+function mkxNewsHtml(d, opt) {
+  const o = opt || {};
+  const rows = (d && d.list) || [];
+  if (!rows.length) {
+    return '<li><time>—</time><div class="mkx-empty" style="padding:0">' +
+      esc((d && d.error) || "暂无资讯") + "</div></li>";
+  }
+  return rows.map((x) => {
+    const title = esc(x.title || "");
+    const body = x.url
+      ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + title + "</a>"
+      : title;
+    const media = x.media ? '<span class="media">' + esc(x.media) + "</span>" : "";
+    return "<li><time>" + mkxNewsTime(x.at, o.dated) + "</time><div>" + body + media + "</div></li>";
+  }).join("");
+}
+
+function mkxRenderNews() {
+  const list = $("#mkNewsList"), at = $("#mkNewsAt");
+  if (!list) return;
+  const d = MKX.news || {};
+  list.innerHTML = mkxNewsHtml(d);
+  if (at) at.textContent = d.ok ? "截至 " + String(d.at || "").slice(11, 16) : "";
+}
+
+/* 个股资讯跟随主卡代码：由 mkRender 末尾调用，同一只票不重复请求 */
+async function mkxStockNews(code, name) {
+  const list = $("#mkStockNewsList"), sub = $("#mkStockNewsSub");
+  if (!list || !code) return;
+  const key = code + "|" + (name || "");
+  if (MKX.stockKey === key && MKX.stock) return;
+  MKX.stockKey = key;
+  if (sub) sub.textContent = (name || code) + " · 读取中…";
+  const d = await api("/api/market/news?code=" + encodeURIComponent(code) +
+    (name ? "&name=" + encodeURIComponent(name) : ""));
+  // 期间用户换了代码：旧请求的结果直接丢掉，否则会把上一只票的资讯贴到新标题下
+  if (MKX.stockKey !== key) return;
+  MKX.stock = d;
+  if (sub) sub.textContent = (name || code) + " 相关";
+  list.innerHTML = mkxNewsHtml(d, { dated: true });
+}
+
+async function mkxLoad(force) {
+  if (!$("#mkExtA")) return;
+  const q = force ? "&force=1" : "";
+  // 两路并发，各管各的卡：某一路挂了只影响它自己那张，不拖累另一张
+  const [cap, news] = await Promise.all([
+    api("/api/market/capital"),
+    api("/api/market/news" + (force ? "?force=1" : ""))
+  ]);
+  MKX.cap = cap; MKX.news = news;
+  MKX.loaded = true;
+  mkxRenderCap(); mkxRenderNews();
+}
+
+/* ================= ETF 资金 / 期货主力：独立页 =================
+   两页骨架一致：概览条 → 左图右表 → 可排序全表。
+   口径完全不同，所以取数与文案各写各的，只共用这套渲染工具。
+
+   为什么独立成页而不是挂在行情走势里：这两块要看的列有十来列
+   （规模、换手、主动差、折溢价、沉淀资金、持仓变化、近 5 日……），
+   塞进主卡下方那一行只能每张卡留 3 列，等于把信息量砍到只剩方向。 */
+const ETP = { data: null, group: "all", sort: "amount", desc: true, q: "" };
+const FTP = { data: null, board: "all", sort: "flow", desc: true, q: "" };
+
+/* 图表颜色从 CSS 变量读，不在这里再抄一遍色值 ——
+   设计令牌改一次全站生效，硬编码的色值会悄悄变成旧色。 */
+function mkpCss(name, fb) {
+  try {
+    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return v || fb;
+  } catch (e) { return fb; }
+}
+function mkpNum(v, d) {
+  return v == null || !Number.isFinite(Number(v)) ? "—" : numText(v, d);
+}
+/* 带正负号但不带单位：这两页的资金数字全是「亿」，单位写在表头和指标名里，
+   每个数字后面再挂一个「亿」只会把表格撑宽。 */
+function mkpSign(v, d) {
+  if (v == null || !Number.isFinite(Number(v))) return "—";
+  return (Number(v) > 0 ? "+" : "") + numText(v, d === undefined ? 2 : d);
+}
+function mkpCls(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n === 0) return "dim";
+  return n > 0 ? "up" : "down";
+}
+/* 过万亿降一级：23,226 亿读起来比 2.32 万亿费劲，但也不能四舍五入成 2 万亿 */
+function mkpBig(v) {
+  const n = Number(v);
+  if (v == null || !Number.isFinite(n)) return ["—", ""];
+  return Math.abs(n) >= 1e4 ? [numText(n / 1e4, 2), "万亿"] : [numText(n, 0), "亿"];
+}
+function mkpKpis(box, items) {
+  const el = $(box);
+  if (!el) return;
+  el.innerHTML = items.map((x) =>
+    '<div class="mkp-kpi"><div class="k">' + esc(x.k) + "</div>" +
+    '<div class="v ' + (x.cls || "") + '">' + x.v +
+    (x.u ? "<small>" + esc(x.u) + "</small>" : "") + "</div>" +
+    (x.s ? '<div class="s ' + (x.scls || "") + '">' + x.s + "</div>" : "") +
+    "</div>").join("");
+}
+function mkpSort(rows, key, desc) {
+  return rows.slice().sort((a, b) => {
+    const x = a[key], y = b[key];
+    const xs = typeof x === "string", ys = typeof y === "string";
+    // 空值永远沉底，升降序都一样 —— 否则「—」会跑到榜首，看着像第一名
+    if (x == null || x === "") return 1;
+    if (y == null || y === "") return -1;
+    if (xs || ys) {
+      return desc ? String(y).localeCompare(String(x), "zh")
+        : String(x).localeCompare(String(y), "zh");
+    }
+    return desc ? y - x : x - y;
+  });
+}
+/* 只绑一次：tbody 每次都重画，表头不会 */
+function mkpBindSort(table, state, rerender) {
+  const el = $(table);
+  if (!el || el.dataset.sortBound) return;
+  el.dataset.sortBound = "1";
+  const head = el.querySelector("thead");
+  if (!head) return;
+  head.addEventListener("click", (e) => {
+    const th = e.target.closest("th[data-sort]");
+    if (!th) return;
+    const key = th.dataset.sort;
+    if (state.sort === key) state.desc = !state.desc;
+    else { state.sort = key; state.desc = true; }
+    rerender();
+  });
+}
+function mkpPaintSort(table, state) {
+  const el = $(table);
+  if (!el) return;
+  el.querySelectorAll("th[data-sort]").forEach((th) => {
+    const on = th.dataset.sort === state.sort;
+    th.classList.toggle("sorted", on);
+    th.classList.toggle("asc", on && !state.desc);
+    th.setAttribute("aria-sort", on ? (state.desc ? "descending" : "ascending") : "none");
+  });
+}
+/* 横向柱状：取「最流入的一半 + 最流出的一半」。
+   只取绝对值前 10 的话，全市场同向下跌时会整张图全是绿色，
+   看不出「相对谁强」—— 分两边取才永远能比较。 */
+function mkpTop(rows, key, n) {
+  const arr = rows.filter((r) => Number.isFinite(Number(r[key])));
+  const sorted = arr.slice().sort((a, b) => Number(b[key]) - Number(a[key]));
+  const half = Math.max(1, Math.floor((n || 10) / 2));
+  if (sorted.length <= (n || 10)) return sorted;
+  return sorted.slice(0, half).concat(sorted.slice(-half))
+    .sort((a, b) => Number(b[key]) - Number(a[key]));
+}
+function mkpFlowChart(id, rows, key) {
+  const el = document.getElementById(id);
+  if (!el || !window.echarts) return;
+  const c = chart(id);
+  const up = mkpCss("--up", "#d3403f"), down = mkpCss("--down", "#12996a");
+  const ink2 = mkpCss("--ink2", "#525c6b"), hair = mkpCss("--hairline", "#e9edf2");
+  const top = mkpTop(rows, key, 10);
+  if (!top.length) { c.clear(); return; }
+  c.setOption({
+    animation: false,
+    grid: { left: 4, right: 56, top: 8, bottom: 4, containLabel: true },
+    tooltip: {
+      trigger: "item",
+      formatter: (p) => {
+        const r = top[p.dataIndex] || {};
+        return esc(r.name || r.short || "") +
+          (r.code ? "（" + esc(r.code) + "）" : "") +
+          "<br/>" + esc(r.short || "") + "：<b>" + mkpSign(p.value, 2) + " 亿</b>";
+      }
+    },
+    xAxis: {
+      type: "value", axisLine: { show: false }, axisTick: { show: false },
+      axisLabel: { color: ink2, fontSize: 11, formatter: (v) => numText(v, 0) },
+      splitLine: { lineStyle: { color: hair } }
+    },
+    yAxis: {
+      type: "category", inverse: true,
+      data: top.map((r) => r.short || r.name),
+      axisLine: { show: false }, axisTick: { show: false },
+      axisLabel: { color: ink2, fontSize: 11 }
+    },
+    series: [{
+      type: "bar", barWidth: 12,
+      data: top.map((r) => ({
+        value: Number(r[key]),
+        itemStyle: { color: Number(r[key]) >= 0 ? up : down }
+      })),
+      label: {
+        show: true, position: "right", color: ink2, fontSize: 11,
+        formatter: (p) => mkpSign(p.value, 1)
+      }
+    }]
+  }, true);
+  c.resize();
+}
+
+/* ---------------- ETF 页 ---------------- */
+async function etpLoad(force) {
+  if (!$("#etfTable")) return;
+  if (!ETP.data) {
+    const tb = $("#etfTable tbody");
+    if (tb) tb.innerHTML = '<tr><td colspan="11" class="hint">读取中…</td></tr>';
+  }
+  const d = await api("/api/market/etf/board" + (force ? "?force=1" : ""));
+  ETP.data = d;
+  etpRender();
+}
+
+function etpRender() {
+  const d = ETP.data || {};
+  const at = $("#etfAt");
+  const tb = $("#etfTable tbody");
+  if (!d.ok || !(d.list || []).length) {
+    if (at) at.textContent = d.error || "读取失败";
+    if (tb) tb.innerHTML = '<tr><td colspan="11" class="hint">' +
+      esc(d.error || "暂未取到 ETF 行情") + "</td></tr>";
+    mkpKpis("#etfKpis", []);
+    if ($("#etfGroups")) {
+      $("#etfGroups").innerHTML = '<p class="mkp-empty">' +
+        esc(d.error || "暂未取到分组数据") + "</p>";
+    }
+    return;
+  }
+
+  if (at) {
+    at.textContent = "数据日 " + (d.date || "—") + " · " +
+      String(d.at || "").slice(11, 16) + " 读取";
+  }
+
+  const s = d.summary || {};
+  const [sv, su] = mkpBig(s.scale);
+  const [av, au] = mkpBig(s.amount);
+  const turn = s.scale ? (s.amount / s.scale) * 100 : null;
+  const ready = !!d.share_ready;
+  mkpKpis("#etfKpis", [
+    { k: "总规模", v: sv, u: su, s: (s.n || 0) + " 只 · 宽基 / 行业 / 跨境 / 商品" },
+    { k: "今日成交", v: av, u: au,
+      s: turn == null ? "—" : "占规模 " + mkpNum(turn, 2) + "%" },
+    { k: "主动买卖差", v: mkpSign(s.act_net, 1), u: "亿", cls: mkpCls(s.act_net),
+      s: "外盘 − 内盘，二级市场买盘强度" },
+    { k: "平均折溢价", v: mkpSign(s.premium_avg, 2), u: "%",
+      cls: mkpCls(s.premium_avg), s: "正为溢价，负为折价" },
+    { k: "涨跌家数", v: (s.up || 0) + " / " + (s.down || 0),
+      s: s.flat ? s.flat + " 只平盘" : "全池无平盘" },
+    { k: "申赎净流入", v: ready ? mkpSign(s.flow, 1) : "—", u: ready ? "亿" : "",
+      cls: ready ? mkpCls(s.flow) : "",
+      s: ready ? "份额变化 × IOPV，最硬的一列" : "份额历史累积中，两日后可用" }
+  ]);
+
+  // 分组汇总：按规模排序，规模大的方向更有代表性
+  const gs = (d.groups_sum || []).slice()
+    .sort((a, b) => (Number(b.scale) || 0) - (Number(a.scale) || 0));
+  if ($("#etfGroups")) {
+    $("#etfGroups").innerHTML = '<table class="pool-table mkp-mini"><thead><tr>' +
+      '<th>分组</th><th class="num">规模</th><th class="num">成交</th>' +
+      '<th class="num">主动差</th></tr></thead><tbody>' +
+      gs.map((g) =>
+        '<tr><td><span class="nm">' + esc(g.name) + "</span>" +
+        '<span class="cd">' + (g.up || 0) + "涨 " + (g.down || 0) + "跌</span></td>" +
+        '<td class="num">' + mkpNum(g.scale, 0) + "</td>" +
+        '<td class="num">' + mkpNum(g.amount, 0) + "</td>" +
+        '<td class="num ' + mkpCls(g.act_net) + '">' + mkpSign(g.act_net, 1) + "</td></tr>"
+      ).join("") + "</tbody></table>";
+  }
+
+  const pool = (d.list || []).filter((r) => ETP.group === "all" || r.group === ETP.group);
+  mkpFlowChart("chartEtfFlow", pool, "act_net");
+
+  const kw = ETP.q.trim().toLowerCase();
+  const hit = kw
+    ? pool.filter((r) => ((r.short || "") + (r.name || "") + r.code).toLowerCase()
+      .indexOf(kw) >= 0)
+    : pool;
+  const rows = mkpSort(hit, ETP.sort, ETP.desc);
+  if (tb) {
+    tb.innerHTML = rows.length ? rows.map((r) =>
+      '<tr data-code="' + r.code + '">' +
+      '<td data-c="short"><span class="nm">' + esc(r.short || r.name) + "</span>" +
+      '<span class="cd">' + r.code + "</span></td>" +
+      '<td class="num" data-c="price">' + numText(r.price, 3) + "</td>" +
+      '<td class="num ' + mkpCls(r.pct) + '" data-c="pct">' +
+      (r.pct == null ? "—" : signed(r.pct)) + "</td>" +
+      '<td class="num" data-c="amount">' + mkpNum(r.amount, 2) + "</td>" +
+      '<td class="num" data-c="turnover">' + mkpNum(r.turnover, 2) + "</td>" +
+      '<td class="num" data-c="scale">' + mkpNum(r.scale, 0) + "</td>" +
+      '<td class="num ' + mkpCls(r.act_net) + '" data-c="act_net">' +
+      mkpSign(r.act_net, 2) + "</td>" +
+      '<td class="num ' + mkpCls(r.premium) + '" data-c="premium">' +
+      mkpSign(r.premium, 2) + "</td>" +
+      '<td class="num" data-c="volratio">' + mkpNum(r.volratio, 2) + "</td>" +
+      '<td class="num" data-c="share_yi">' + mkpNum(r.share_yi, 2) + "</td>" +
+      '<td class="num ' + mkpCls(r.flow) + '" data-c="flow">' +
+      mkpSign(r.flow, 2) + "</td></tr>"
+    ).join("") : '<tr><td colspan="11" class="hint">没有匹配的 ETF</td></tr>';
+  }
+  const table = $("#etfTable");
+  if (table) table.classList.toggle("no-flow", !ready);
+  if ($("#etfCount")) $("#etfCount").textContent = rows.length + " 只";
+  mkpPaintSort("#etfTable", ETP);
+
+  if ($("#etfNote")) {
+    $("#etfNote").innerHTML =
+      "成交额、规模、换手都是当日快照；主动买卖差＝外盘−内盘，按当日均价折成钱，" +
+      "只说明二级市场里主动买盘和主动卖盘谁更强，<b>不等于资金净流入</b>。" +
+      (ready ? "" : "<br>申赎净流入＝份额变化 × IOPV，要等两个交易日：历史份额没有公开源，" +
+        "靠每天收盘后自存一份，今天这份只是基准。") +
+      mkxAbout("etf");
+  }
+}
+
+/* ---------------- 期货页 ---------------- */
+async function ftpLoad(force) {
+  if (!$("#futTable")) return;
+  if (!FTP.data) {
+    const tb = $("#futTable tbody");
+    if (tb) tb.innerHTML = '<tr><td colspan="10" class="hint">读取中…</td></tr>';
+  }
+  const d = await api("/api/market/fut/board" + (force ? "?force=1" : ""));
+  FTP.data = d;
+  ftpRender();
+}
+
+function ftpRender() {
+  const d = FTP.data || {};
+  const at = $("#futAt");
+  const tb = $("#futTable tbody");
+  if (!d.ok || !(d.list || []).length) {
+    if (at) at.textContent = d.error || "读取失败";
+    if (tb) tb.innerHTML = '<tr><td colspan="10" class="hint">' +
+      esc(d.error || "暂未取到期货行情") + "</td></tr>";
+    mkpKpis("#futKpis", []);
+    if ($("#futBoards")) {
+      $("#futBoards").innerHTML = '<p class="mkp-empty">' +
+        esc(d.error || "暂未取到板块数据") + "</p>";
+    }
+    return;
+  }
+
+  if (at) {
+    at.textContent = (d.basis === "realtime" ? "实时 · " : "日线口径 · ") +
+      (d.date || "—") + " · " + String(d.at || "").slice(11, 16) + " 读取";
+  }
+
+  const s = d.summary || {};
+  const [ov, ou] = mkpBig(s.oi_value);
+  const [av, au] = mkpBig(s.amount);
+  const [fv, fu] = mkpBig(s.flow);
+  const top = s.top_in || null;
+  mkpKpis("#futKpis", [
+    { k: "总沉淀资金", v: ov, u: ou, s: (s.n || 0) + " 个品种 · 持仓 × 乘数 × 价格" },
+    { k: "今日净流入", v: mkpSign(s.flow, 1), u: "亿", cls: mkpCls(s.flow),
+      s: "持仓变化折成钱，正为净进场" },
+    { k: "今日成交额", v: av, u: au, s: "成交量 × 乘数 × 价格" },
+    { k: "涨跌家数", v: (s.up || 0) + " / " + (s.down || 0),
+      s: s.flat ? s.flat + " 个平盘" : "无平盘品种" },
+    { k: "增仓品种", v: (s.oi_up || 0) + " / " + (s.n || 0),
+      s: "持仓增加＝新资金进场" },
+    { k: "最大流入", v: top ? mkpSign(top.flow, 1) : "—", u: top ? "亿" : "",
+      cls: top ? mkpCls(top.flow) : "", s: top ? esc(top.name + " " + top.code) : "—" }
+  ]);
+  // fv/fu 只在「最大流入」缺失时兜底，避免未使用告警
+  void fv; void fu;
+
+  const bs = (d.list || []).reduce((acc, r) => {
+    const b = r.board || "";
+    if (!acc[b]) {
+      const meta = (d.boards || []).filter((x) => x.key === b)[0] || {};
+      acc[b] = { key: b, name: meta.name || b, n: 0, oi_value: 0,
+                 flow: 0, up: 0, down: 0, flow_n: 0 };
+    }
+    const o = acc[b];
+    o.n += 1;
+    o.oi_value += Number(r.oi_value) || 0;
+    o.flow += Number(r.flow) || 0;
+    if (r.flow != null) o.flow_n += 1;
+    if ((r.pct || 0) > 0) o.up += 1;
+    else if ((r.pct || 0) < 0) o.down += 1;
+    return acc;
+  }, {});
+  const boards = Object.keys(bs).map((k) => bs[k])
+    .sort((a, b) => b.oi_value - a.oi_value);
+  if ($("#futBoards")) {
+    $("#futBoards").innerHTML = '<table class="pool-table mkp-mini"><thead><tr>' +
+      '<th>板块</th><th class="num">沉淀</th><th class="num">净流入</th>' +
+      '<th class="num">涨跌</th></tr></thead><tbody>' +
+      boards.map((g) =>
+        '<tr><td><span class="nm">' + esc(g.name) + "</span>" +
+        '<span class="cd">' + g.n + " 个</span></td>" +
+        '<td class="num">' + mkpNum(g.oi_value, 0) + "</td>" +
+        '<td class="num ' + mkpCls(g.flow) + '">' + mkpSign(g.flow, 1) + "</td>" +
+        '<td class="num">' + g.up + "/" + g.down + "</td></tr>"
+      ).join("") + "</tbody></table>";
+  }
+
+  const pool = (d.list || []).filter((r) => FTP.board === "all" || r.board === FTP.board);
+  mkpFlowChart("chartFutFlow", pool, "flow");
+
+  const kw = FTP.q.trim().toLowerCase();
+  const hit = kw
+    ? pool.filter((r) => ((r.name || "") + r.code).toLowerCase().indexOf(kw) >= 0)
+    : pool;
+  const rows = mkpSort(hit, FTP.sort, FTP.desc);
+  if (tb) {
+    tb.innerHTML = rows.length ? rows.map((r) =>
+      '<tr data-code="' + esc(r.code) + '">' +
+      '<td data-c="name"><span class="nm">' + esc(r.name || r.code) + "</span>" +
+      '<span class="cd">' + esc(r.code) + "</span></td>" +
+      '<td class="num" data-c="close">' + numText(r.close, 2) + "</td>" +
+      '<td class="num ' + mkpCls(r.pct) + '" data-c="pct">' +
+      (r.pct == null ? "—" : signed(r.pct)) + "</td>" +
+      '<td class="num" data-c="amount">' + mkpNum(r.amount, 1) + "</td>" +
+      '<td class="num" data-c="oi">' + mkpNum(r.oi, 0) + "</td>" +
+      '<td class="num ' + mkpCls(r.oi_chg) + '" data-c="oi_chg">' +
+      (r.oi_chg == null ? "—" : mkpSign(r.oi_chg, 0)) + "</td>" +
+      '<td class="num" data-c="oi_value">' + mkpNum(r.oi_value, 0) + "</td>" +
+      '<td class="num ' + mkpCls(r.flow) + '" data-c="flow">' +
+      mkpSign(r.flow, 2) + "</td>" +
+      '<td class="num ' + mkpCls(r.flow5) + '" data-c="flow5">' +
+      mkpSign(r.flow5, 1) + "</td>" +
+      '<td class="num ' + (r.basis_pct == null ? "dim" : mkpCls(r.basis_pct)) +
+      '" data-c="basis_pct">' +
+      (r.basis_pct == null ? "—" : mkpSign(r.basis_pct, 2) + "%") + "</td></tr>"
+    ).join("") : '<tr><td colspan="10" class="hint">没有匹配的品种</td></tr>';
+  }
+  if ($("#futCount")) $("#futCount").textContent = rows.length + " 个";
+  mkpPaintSort("#futTable", FTP);
+
+  if ($("#futNote")) {
+    $("#futNote").innerHTML =
+      "涨跌按<b>昨结算价</b>算（交易所口径，不是昨收盘）；沉淀资金＝持仓 × 合约乘数 × 最新价；" +
+      "净流入＝持仓变化 × 合约乘数 × 最新价，正数是新资金进场、负数是离场。" +
+      "期货零和，价格只说谁赢，持仓增减才说钱往哪走。<br>" +
+      "基差只有股指期货有值 —— 商品没有统一现货价（螺纹钢各地报价不一、原油国际定价），" +
+      "硬凑一个数会被当成真信号用。" + mkxAbout("fut");
+  }
+}
+
 /* 查看记录：存在浏览器本地，切换周期不重复记，最多 12 条 */
 const MK_HIST_KEY = "quantdesk_mk_history";
 const MK_HIST_MAX = 12;
@@ -845,6 +1351,8 @@ function mkRender(r) {
   if (r.period === "intraday" || r.period === "five") mkDrawMinute(r, c);
   else mkDrawCandle(r, c);
   c.resize();   // 从隐藏面板切入时补一次尺寸，避免图被压成一窄条
+  // 个股资讯跟随当前代码：放在渲染末尾追加，不动 mkLoad 主流程
+  mkxStockNews(r.code, r.name);
 }
 
 /* 分时 / 五日：价格线 + 均价线 + 分钟量，涨跌以昨收（五日为首日开盘）为基准 */
@@ -5422,7 +5930,7 @@ const ABOUT_DOC = [
     ]
   },
   {
-    id: "map", title: "页面地图", tag: "15 页",
+    id: "map", title: "页面地图", tag: "17 页",
     blocks: [
       { p: "左侧导航按用途分五组，每页只做一件事。下面的顺序就是推荐的使用顺序。" },
       { h: "研究" },
@@ -5434,7 +5942,9 @@ const ABOUT_DOC = [
       { h: "验证" },
       { kv: [
         ["回测总览", "T 日收盘信号、T+1 开盘成交，含佣金/印花税/过户费/滑点/涨跌停/整手；给净值、回撤、胜率、盈亏比与分年度表现。"],
-        ["行情走势", "单只标的的 K 线与指标叠加，用来核对信号位置，不做预测。"],
+        ["行情走势", "单只标的的 K 线与指标叠加，用来核对信号位置，不做预测；下半是当天的资金面与资讯。"],
+        ["ETF 资金流向", "30 只 ETF 的规模、成交、换手、主动买卖差、折溢价与申赎净流入，分宽基/行业/跨境/商品四组；回答「钱在申购还是赎回」。"],
+        ["期货主力", "35 个品种的沉淀资金、持仓变化、资金净流入与近 5 日，分七个板块；回答「钱在哪个品种里加仓」。"],
         ["因子体检", "单因子 IC/RankIC、分层收益、换手与相关性；判断某个因子是不是已经被榨干，再决定要不要加维度。"],
         ["参数扫描", "对 TopN、持有期、行业上限等做网格，输出参数敏感度，避免只看一组「最好看」的参数。"]
       ] },
@@ -5480,6 +5990,75 @@ const ABOUT_DOC = [
         ["模型", "只在手动重训后更新。频繁重训会让参数在噪声里乱跳，反而不如不训。"]
       ] },
       { note: "盘中不要反复点全市场刷新：行情源有频率限制，连续点击会触发冷却，反而更慢。" }
+    ]
+  },
+  {
+    id: "market", title: "行情走势：当日资金面与资讯", tag: "资金面 / 资讯",
+    blocks: [
+      { p: "行情走势页上半是单只标的的看图，下半回答另一个问题：**今天钱往哪走了**。上半跟随输入的代码；下半的资金面与 7×24 快讯跟随当天，只有右下角的个股资讯跟随代码 —— 换了代码快讯不变是设计如此，不是没刷新。" },
+      { p: "ETF 与期货的完整版已独立成页（导航「ETF 资金」「期货主力」）。之前它们以两张精简卡挂在这里，每张只剩三列，看不出资金到底在哪个方向堆 —— 所以拆出去，这里只留一屏资金面。" },
+      { h: "两块看什么" },
+      { kv: [
+        ["资金面", "两融余额与净买入、龙虎榜成交与净买、大宗成交与折溢价，取自本地 capital 表。大宗折溢价按**成交额加权**，不是按家数平均 —— 否则 500 万的小单与 5 亿的大单同权。"],
+        ["资讯", "左栏东财 7×24 快讯（全市场视角），右栏按当前股票名称检索的个股新闻。"]
+      ] },
+      { h: "几个容易误解的口径" },
+      { kv: [
+        ["资金面为什么不是今天的数", "两融、龙虎榜、大宗都是 T+1 披露，卡上标的是**数据日期**而不是今天。北向已停止披露个股每日持股，所以没有这一路。"]
+      ] },
+      { h: "资讯为什么不打情绪分" },
+      { ul: [
+        "**方正金工 2025-03**：「热点漂移」周度 IC 3.7%、多空年化 27.3%，但 2024-09 反弹后阶段性失效，沪深300 里几乎无效。",
+        "**华泰金工**：舆情因子沪深300 内最好、全 A 最差；沪深300 多头不稳，2018 年持续回撤。",
+        "**瑞银 × 通联**：空头端收益高于多头端，与资金流结合才把多空年化从 18.5% 提到 25%。"
+      ] },
+      { note: "结论：舆情会阶段性失效、方向也不稳定。给它打「利好 / 利空」标签，人就会当信号用，而它恰恰最不该被当信号。这一版只做「让人看到」，不进 24 因子、不进选股打分。日后真要做因子，路径是先落库攒样本 → 接因子体检的 IC 框架 → IC 时序稳定了再谈进模型。" }
+    ]
+  },
+  {
+    id: "etf", title: "ETF 资金流向", tag: "份额 / 申赎 / 折溢价",
+    blocks: [
+      { p: "这一页只看一件事：**钱是在申购还是在赎回**。ETF 与个股不同 —— 个股的「资金流」是按成交单大小推算的，同一笔钱当天可以来回倒好几次；ETF 的份额是登记在册的，申购赎回是真金白银打到基金公司的，躲不掉。" },
+      { h: "页面上有什么" },
+      { kv: [
+        ["概览条", "总规模、今日成交、主动买卖差、平均折溢价、涨跌家数、申赎净流入。六个数字一眼看完全池的量级与方向。"],
+        ["主动买卖差 Top 10", "取「最流入的一半 + 最流出的一半」。只取绝对值前十的话，全市场同向下跌时整张图全是绿色，看不出相对谁强。"],
+        ["分组汇总", "宽基 / 行业 / 跨境 / 商品各自的规模、成交、主动差。跨境 ETF 是 T+0，换手率天然偏高，横向比要分组比。"],
+        ["全池明细", "30 只 ETF，11 列。点表头排序、点行跳到行情页看它的 K 线。"]
+      ] },
+      { h: "几个容易误解的口径" },
+      { kv: [
+        ["份额变化为什么要等两天", "ETF 的历史份额没有任何公开源（上交所两个接口返回 0 条、东财两个报表不存在），只能每天收盘后自己落一份到 `etf_share`。上线第一天这份只是基准，第二个交易日才有「变化」。收盘后打开页面会自动补一份，定时任务关着也照样攒。"],
+        ["为什么份额比涨跌重要", "ETF 涨跌是净值驱动的，涨了不代表有人进来；份额变化才是有人真金白银申购赎回。所以这一页的第一列不是涨跌，是申赎净流入。"],
+        ["申赎净流入怎么算", "份额变化（份）× IOPV（元/份）。只乘份额不乘净值，等于把「份」当成「元」—— 4 元的 ETF 会差 4 倍。"],
+        ["主动买卖差 ≠ 资金净流入", "它是外盘减内盘，衡量二级市场里主动买盘和主动卖盘谁更强。有人买就有人卖，净额永远对得上，所以它不是「净流入」，别当成申赎用。"],
+        ["为什么确定 f85 是 IOPV", "均价（VWAP）必然落在当日最低~最高之间，IOPV 是算出来的公允价值，可以越界。实测 510500 当日最低 6.445 而 f85 = 6.438，另有两只是同样越界，且与「成交额÷成交量」自算的 VWAP 差 0.005~0.11 —— 所以它不是均价。"],
+        ["折溢价怎么读", "溢价高说明有人抢着买，也可能是在追高；折价大可能是恐慌，也可能是流动性差。跨境 ETF 受时差影响，折溢价常比宽基大，不能单独当信号。"]
+      ] },
+      { note: "这一页不做轮动策略、不做回测。数据是腾讯批量快照，60 秒缓存；份额快照在收盘后由读取路径自己补，不依赖定时任务是否开启。" }
+    ]
+  },
+  {
+    id: "fut", title: "期货主力", tag: "沉淀资金 / 持仓变化",
+    blocks: [
+      { p: "期货是零和市场：**价格只说谁赢，持仓增减才说钱往哪走**。价涨仓增＝多头主动进场，价涨仓减＝空头回补，价跌仓增＝空头主动进场。这一页就是围绕「持仓」和「钱」展开的。" },
+      { h: "页面上有什么" },
+      { kv: [
+        ["概览条", "总沉淀资金、今日净流入、今日成交额、涨跌家数、增仓品种数、最大流入品种。"],
+        ["品种资金净流入 Top 10", "同样取「最流入的一半 + 最流出的一半」，避免单边行情下整张图同色。"],
+        ["板块汇总", "股指 / 贵金属 / 有色 / 黑色 / 能化 / 农产品 / 国债，按沉淀资金排序。板块之间的资金迁移比单个品种更有信息量。"],
+        ["全品种明细", "35 个品种，含持仓变化与近 5 日净流入。近 5 日是「今天 + 前 4 个交易日」同口径连加，用来区分「今天突然流入」和「一直在流入」。"]
+      ] },
+      { h: "几个容易误解的口径" },
+      { kv: [
+        ["涨跌为什么不用昨收", "期货的交易所口径按**昨结算价**。两者平时差得不多，但换月、涨跌停、保证金都按结算价算，混用会在关键时刻差一档。"],
+        ["沉淀资金是什么", "持仓量 × 合约乘数 × 最新价。这是这个品种里「压着多少钱」，不是成交量乘出来的流水 —— 流水一天能转好几遍，沉淀资金才是存量。"],
+        ["净流入怎么算", "持仓变化 × 合约乘数 × 最新价。用**当日价**折成钱，所以它和「沉淀资金的日变化」会有小差异（老仓位也按新价重估了）。要的是「今天新进场多少钱」，用当日价更直观。"],
+        ["合约乘数为什么不能凑合", "沉淀资金和净流入全靠它折算，填错一位就是十倍百倍的错。逐个对照交易所合约文本填的：股指 IF/IH 300 元/点、IC/IM 200 元/点；国债 10000 元/点；黄金 1000 克；白银 15 千克；铜/铝/锌 5 吨、镍/锡 1 吨；螺纹/热卷 10 吨、铁矿/焦炭 100 吨、焦煤 60 吨；原油 1000 桶；豆粕/豆油/棕榈/玉米/菜粕/菜油/白糖 10 吨、棉花 5 吨。"],
+        ["商品期货为什么没有基差", "螺纹钢各地报价不一、原油是国际定价，没有统一现货价。留「—」而不是硬凑一个数，硬凑的数会被当成真信号用。只有股指期货有现货指数，才算得出基差。"],
+        ["成交额是估的", "商品期货接口不给成交额，用 成交量 × 乘数 × 最新价 估，和文华/同花顺的口径一致。股指期货有现成值，直接用。"]
+      ] },
+      { note: "不做交易、不做回测、不做连续合约换月。数据是新浪实时（`nf_` 前缀，商品 44 字段、股指 50 字段两套布局），拿不到时退日线并把整页标成「日线口径」。" }
     ]
   },
   {
@@ -8080,6 +8659,7 @@ const TAB_TITLES = {
   gate: "验收门槛",
   overview: "回测总览", kline: "行情走势", factors: "因子体检", scan: "参数扫描",
   hub: "数据中枢", ind: "行业与强度",
+  etf: "ETF 资金流向", fut: "期货主力",
   pool: "股票池与行情", real: "实盘复盘", journal: "复盘日记",
   terms: "术语表", about: "关于"
 };
@@ -8087,6 +8667,7 @@ const TAB_GROUPS = {
   screen: "选股", stock: "选股", picks: "选股",
   gate: "验证", overview: "验证", factors: "验证", scan: "验证",
   kline: "行情与数据", pool: "行情与数据", ind: "行情与数据", hub: "行情与数据",
+  etf: "行情与数据", fut: "行情与数据",
   real: "实盘", journal: "实盘",
   terms: "其他", about: "其他"
 };
@@ -8099,6 +8680,7 @@ const TAB_GROUP_KEY = {
   screen: "screen", stock: "screen", picks: "picks",
   gate: "gate", overview: "verify", kline: "market", factors: "data", scan: "verify",
   hub: "data", ind: "data", pool: "data", real: "real", journal: "real",
+  etf: "market", fut: "market",
   terms: "other", about: "other"
 };
 const POOL_LOADED = { done: false };
@@ -8129,7 +8711,11 @@ function ensureTabData(name) {
     mkHistRender();
     // 分时 / 五日是盘中数据，每次进入都拉一次（后端有 15s 缓存兜底）
     mkLoad(null, { force: MK.period === "intraday" || MK.period === "five" });
+    // 当日资金面与资讯：进页面就取一次，之后靠 120 秒轮询软刷新
+    mkxLoad(false);
   }
+  if (name === "etf") etpLoad(false);
+  if (name === "fut") ftpLoad(false);
   if (name === "overview") {
     // 参数一字未改就直接复用上一次结果，不再每次切页都重跑。
     // 扫描页只要热力图，不需要完整回测（K 线/月度/成交明细都在总览），
@@ -8531,6 +9117,66 @@ function bind() {
   $("#btnMkHistClear").addEventListener("click", (e) => {
     twoStep(e.currentTarget, "确认清空", () => { mkHistSave([]); mkHistRender(); });
   });
+
+  /* ---- ETF 资金 / 期货主力两页 ---- */
+  // 分组切换：数据一次全取回来了，切换只重画不重请求 —— 点一下要立刻有反应
+  const bindSeg = (sel, state, key, render) => {
+    const el = $(sel);
+    if (!el) return;
+    el.addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-g]");
+      if (!b || b.dataset.g === state[key]) return;
+      state[key] = b.dataset.g;
+      el.querySelectorAll("button[data-g]").forEach((x) => {
+        const on = x === b;
+        x.classList.toggle("on", on);
+        x.setAttribute("aria-selected", on ? "true" : "false");
+      });
+      render();
+    });
+  };
+  bindSeg("#etfSeg", ETP, "group", etpRender);
+  bindSeg("#futSeg", FTP, "board", ftpRender);
+  if ($("#etfQ")) {
+    $("#etfQ").addEventListener("input", (e) => {
+      ETP.q = e.target.value || "";
+      etpRender();
+    });
+  }
+  if ($("#futQ")) {
+    $("#futQ").addEventListener("input", (e) => {
+      FTP.q = e.target.value || "";
+      ftpRender();
+    });
+  }
+  if ($("#etfRefresh")) {
+    $("#etfRefresh").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      await etpLoad(true);
+      btn.disabled = false;
+      toast("ETF 数据已刷新", "ok");
+    });
+  }
+  if ($("#futRefresh")) {
+    $("#futRefresh").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      await ftpLoad(true);
+      btn.disabled = false;
+      toast("期货数据已刷新", "ok");
+    });
+  }
+  // ETF 点一行看它的 K 线：复用 openChart，不新写一套跳转
+  if ($("#etfTable")) {
+    $("#etfTable").addEventListener("click", (e) => {
+      const tr = e.target.closest("tbody tr[data-code]");
+      if (tr) openChart(tr.dataset.code);
+    });
+    mkpBindSort("#etfTable", ETP, etpRender);
+  }
+  // 期货没有对应的 K 线页，行不可点，只做排序
+  if ($("#futTable")) mkpBindSort("#futTable", FTP, ftpRender);
   // 「历史截止日」提示可点：一键清空日期过滤，回到最新行情
   $("#scrAsOfTag").addEventListener("click", () => {
     if (!$("#scrAsOfTag").classList.contains("warn")) return;
@@ -8731,6 +9377,17 @@ function bind() {
   setInterval(() => {
     if (!document.hidden && document.body.dataset.page === "kline") mkIndicesLoad();
   }, 30000);
+  // 资讯与资金面慢得多：2 分钟一次，且只软刷新（不清空、不重画加载态）
+  setInterval(() => {
+    if (!document.hidden && document.body.dataset.page === "kline" && MKX.loaded) mkxLoad(false);
+  }, 120000);
+  // ETF / 期货两页也按 2 分钟软刷新：盘中的资金流向是变的，
+  // 但一秒一次既没必要也会把腾讯/新浪打爆。后端自己还有 60 秒缓存兜底。
+  setInterval(() => {
+    if (document.hidden) return;
+    if (document.body.dataset.page === "etf" && ETP.data) etpLoad(false);
+    if (document.body.dataset.page === "fut" && FTP.data) ftpLoad(false);
+  }, 120000);
   // 设置入口：原位置只留按钮，点开统一跳到数据中枢对应分类
   if ($("#btnScrSettings")) $("#btnScrSettings").addEventListener("click", () => goHub("screen"));
   if ($("#btnBtCost")) $("#btnBtCost").addEventListener("click", () => goHub("backtest"));

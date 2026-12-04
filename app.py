@@ -45,6 +45,9 @@ import datapack
 import capital
 import stockview
 import recorder
+import etfdata
+import futdata
+import newsfeed
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -507,6 +510,94 @@ def index_quotes():
     """行情走势顶部的五个主要指数：上证 / 深证 / 创业板 / 北证 / 科创。"""
     try:
         return jsonify(chartdata.indices())
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/market/etf")
+def market_etf():
+    """ETF 当日资金流向。group = wide / industry / crossborder / commodity。
+
+    份额变化列要等两个交易日才有值（历史份额无公开源，只能自己每天落一份），
+    所以 share_ready=False 是正常状态，不是故障。
+    """
+    try:
+        return jsonify(etfdata.group(request.args.get("group", "wide"),
+                                     force=request.args.get("force") == "1"))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/market/etf/snapshot", methods=["POST"])
+def market_etf_snapshot():
+    """落一份当日份额（收盘后由调度触发，也可手动点一次）。"""
+    try:
+        return jsonify(etfdata.snapshot_shares())
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/market/fut")
+def market_fut():
+    """期货主力当日行情。limit 控制取前几个品种（列表按股指 → 商品的顺序）。"""
+    try:
+        n = int(request.args.get("limit") or 8)
+        return jsonify(futdata.quote(limit=max(1, min(n, 20)),
+                                     force=request.args.get("force") == "1"))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/market/etf/board")
+def market_etf_board():
+    """ETF 全池一屏：概览 + 分组汇总 + 30 只明细（ETF 页用）。
+
+    与 /api/market/etf 的区别：那个是给行情页那张小卡用的单组数据，
+    这个要一次给全，前端切换分组、排序、筛选都不再请求。
+    """
+    try:
+        return jsonify(etfdata.board(force=request.args.get("force") == "1"))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/market/fut/board")
+def market_fut_board():
+    """期货全品种一屏：概览 + 板块汇总 + 35 个品种（期货页用）。
+
+    首取要补 30 多个品种的日线来算昨持仓与近 5 日，约 2 秒；
+    之后 60 秒内走缓存。
+    """
+    try:
+        return jsonify(futdata.board(force=request.args.get("force") == "1"))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/market/news")
+def market_news():
+    """当日资讯。不带 code 返回 7×24 快讯；带 code 返回该股资讯。
+
+    个股资讯按名称查（东财按代码查不到），没给 name 时用 watchlist 反查一次。
+    """
+    try:
+        code = (request.args.get("code") or "").strip()
+        if not code:
+            return jsonify(newsfeed.market(force=request.args.get("force") == "1"))
+        name = (request.args.get("name") or "").strip()
+        if not name:
+            name = watchlist.lookup(code).get("name") or ""
+        return jsonify(newsfeed.stock(name, code,
+                                      force=request.args.get("force") == "1"))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/market/capital")
+def market_capital():
+    """资金面汇总：两融 / 龙虎榜 / 大宗交易。T+1 披露，日期常比行情晚一天。"""
+    try:
+        return jsonify(capital.board_summary())
     except Exception as e:
         return fail(e)
 

@@ -463,3 +463,49 @@ def preview(codes: list[str], as_of: str = "") -> dict:
                      "north_ratio": None if pd.isna(r["north_ratio"]) else round(float(r["north_ratio"]), 3)})
     return {"ok": True, "as_of": str(df["date"].max()), "rows": rows,
             "unit": "龙虎榜/大宗=万元，融资余额=亿元"}
+
+def board_summary() -> dict:
+    """资金面一屏汇总：两融 / 龙虎榜 / 大宗交易，取最近一个已入库交易日。
+
+    只做展示，不进任何打分。三个口径都是 T+1 披露，所以 date 通常比行情晚一个
+    交易日 —— 页面必须按 date 标「截至 X 月 X 日」，写成「今日」就是错的。
+    北向不在此列：交易所 2024-08 起停止披露个股每日持股，A 股这一路已经是空的。
+    """
+    import store
+    c = store.conn()
+    row = c.execute("SELECT MAX(date) FROM capital").fetchone()
+    day = (row[0] or "") if row else ""
+    if not day:
+        return {"ok": False, "error": "资金流数据还没有入库"}
+    a = c.execute(
+        "SELECT COUNT(lhb_net), SUM(lhb_net), SUM(lhb_amt),"
+        "       COUNT(blk_amt), SUM(blk_amt),"
+        "       SUM(CASE WHEN blk_amt>0 THEN blk_prem*blk_amt END),"
+        "       COUNT(margin_bal), SUM(margin_bal), SUM(margin_net)"
+        "  FROM capital WHERE date=?", (day,)).fetchone()
+    n_lhb, lhb_net, lhb_amt, n_blk, blk_amt, prem_w, n_mg, mg_bal, mg_net = a
+    # 大宗折溢价按成交额加权：按家数平均会让一笔 500 万的小单和一笔 5 亿的大单同权
+    prem = None
+    if blk_amt and prem_w is not None and float(blk_amt) > 0:
+        prem = round(float(prem_w) / float(blk_amt), 2)
+
+    def yi(v):
+        return None if v is None else round(float(v) / 1e8, 2)
+
+    try:
+        ref = store.data_day()
+    except Exception:
+        ref = ""
+    lag = 0
+    if ref and ref > day:
+        try:
+            import pipeline
+            lag = int(pipeline._lag(pipeline._market_days(ref), day) or 0)
+        except Exception:
+            lag = 0
+    return {
+        "ok": True, "date": day, "ref": ref, "lag": lag,
+        "margin_bal": yi(mg_bal), "margin_net": yi(mg_net), "margin_n": int(n_mg or 0),
+        "lhb_net": yi(lhb_net), "lhb_amt": yi(lhb_amt), "lhb_n": int(n_lhb or 0),
+        "blk_amt": yi(blk_amt), "blk_prem": prem, "blk_n": int(n_blk or 0),
+    }

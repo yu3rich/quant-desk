@@ -105,6 +105,14 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2v3M4 11v3M4 5h0M8 1v4M8 9v3M12 3v3M12 10v3"/><rect x="2.6" y="5" width="2.8" height="6" rx=".6"/><rect x="6.6" y="5" width="2.8" height="4" rx=".6"/><rect x="10.6" y="6" width="2.8" height="4" rx=".6"/></svg>
           <span>行情走势</span>
         </button>
+        <button class="tab nav-item" data-tab="etf">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 13V9M6 13V5.5M10 13V7.5M14 13V3"/><path d="M2 13h12"/></svg>
+          <span>ETF 资金</span>
+        </button>
+        <button class="tab nav-item" data-tab="fut">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13V6M7 13V3M11 13V8M15 13V5"/><path d="M1.6 13h13"/><path d="M3 6l4-3 4 5 4-3"/></svg>
+          <span>期货主力</span>
+        </button>
         <button class="tab nav-item" data-tab="pool">
           <svg viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="4" rx="5.4" ry="2.2"/><path d="M2.6 4v8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V4M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
           <span>股票池与行情</span>
@@ -753,6 +761,182 @@
           </aside>
         </div>
         <p class="hint" id="mkNote">分时与五日按分钟还原盘中走势；日、周、月为前复权蜡烛图，最新价与实时行情一致。滚轮或拖动可缩放。</p>
+      </div>
+
+      <!-- 当日资金面：跟随当天，与上方代码无关。
+           ETF 与期货的完整版已独立成页（导航「ETF 资金」「期货主力」），
+           这里只留一屏资金面，避免同一个数在三个地方各写一遍。 -->
+      <div class="mkx-row" id="mkExtA" aria-label="当日资金面">
+        <div class="card mkx-card" id="mkCapCard">
+          <div class="mkx-head">
+            <h3>资金面<i class="q" tabindex="0" role="button"
+              data-tip="两融、龙虎榜、大宗交易都是 T+1 披露，日期通常比行情晚一个交易日，卡上标的是数据日期而不是今天。"
+              aria-label="说明">?</i></h3>
+            <span class="mkx-sub" id="mkCapAt"></span>
+          </div>
+          <div class="mkx-body" id="mkCapBody"><p class="mkx-empty">读取中…</p></div>
+          <p class="mkx-note" id="mkCapNote"></p>
+        </div>
+      </div>
+
+      <!-- 区 B：左跟随当天，右跟随上方代码 —— 两者必须能一眼分清 -->
+      <div class="mkx-row" id="mkExtB" aria-label="当日资讯">
+        <div class="card mkx-card wide" id="mkNewsCard">
+          <div class="mkx-head">
+            <h3>7×24 市场快讯</h3>
+            <span class="mkx-sub" id="mkNewsAt"></span>
+          </div>
+          <ul class="mkx-news" id="mkNewsList"></ul>
+          <p class="mkx-note">全市场视角，不跟随上方代码。仅作信息展示，未做情绪打分。</p>
+        </div>
+
+        <div class="card mkx-card" id="mkStockNewsCard">
+          <div class="mkx-head">
+            <h3>个股资讯<i class="q" tabindex="0" role="button"
+              data-tip="按当前股票名称检索东财新闻，只保留标题或正文确实提到它的条目。"
+              aria-label="说明">?</i></h3>
+            <span class="mkx-sub" id="mkStockNewsSub">跟随上方代码</span>
+          </div>
+          <ul class="mkx-news" id="mkStockNewsList"></ul>
+        </div>
+      </div>
+    </section>
+
+
+    <!-- ===================== ETF 资金 ===================== -->
+    <section class="panel" data-panel="etf">
+      <div class="mkp-head">
+        <div class="mkp-title">
+          <h2>ETF 资金流向</h2>
+          <p class="mkp-sub">规模、成交与资金方向 · <span id="etfAt">读取中…</span></p>
+        </div>
+        <div class="mkp-actions">
+          <div class="mkp-seg" id="etfSeg" role="tablist" aria-label="ETF 分组">
+            <button type="button" class="on" data-g="all" role="tab" aria-selected="true">全部</button>
+            <button type="button" data-g="wide" role="tab" aria-selected="false">宽基</button>
+            <button type="button" data-g="industry" role="tab" aria-selected="false">行业</button>
+            <button type="button" data-g="crossborder" role="tab" aria-selected="false">跨境</button>
+            <button type="button" data-g="commodity" role="tab" aria-selected="false">商品</button>
+          </div>
+          <button class="btn sec sm" id="etfRefresh" type="button">刷新</button>
+        </div>
+      </div>
+
+      <div class="mkp-kpis" id="etfKpis" aria-label="ETF 概览"></div>
+
+      <div class="mkp-split">
+        <div class="card mkp-card">
+          <div class="mkp-card-head">
+            <h3>主动买卖差 Top 10<i class="q" tabindex="0" role="button"
+              data-tip="外盘减内盘，按当日均价折成钱。衡量二级市场里主动买盘和主动卖盘谁更强；它不等于资金净流入 —— 有人买就有人卖，净额永远是零。"
+              aria-label="说明">?</i></h3>
+            <span class="mkp-legend"><i class="lg up"></i>净买入<i class="lg down"></i>净卖出</span>
+          </div>
+          <div id="chartEtfFlow" class="chart mkp-chart"></div>
+        </div>
+        <div class="card mkp-card">
+          <div class="mkp-card-head">
+            <h3>分组汇总</h3>
+            <span class="mkp-hint">按规模排序</span>
+          </div>
+          <div class="mkp-side" id="etfGroups"><p class="mkp-empty">读取中…</p></div>
+        </div>
+      </div>
+
+      <div class="card mkp-card">
+        <div class="mkp-card-head">
+          <h3>全池明细 <span class="pill" id="etfCount">—</span></h3>
+          <input id="etfQ" class="mkp-search" type="text" placeholder="筛选名称 / 代码" autocomplete="off">
+        </div>
+        <div class="mkp-tw">
+          <table class="pool-table mkp-tbl" id="etfTable">
+            <thead><tr>
+              <th data-sort="short">名称</th>
+              <th class="num" data-sort="price">现价</th>
+              <th class="num" data-sort="pct">涨跌</th>
+              <th class="num" data-sort="amount">成交额</th>
+              <th class="num" data-sort="turnover">换手</th>
+              <th class="num" data-sort="scale">规模</th>
+              <th class="num" data-sort="act_net">主动差</th>
+              <th class="num" data-sort="premium">折溢价</th>
+              <th class="num" data-sort="volratio">量比</th>
+              <th class="num" data-sort="share_yi">份额</th>
+              <th class="num" data-sort="flow">申赎净流入</th>
+            </tr></thead>
+            <tbody><tr><td colspan="11" class="hint">读取中…</td></tr></tbody>
+          </table>
+        </div>
+        <p class="mkp-note" id="etfNote"></p>
+      </div>
+    </section>
+
+
+    <!-- ===================== 期货主力 ===================== -->
+    <section class="panel" data-panel="fut">
+      <div class="mkp-head">
+        <div class="mkp-title">
+          <h2>期货主力</h2>
+          <p class="mkp-sub">沉淀资金与持仓变化 · <span id="futAt">读取中…</span></p>
+        </div>
+        <div class="mkp-actions">
+          <div class="mkp-seg" id="futSeg" role="tablist" aria-label="期货板块">
+            <button type="button" class="on" data-g="all" role="tab" aria-selected="true">全部</button>
+            <button type="button" data-g="index" role="tab" aria-selected="false">股指</button>
+            <button type="button" data-g="metal" role="tab" aria-selected="false">贵金属</button>
+            <button type="button" data-g="base" role="tab" aria-selected="false">有色</button>
+            <button type="button" data-g="black" role="tab" aria-selected="false">黑色</button>
+            <button type="button" data-g="energy" role="tab" aria-selected="false">能化</button>
+            <button type="button" data-g="agri" role="tab" aria-selected="false">农产品</button>
+            <button type="button" data-g="rate" role="tab" aria-selected="false">国债</button>
+          </div>
+          <button class="btn sec sm" id="futRefresh" type="button">刷新</button>
+        </div>
+      </div>
+
+      <div class="mkp-kpis" id="futKpis" aria-label="期货概览"></div>
+
+      <div class="mkp-split">
+        <div class="card mkp-card">
+          <div class="mkp-card-head">
+            <h3>品种资金净流入 Top 10<i class="q" tabindex="0" role="button"
+              data-tip="持仓变化 × 合约乘数 × 最新价。期货零和，价格只说谁赢，持仓增减才说新钱是进场还是离场。正数是净进场，负数是净离场。"
+              aria-label="说明">?</i></h3>
+            <span class="mkp-legend"><i class="lg up"></i>净流入<i class="lg down"></i>净流出</span>
+          </div>
+          <div id="chartFutFlow" class="chart mkp-chart"></div>
+        </div>
+        <div class="card mkp-card">
+          <div class="mkp-card-head">
+            <h3>板块汇总</h3>
+            <span class="mkp-hint">按沉淀资金排序</span>
+          </div>
+          <div class="mkp-side" id="futBoards"><p class="mkp-empty">读取中…</p></div>
+        </div>
+      </div>
+
+      <div class="card mkp-card">
+        <div class="mkp-card-head">
+          <h3>全品种明细 <span class="pill" id="futCount">—</span></h3>
+          <input id="futQ" class="mkp-search" type="text" placeholder="筛选品种 / 代码" autocomplete="off">
+        </div>
+        <div class="mkp-tw">
+          <table class="pool-table mkp-tbl static" id="futTable">
+            <thead><tr>
+              <th data-sort="name">品种</th>
+              <th class="num" data-sort="close">最新</th>
+              <th class="num" data-sort="pct">涨跌</th>
+              <th class="num" data-sort="amount">成交额</th>
+              <th class="num" data-sort="oi">持仓量</th>
+              <th class="num" data-sort="oi_chg">持仓变化</th>
+              <th class="num" data-sort="oi_value">沉淀资金</th>
+              <th class="num" data-sort="flow">净流入</th>
+              <th class="num" data-sort="flow5">近 5 日</th>
+              <th class="num" data-sort="basis_pct">基差</th>
+            </tr></thead>
+            <tbody><tr><td colspan="10" class="hint">读取中…</td></tr></tbody>
+          </table>
+        </div>
+        <p class="mkp-note" id="futNote"></p>
       </div>
     </section>
 
