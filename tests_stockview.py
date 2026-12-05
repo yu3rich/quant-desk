@@ -93,18 +93,24 @@ def test_local_report():
         check(False, "画像不可用，跳过模板检查")
         return
     r = stockview.local_report(d)
-    for sec in ("## 结论摘要", "## 多空对照", "## 模型与因子",
-                "## 基本面与估值", "## 风险与观察点"):
+    # 节名必须和 SECTIONS 完全一致：模型输出与本地模板共用一套骨架，
+    # 用户不该因为「今天没配 LLM」就换一套阅读方式。
+    for sec in stockview.SECTIONS:
         check(sec in r, "含小节 " + sec)
+    check(r.count("## ") == len(stockview.SECTIONS),
+          "不多不少正好 %d 节（实际 %d）" % (len(stockview.SECTIONS), r.count("## ")))
     for word in ("买入", "卖出", "止损", "止盈", "加仓", "减仓", "建议"):
         check(word not in r, "不出现「%s」" % word)
     # 允许「不是目标价」这种合规声明，但不能把目标价当结论给出来
     check(r.replace("不是目标价", "").count("目标价") == 0,
           "只在否定语境提到目标价")
     check("本地模板" in r, "明确标注本地模板")
-    check("ATR14" in r, "含 ATR 参考位")
-    check(("PE 分位" in r or "PB 分位" in r) and "不是目标价" in r,
-          "含相对估值区间且注明不是目标价")
+    # 说人话的硬要求：因子键名对读者没有信息量，本地模板必须全部翻译掉。
+    # 24 个键名逐个查，漏一个就是「术语重」又回来了。
+    leaked = [k for k in stockview._SAY if k in r]
+    check(not leaked, "不出现因子键名（泄漏：%s）" % ",".join(leaked))
+    check("每天上下平均" in r, "含 ATR 的人话表述")
+    check("不是目标价" in r, "含相对估值区间且注明不是目标价")
 
 
 def test_archive_roundtrip():

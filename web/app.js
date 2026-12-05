@@ -3330,8 +3330,15 @@ function goJournal(day) {
 /* ---------------- 单股分析：模型分 + 因子分位 + AI 解读（每次存档） ---------------- */
 const STK = {
   loaded: false, busy: false, code: "", id: null, detail: null,
-  report: "", mode: "", model: "", at: "", warn: "", reports: [], debate: null
+  report: "", mode: "", model: "", at: "", warn: "", reports: [], debate: null,
+  // 阅读详略：brief = 每节只留一句，full = 全文。是个人偏好，记在本机。
+  read: "brief"
 };
+/* 默认简明 —— 第一次打开报告的人要的是结论，不是五节推导。
+   选过「看细节」的人下次进来仍是全文，不用每次重新切。 */
+try {
+  if (localStorage.getItem("quantdesk_stk_read") === "full") STK.read = "full";
+} catch (e) { /* 隐私模式下 localStorage 不可读，用默认值 */ }
 
 function stkNum(v, d) {
   const n = Number(v);
@@ -3477,6 +3484,101 @@ function stkRenderHist() {
         '" data-tip="删除这条记录">×</button></div>';
   }).join("");
 }
+/* ---------------- 报告的两种读法 ----------------
+   同一份报告要同时服务两种人：只想先判断「值不值得看」的，和要逐条核对推导的。
+   以前只有全文平铺一种 —— 五节、每节几百字，普通投资者滚两屏就放弃了，
+   而他真正要的答案（现在什么位置、凭什么、什么时候算看错）第一节就写完了。
+
+   简明版规则：
+     · 结论摘要留前三块 —— 它本来就是摘要，再砍就没内容了；
+     · 其余每节只留第一句实质内容；「支持它的地方：」这种引导句本身没信息量，跳过；
+     · 列表节取第一条。
+   看细节 = 原样全文。两种读法共用同一个 mdRender，不维护两套渲染。 */
+function stkBlocks(body) {
+  const out = [];
+  let buf = [];
+  // 空行是段落分隔符，必须断开 —— 否则整节的多段会被并成一段，
+  // 「取第一句」就变成「取整节第一句」，看起来对、实际丢了大半内容。
+  const flush = () => {
+    if (buf.length) { out.push({ t: "p", s: buf.join(" ") }); buf = []; }
+  };
+  for (const raw of body) {
+    const s = String(raw || "").trim();
+    if (!s) { flush(); continue; }
+    let m = /^[-*+]\s+(.*)$/.exec(s);
+    if (m) { flush(); out.push({ t: "li", s: m[1] }); continue; }
+    m = /^\d+[.)]\s+(.*)$/.exec(s);
+    if (m) { flush(); out.push({ t: "li", s: m[1] }); continue; }
+    if (/^>/.test(s)) { flush(); continue; }   // 本地模板末尾那句免责声明不进简明版
+    buf.push(s);
+  }
+  flush();
+  return out;
+}
+function stkFirstSentence(s) {
+  const t = String(s || "").replace(/\s+/g, " ").trim();
+  if (!t) return "";
+  let cut = (/^.*?[。！？]/.exec(t) || [t])[0];
+  if (cut.length > 88) cut = cut.slice(0, 86) + "…";
+  // 截断可能把 **加粗** 从中间切开，补回闭合标记，否则页面上会露出两个星号
+  if ((cut.match(/\*\*/g) || []).length % 2) cut += "**";
+  return cut;
+}
+function stkSections(src) {
+  const out = [];
+  let cur = { h: "", body: [] };
+  for (const raw of String(src || "").replace(/\r\n/g, "\n").split("\n")) {
+    const m = /^##\s+(.*)$/.exec(raw.trim());
+    if (m) {
+      if (cur.h || cur.body.some((x) => x.trim())) out.push(cur);
+      cur = { h: m[1], body: [] };
+    } else {
+      cur.body.push(raw);
+    }
+  }
+  if (cur.h || cur.body.some((x) => x.trim())) out.push(cur);
+  return out;
+}
+function stkReportHtml(src, brief) {
+  const secs = stkSections(src);
+  if (!secs.length) return mdRender(src);
+  return secs.map((s) => {
+    const head = s.h ? "<h3>" + mdInline(s.h) + "</h3>" : "";
+    if (!brief) return '<section class="stk-sec">' + head + mdRender(s.body.join("\n")) + "</section>";
+    const blocks = stkBlocks(s.body);
+    if (!blocks.length) return head ? '<section class="stk-sec">' + head + "</section>" : "";
+    // 结论摘要留三块、且整块保留 —— 它本身就是摘要，再按句切会把
+    // 「贵州茅台，属于食品饮料。」这种零信息的开场句当成结论。
+    const isSum = /结论/.test(s.h);
+    const keep = isSum ? 3 : 1;
+    const picked = [];
+    for (const b of blocks) {
+      if (picked.length >= keep) break;
+      if (b.t === "p" && /[：:]$/.test(b.s) && blocks.length > picked.length + 1) continue;
+      picked.push((b.t === "li" ? "- " : "") + (isSum ? b.s : stkFirstSentence(b.s)));
+    }
+    if (!picked.length) picked.push(stkFirstSentence(blocks[0].s));
+    const rest = blocks.length - picked.length;
+    const tail = rest > 0
+      ? '<p class="stk-sec-more">另有 ' + rest + " 条，切「看细节」展开</p>" : "";
+    return '<section class="stk-sec">' + head + mdRender(picked.join("\n")) + tail + "</section>";
+  }).join("");
+}
+function stkReportPaint() {
+  const box = $("#stkReport");
+  if (!box) return;
+  if (!STK.report) { box.innerHTML = ""; return; }
+  box.dataset.read = STK.read;
+  box.innerHTML = stkReportHtml(STK.report, STK.read !== "full");
+}
+function stkReadSet(mode, repaint) {
+  STK.read = mode === "full" ? "full" : "brief";
+  try { localStorage.setItem("quantdesk_stk_read", STK.read); } catch (e) { /* 隐私模式 */ }
+  document.querySelectorAll("#stkReadMode button").forEach((b) => {
+    b.classList.toggle("on", b.dataset.read === STK.read);
+  });
+  if (repaint !== false) stkReportPaint();
+}
 function stkPaint() {
   const d = STK.detail;
   const empty = $("#stkEmpty"), body = $("#stkBody");
@@ -3534,7 +3636,8 @@ function stkPaint() {
   const rc = $("#stkReportCard");
   rc.hidden = !STK.report;
   if (STK.report) {
-    $("#stkReport").innerHTML = mdRender(STK.report);
+    stkReadSet(STK.read, false);
+    stkReportPaint();
     $("#stkReportMeta").textContent = [STK.at ? "生成于 " + STK.at : "",
       d.name + " " + d.code, "数据日 " + (d.date || "—")].filter(Boolean).join(" · ");
     $("#stkMode").textContent = STK.mode === "ai"
@@ -3668,7 +3771,10 @@ async function stkClear() {
 /* ---------------- 选股工作台：快照 → LightGBM → LLM ---------------- */
 const SCR = {
   candidates: [], last: null, llmRows: null, llmReady: false, llmMode: "",
-  noteBase: "", status: null, detail: new Set(), busy: false, autoTimer: null
+  noteBase: "", status: null, detail: new Set(), busy: false, autoTimer: null,
+  // 行业风向 + 市场状态（ETF 份额 / 股指期货基差）。单独接口并行拉，
+  // 不进选股主链路 —— 这两块跟候选集无关，晚到几百毫秒不影响，但塞进主链路要多等几秒。
+  wind: null, windAt: 0, windBusy: false
 };
 const SCR_PREF_KEY = "quantdesk_screen_prefs_v1";
 // 偏好结构版本：只在需要「作废一次旧值」时递增。
@@ -4131,13 +4237,89 @@ async function screenStatus() {
   sideTodoLoad();
   return r;
 }
+/* ---------------- 因子的人话 ----------------
+   这一层不解释「因子是什么」（那是 TERMS 的事），只回答「这个数字对这只票意味着什么」。
+   三条规矩：
+     1. 句子里不出现因子名。写「近一个月涨了 12%」，不写「mom20 = 12」。
+     2. 孤立数字没有意义，必须带锚点：能拿到横截面分位就补「比多少股票更有利」，
+        拿不到就用分档词（算稳 / 偏活跃 / 很躁），绝不只丢一个裸数字。
+     3. 只描述状态，不给买卖判断。可以写「偏热」「撑不住」，不能写「该卖」。
+   单股分析页有逐因子的有利分位（pct），候选榜没有 —— 所以每个函数都要能在
+   「只有数值」的情况下自己说完整一句话。 */
+const pct1 = (v) => Math.abs(Number(v)).toFixed(1) + "%";
+const updown = (v) => (Number(v) > 0 ? "涨了 " : "跌了 ");
+const tone = (v, a, b) => (v >= b ? "，属于偏强" : v <= a ? "，属于偏弱" : "");
+const FAC_HUMAN = {
+  ret1: (v) => "昨天" + updown(v) + pct1(v),
+  mom5: (v) => "近一周" + updown(v) + pct1(v),
+  mom20: (v) => "近一个月" + updown(v) + pct1(v) + tone(v, -8, 8),
+  mom60: (v) => "近三个月" + updown(v) + pct1(v) + tone(v, -15, 15),
+  dist_ma60: (v) => "股价比 60 日均线" + (v > 0 ? "高 " : "低 ") + pct1(v) +
+    (v > 15 ? "，离均线很远，回踩空间大" : v < -15 ? "，跌得比均线深不少" : "，贴着均线走"),
+  ma_dev: (v) => "股价比 20 日均线" + (v > 0 ? "高 " : "低 ") + pct1(v),
+  macd_hist: (v) => (v > 0 ? "短期均线在长期均线上方，趋势偏强" : "短期均线在长期均线下方，趋势偏弱"),
+  rsi14: (v) => (v >= 70 ? "短期偏热，这个位置追高风险大"
+    : v <= 30 ? "短期偏冷，跌得比较急" : "不算过热也不算超卖"),
+  boll_pos: (v) => {
+    const p = Number(v) * 100;
+    return p >= 90 ? "价格贴着布林上轨，短期偏热" : p <= 10 ? "价格贴着布林下轨，短期偏弱"
+      : "价格在布林带中间，没到极端";
+  },
+  dd20: (v) => "离最近 20 天的最高价还差 " + pct1(v) + (Number(v) > -3 ? "，基本在高位" : ""),
+  vol20: (v) => "日均波动 " + pct1(v) + (v < 1.5 ? "，算稳" : v < 3 ? "，偏活跃" : "，很躁"),
+  vol60: (v) => "三个月日均波动 " + pct1(v) + (v < 1.5 ? "，算稳" : v < 3 ? "，偏活跃" : "，很躁"),
+  amp20: (v) => "近 20 天平均每天上下 " + pct1(v),
+  vol_ratio: (v) => "最近 5 天成交量是之前 20 天的 " + Number(v).toFixed(2) + " 倍" +
+    (v >= 1.5 ? "，在放量" : v <= 0.7 ? "，在缩量" : ""),
+  amount_ratio: (v) => "最近 5 天成交额是之前 20 天的 " + Number(v).toFixed(2) + " 倍",
+  turnover: (v) => "换手 " + pct1(v) + (v < 1 ? "，交易很清淡，进出可能不顺畅"
+    : v > 15 ? "，交易过热，情绪成分重" : "，活跃度正常"),
+  kmid: (v) => "当天收盘比开盘" + (v > 0 ? "高 " : "低 ") + pct1(v),
+  klen: (v) => "当天最高最低相差 " + pct1(v),
+  ksft: (v) => "收盘在当天区间的 " + (Number(v) * 100).toFixed(0) + "% 位置" +
+    (Number(v) >= 0.8 ? "，尾盘很强" : Number(v) <= 0.2 ? "，尾盘偏弱" : ""),
+  rsv20: (v) => "收盘在近 20 天高低区间的 " + (Number(v) * 100).toFixed(0) + "% 位置" +
+    (Number(v) >= 0.85 ? "，接近这段最高" : Number(v) <= 0.15 ? "，接近这段最低" : ""),
+  cntp20: (v) => "近 20 天里有 " + Math.round(Number(v) * 20) + " 天是涨的",
+  corr20: (v) => (v >= 0.3 ? "涨的时候放量、跌的时候缩量，量价配合好"
+    : v <= -0.3 ? "涨的时候缩量、跌的时候放量，量价背离" : "成交量和涨跌关系不明显"),
+  ind_mom20: (v) => "所属行业近一个月" + updown(v) + pct1(v),
+  ind_rel20: (v) => "比同行业平均" + (v > 0 ? "强 " : "弱 ") + pct1(v),
+};
+/* 拼一句完整的人话。有分位就补锚点 —— 单股分析页每个因子都带 pct（有利分位 0~100），
+   没有它就只剩「涨了 12%」，读者仍然不知道这算好还是不好。 */
+function facHuman(key, v, pct) {
+  if (v == null || v === "") return "";
+  let s = "";
+  try { s = (FAC_HUMAN[key] || (() => ""))(Number(v)) || ""; } catch (e) { s = ""; }
+  if (!s) return "";
+  if (pct != null && isFinite(Number(pct))) {
+    const p = Math.max(0, Math.min(100, Number(pct)));
+    s += "；" + (p >= 50
+      ? "比全市场 " + p.toFixed(0) + "% 的股票更有利"
+      : "只比 " + p.toFixed(0) + "% 的股票更有利");
+  }
+  return s;
+}
+
 function scrLocalReason(x) {
-  // 未调用 LLM 时给一句可解释的短评；数字列里已有的不再重复，避免整行被文字撑高
-  const bits = [];
-  if (x.mom20 != null) bits.push("动量 " + scrFmt(x.mom20, 0) + "%");
-  if (x.vol20 != null) bits.push("波动 " + scrFmt(x.vol20, 0) + "%");
-  if (x.rsi14 != null) bits.push("RSI " + scrFmt(x.rsi14, 0));
-  return (bits.join(" · ") || "因子数据不足") + " · 本地规则";
+  /* 没配 LLM 时的本地兜底。以前输出「动量 12% · 波动 28% · RSI 58」——
+     那是把因子名换个说法再摆一遍，读者拿不到任何判断。
+     现在跟模型输出同构：一句话位置 / 凭什么 / 什么时候算看错，用户不用因为
+     「今天没开 LLM」就换一套阅读方式。 */
+  const one = [];
+  if (x.mom20 != null) one.push("近一个月" + updown(x.mom20) + pct1(x.mom20));
+  if (x.vol20 != null) one.push("日均波动 " + pct1(x.vol20));
+  const why = [];
+  if (x.mom20 != null) why.push((x.mom20 > 0 ? "趋势向上" : "趋势偏弱"));
+  if (x.rsi14 != null) why.push(x.rsi14 >= 70 ? "但短期偏热" : x.rsi14 <= 30 ? "且已经偏冷" : "热度正常");
+  if (x.vol_ratio != null && x.vol_ratio >= 1.5) why.push("最近在放量");
+  const bad = [];
+  if (x.dd20 != null) bad.push("跌破近 20 天低点");
+  if (x.mom20 != null) bad.push("一个月由涨转跌");
+  return "【一句话】" + (one.join("，") || "因子数据不足") +
+    "。【凭什么】" + (why.join("，") || "暂无可引用的强信号") +
+    "。【看错】" + (bad.slice(0, 1).join("") || "数据不足") + "就说明判断不成立。";
 }
 function indCell(x) {
   const name = x.industry || "未分类";
@@ -4145,8 +4327,164 @@ function indCell(x) {
     Math.round(Number(x.ind_rank) * 100) + "%</i>";
   return '<td class="ind-cell"><span>' + esc(name) + "</span>" + r + "</td>";
 }
-function scrFacItem(label, value) {
-  return '<div class="scr-fac-item"><span>' + label + "</span><b>" + value + "</b></div>";
+function scrFacItem(label, value, tip) {
+  return '<div class="scr-fac-item"' + (tip ? ' data-tip="' + esc(tip) + '"' : "") +
+    "><span>" + label + "</span><b>" + value + "</b></div>";
+}
+
+/* 解读三段式：模型和本地兜底都输出【一句话】【凭什么】【看错】三个标记段。
+   表格那一格只放第一段（一行装得下），完整三段放到展开行 ——
+   一格塞 70 字会把整行撑成四行，20 只票就是一面字墙。 */
+function scrReasonParts(text) {
+  const s = String(text || "");
+  const cut = (tag, next) => {
+    const i = s.indexOf(tag);
+    if (i < 0) return "";
+    const j = next ? s.indexOf(next, i + tag.length) : -1;
+    return s.slice(i + tag.length, j < 0 ? s.length : j).replace(/^[。；\s]+|[。；\s]+$/g, "");
+  };
+  const one = cut("【一句话】", "【凭什么】");
+  const why = cut("【凭什么】", "【看错】");
+  const bad = cut("【看错】", "");
+  if (!one && !why && !bad) {
+    /* 老数据：上一版 reason 是一串术语（「模型分0.159居首，RSI偏低且短线超跌」），
+       没有三段标记。这里必须兜住 —— 返回 null 会让展开行的解读整块消失，
+       比改版前还少信息（那一版至少表格格里还有句话）。
+       标成 legacy 是为了让展开行注明「旧版记录」，用户才知道重跑一次就有三段了。 */
+    const t = String(text || "").trim();
+    return t ? { one: t, why: "", bad: "", legacy: true } : null;
+  }
+  return { one: one, why: why, bad: bad, legacy: false };
+}
+function scrReasonOne(text) {
+  const p = scrReasonParts(text);
+  return (p && p.one) || text;
+}
+/* 统一决定「拿哪段文字当解读」。
+   模型输出有三段标记 → 直接用。
+   旧版存档只有一句术语串（「模型分0.159居首，RSI偏低且短线超跌」）→ 用本地规则重写，
+   原话作为 legacy 保留在展开行里。理由：那句术语串本身就是用户抱怨的「术语重」，
+   让它继续占着结论位，等于改版对历史记录没生效；但直接丢掉又等于篡改模型输出。
+   所以「重写 + 原话留档」两头都不亏。 */
+function scrReasonText(x) {
+  const raw = String(x.reason || "").trim();
+  const p = raw ? scrReasonParts(raw) : null;
+  if (p && !p.legacy) return { text: raw, legacy: "" };
+  return { text: scrLocalReason(x), legacy: raw };
+}
+/* 展开行里的完整解读。三段分开排，读者一眼能分出「结论 / 依据 / 什么时候改看法」——
+   糊成一段正是之前「看不出想说什么」的根源。 */
+function scrReasonBlock(x) {
+  const rt = scrReasonText(x);
+  const p = scrReasonParts(rt.text);
+  if (!p) return "";
+  const row = (k, v) => (v ? "<dt>" + k + "</dt><dd>" + esc(v) + "</dd>" : "");
+  // 旧版存档被重写过：如实标出来，并把原话留一行，读者能自己判断改了什么。
+  const note = rt.legacy ? "本地重写" : (SCR.llmMode === "llm" ? "模型重排" : "本地规则");
+  const old = rt.legacy
+    ? '<p class="scr-reason-old"><b>旧版原话</b>' + esc(rt.legacy) + "</p>" : "";
+  return '<section class="scr-line-reason">' +
+    '<div class="scr-block-h"><h4>解读</h4>' +
+    '<span class="scr-block-note">' + note + "</span></div>" +
+    "<dl class=\"scr-reason-dl\">" + row("一句话", p.one) + row("凭什么", p.why) +
+    row("看错", p.bad) + "</dl>" + old + "</section>";
+}
+
+/* ---------------- 行业风向 + 市场状态 ----------------
+   两块数据都不进模型：ETF 份额是行业级、期货基差是全市场级，塞进截面因子做中性化后
+   方差归零，等于给每只票加同一个常数。它们的位置是解释层 —— 说清「这一列票为什么
+   一起涨/一起跌」和「模型什么时候会集体失灵」。
+   数据从 /api/screen/wind 并行拉，到了就补格子，不重绘整张表（重绘会丢展开状态和分时图）。 */
+const WIND_TTL = 90000;
+function scrWindLoad(force) {
+  if (SCR.windBusy) return;
+  if (!force && SCR.wind && Date.now() - SCR.windAt < WIND_TTL) { scrWindPaint(); return; }
+  SCR.windBusy = true;
+  api("/api/screen/wind" + (force ? "?force=1" : "")).then((r) => {
+    SCR.windBusy = false;
+    if (!r || !r.ok) return;
+    SCR.wind = r;
+    SCR.windAt = Date.now();
+    scrWindPaint();
+  }).catch(() => { SCR.windBusy = false; });
+}
+
+/* 一个行业的风向格子。两行：
+     20日+3.4%      ← 行业等权 20 日涨幅，31 个行业都有，永远是这一列的主信息
+     被买 2.3亿     ← 该行业 ETF 的申赎净流入，只有映射得到的行业才有
+   方向陷阱写在 data-tip 里：「被买」是拥挤度在升，不是看好。实证里份额减少较多的
+   行业反而是多头组合，不把这句说清楚，用户会按直觉反着用。 */
+function windCell(x) {
+  const w = SCR.wind && SCR.wind.industry;
+  const it = w && w.items ? w.items[x.industry] : null;
+  if (!it) return '<td class="wind-cell"><span class="scr-dim">—</span></td>';
+  const ret = it.ret20;
+  const cls = ret == null ? "" : (ret > 0 ? "pos" : ret < 0 ? "neg" : "");
+  const l1 = '<b class="' + cls + '">20日' +
+    (ret == null ? "—" : (ret > 0 ? "+" : "") + Number(ret).toFixed(1) + "%") + "</b>";
+  let l2 = "";
+  if (it.flow != null) {
+    const fc = it.flow > 0 ? "pos" : it.flow < 0 ? "neg" : "";
+    l2 = '<i class="' + fc + '">' + it.label + " " + Math.abs(it.flow).toFixed(1) + "亿</i>";
+      } else if (it.etf) {
+        // 有 ETF 但份额还没攒够两天：说清楚在等什么、已经攒了几天。
+        // 只写「待累积」等于不给判据，用户没法区分「正常累积」和「坏了」。
+        const got = (w && w.share_days) || 0;
+        const need = (w && w.share_need) || 2;
+        l2 = '<i class="scr-dim">份额留档 ' + got + "/" + need + " 天</i>";
+      }
+  const tip = [
+    esc(it.industry) + (it.rank ? " · 31 个行业里排第 " + it.rank : ""),
+    "近 20 日等权涨幅 " + (ret == null ? "—" : (ret > 0 ? "+" : "") + Number(ret).toFixed(2) + "%"),
+    it.etf
+      ? (it.flow == null
+        ? it.etf_name + " 份额变化需要两个交易日才能算出来"
+        : it.etf_name + " 申赎净流入 " + (it.flow > 0 ? "+" : "") + Number(it.flow).toFixed(2) + " 亿元")
+      : "这个行业没有对应的行业 ETF，只给动量",
+    it.flow != null && it.flow > 0 ? "份额增加 = 被动资金在买、拥挤度在升，不等于行业变好" : "",
+  ].filter(Boolean).join("；");
+  return '<td class="wind-cell" data-tip="' + esc(tip) + '">' + l1 + l2 + "</td>";
+}
+
+/* 市场状态条：一句话结论 + 四个品种的年化贴水。整批候选的上下文，所以贴表格上方。 */
+function windBarHtml() {
+  const m = SCR.wind && SCR.wind.market;
+  if (!m || !m.ok || !m.text) return "";
+  const legs = (m.legs || []).filter((x) => x.discount != null)
+    .map((x) => x.code.replace(/0$/, "") + " " + Number(x.discount).toFixed(1) + "%").join(" · ");
+  const stamp = m.src === "daily" ? "收盘值" : "盘中";
+  const nums = [legs, m.gap != null ? "IM−IC " + Number(m.gap).toFixed(1) + "pp" : "",
+    "年化贴水 · " + stamp].filter(Boolean).join("　");
+  return '<b>市场状态</b><div class="wb-body">' + esc(m.text) +
+    (nums ? '<div class="wb-nums">' + esc(nums) + "</div>" : "") + "</div>";
+}
+function scrWindPaint() {
+  const bar = $("#scrWindBar");
+  if (bar) {
+    const html = windBarHtml();
+    bar.hidden = !html;
+    if (html) {
+      bar.dataset.level = (SCR.wind.market && SCR.wind.market.level) || "";
+      bar.innerHTML = html;
+      const m = SCR.wind.market || {};
+      bar.dataset.tip = [m.note || "", "贴水越深，小盘抛压越重；它同时也是对冲成本 —— 对中性策略是另一回事。"]
+        .filter(Boolean).join(" ");
+    }
+  }
+  // 补格子：按 tbody 里的数据行顺序对齐，不重绘整表
+  const rows = SCR.llmRows || SCR.candidates || [];
+  const trs = Array.prototype.slice.call(document.querySelectorAll("#scrBody > tr[data-code]"));
+  if (!trs.length || !rows.length) return;
+  const byCode = new Map(rows.map((x) => [String(x.code), x]));
+  trs.forEach((tr) => {
+    const x = byCode.get(tr.dataset.code);
+    const old = tr.querySelector(".wind-cell");
+    if (!x || !old) return;
+    const box = document.createElement("tbody");
+    box.innerHTML = windCell(x);
+    const cell = box.firstChild;
+    if (cell) old.replaceWith(cell);
+  });
 }
 function scrDetailHtml(x) {
   /* 展开行 = 左右两栏：左栏「因子明细 5 列 + 当日分时」上下叠，
@@ -4156,7 +4494,8 @@ function scrDetailHtml(x) {
      右侧辩护不设滚动，理由全部自适应展开。 */
   const facGroups = SCR_FACTOR_GROUPS.map((g) =>
     '<div class="scr-fac-group"><h5>' + g.title + "</h5>" +
-    g.keys.map((k) => scrFacItem(SCR_FACTOR_LABELS[k], scrFmt(x[k], 3))).join("") + "</div>").join("");
+    g.keys.map((k) => scrFacItem(SCR_FACTOR_LABELS[k], scrFmt(x[k], 3),
+      facHuman(k, x[k]))).join("") + "</div>").join("");
   const rk = (x.ind_rank == null) ? "—" :
     ("前 " + Math.max(1, Math.round((1 - Number(x.ind_rank)) * 100)) + "% / " +
       (x.ind_n || "?") + " 只");
@@ -4188,10 +4527,11 @@ function scrDetailHtml(x) {
       '<div class="scr-block-h"><h4>空头辩护</h4></div>' +
       '<p class="scr-dim scr-bear-none">本批未生成辩护理由。</p></div>';
 
-  return '<tr class="scr-detail-row" data-detail="' + x.code + '"><td colspan="11">' +
+  return '<tr class="scr-detail-row" data-detail="' + x.code + '"><td colspan="12">' +
     '<div class="scr-detail">' +
       '<div class="scr-detail-cols">' +
         '<div class="scr-detail-left">' +
+          scrReasonBlock(x) +
           '<section class="scr-line-factor">' +
             '<div class="scr-block-h"><h4>因子明细</h4>' +
               '<span class="scr-block-note">18 项 · 后复权口径</span></div>' +
@@ -4257,7 +4597,7 @@ function renderScrRows() {
     return '<tr data-code="' + x.code + '"><td><span class="rank">' + (x.rank_llm || x.rank) + "</span></td>" +
       '<td><button type="button" class="codelink" data-code="' + x.code +
       '" aria-label="展开 ' + esc(x.name) + ' 的因子详情">' + x.code + "</button></td>" +
-      "<td>" + boardName(x.code, x.name, x.market) + "</td>" + indCell(x) +
+      "<td>" + boardName(x.code, x.name, x.market) + "</td>" + indCell(x) + windCell(x) +
       "<td data-tip=\"" + (x.close_real != null && Math.abs(x.close_real - x.close) > 0.01
         ? "真实价；后复权口径 " + scrFmt(x.close)
         : "选股日收盘价") + "\">" + scrFmt(x.close_real == null ? x.close : x.close_real) + "</td>" +
@@ -4273,11 +4613,13 @@ function renderScrRows() {
           // 恢复历史批次时 LLM 明明开着，写「未启用」会让人以为功能坏了。
           : '<td class="llm-empty">' + (SCR.llmReady ? "未重排" : "未启用") + '</td>')
         : '<td class="score">' + scrFmt(x.llm_score, 1) + "</td>") +
-      '<td><span class="reason">' + esc(x.reason || scrLocalReason(x)) + "</span></td></tr>" + detail;
+      '<td><span class="reason">' + esc(scrReasonOne(scrReasonText(x).text)) + "</span></td></tr>" + detail;
   }).join("");
   const has = rows.length > 0;
   $("#scrEmpty").style.display = has ? "none" : "block";
   $("#scrEmptyActions").style.display = has ? "none" : "flex";
+  // 风向是独立接口，可能比候选表晚到：先画表格，数据到了再补格子
+  if (has) scrWindLoad(false);
   // 展开行直接内嵌分时图，不用再点「看走势」跳走
   SCR.detail.forEach((code) => scrChartLoad(code));
 }
@@ -7499,8 +7841,11 @@ function hubCapitalUi(d) {
     if (st.error) note.textContent = "上次同步出错：" + st.error;
     else if (!d.total) note.textContent = "还没有资金流数据：点「同步近 25 日」拉一次（约 40 秒 / 25 个交易日）。";
     else note.textContent = "因子：" + ((d.factors || []).map((x) => x.name).join("、") || "—") +
-      "。这些因子默认不进模型 —— 先在「因子体检」页看它们的 IC / ICIR 与换手，" +
-      "证明有增量信息再打开上面的开关。北向持股自 2024-08 起交易所停止披露，字段保留但取不到数。";
+      "。2026-12 体检结论：不进模型。6 个里只有融资类两个覆盖率过 90%，" +
+      "龙虎榜 12%、大宗 9%，北向自 2024-08 起交易所停止披露个股每日持股、取不到数；" +
+      "样本仅 27~29 期，大宗类 |t| 看着显著，但截面只剩约 27 只票，是小样本假象；" +
+      "融资余额变化的方向还是反的（余额升 → 未来 5 日跑输）。" +
+      "所以这 6 个只作体检对照，上面那个开关在有因子真正接进模型特征前打不开。";
   }
 }
 
@@ -7523,9 +7868,16 @@ async function hubCapSync(btn) {
 async function hubCapModelSet() {
   const el = $("#hubCapModel");
   if (!el) return;
-  const r = await post("/api/capital", { action: "config", config: { in_model: !!el.checked } });
-  if (!r || !r.ok) { toast((r && r.error) || "保存失败", "err"); return; }
-  toast(el.checked ? "已允许资金流因子进入模型（记得重训一次）" : "已关闭：资金流因子仅作体检对照", "ok");
+  const want = !!el.checked;
+  const r = await post("/api/capital", { action: "config", config: { in_model: want } });
+  if (!r || !r.ok) {
+    // 后端拒绝时开关必须按回去。留着勾选状态等于让界面继续说「已进模型」，
+    // 而这正是这个守卫要防的事 —— 用户会按这句话去理解打分结果。
+    el.checked = !want;
+    toast((r && r.error) || "保存失败", "err");
+    return;
+  }
+  toast(want ? "已允许资金流因子进入模型（记得重训一次）" : "已关闭：资金流因子仅作体检对照", "ok");
 }
 
 /* ---------------- 数据中枢：空头辩护 ---------------- */
@@ -7658,6 +8010,9 @@ function fcRender(r) {
       return '<tr class="fc-row' + (on ? " on" : "") + '" data-fc="' + esc(x.key) + '">' +
         '<td><b>' + esc(x.name) + '</b>' +
           (x.external ? ' <span class="pill no">外部</span>' : "") +
+          // 数据源已经不存在时，一列 null 会被误读成「数据坏了」。明说是没源。
+          (x.unavailable ? ' <span class="pill off" data-tip="' + esc(x.unavailable) +
+            '">无数据源</span>' : "") +
           ((x.n || 0) < 30 || (x.cover || 0) < 0.3 ? ' <span class="pill off" data-tip="期数或覆盖率不足，IC 再高也不可信">样本少</span>' : "") +
           '<i class="fc-k">' + esc(x.key) + "</i></td>" +
         '<td class="fc-g">' + esc(x.group || "—") + "</td>" +
@@ -9836,6 +10191,12 @@ function bind() {
     if (open) stkOpen(Number(open.dataset.id));
   });
   $("#btnStkClear").addEventListener("click", stkClear);
+  // 报告双读法：简明 / 看细节。切换只重绘报告块，不动因子表与历史列表。
+  $("#stkReadMode").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-read]");
+    if (!b || b.dataset.read === STK.read) return;
+    stkReadSet(b.dataset.read);
+  });
   // 复盘日记本：按天存档，编辑区未保存时切日期/离开页面都要先确认
   $("#btnJnNew").addEventListener("click", jnNew);
   $("#btnJnSave").addEventListener("click", jnSave);

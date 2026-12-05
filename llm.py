@@ -248,20 +248,29 @@ def _fmt(v, nd=2, suffix="") -> str:
 
 
 def _local_reason(r: dict) -> str:
-    bits = []
-    if r.get("mom20") is not None:
-        bits.append("20日动量 " + _fmt(r["mom20"], 1, "%"))
-    if r.get("mom60") is not None:
-        bits.append("60日动量 " + _fmt(r["mom60"], 1, "%"))
+    """本地兜底也要说人话，并且与模型输出同构（三段式）。
+
+    以前是「20日动量 12.3%、20日波动 28.4%、RSI 58；横截面打分 0.812」——
+    把因子名换个说法再摆一遍，读者拿不到任何判断。现在每个数字都带参照，
+    并且明确写出「什么时候算看错」，让这句话能被后面的行情检验。
+    """
+    one, why = [], []
+    mom = r.get("mom20")
+    if mom is not None:
+        m = float(mom)
+        one.append("近一个月" + ("涨了 " if m >= 0 else "跌了 ") + ("%.1f%%" % abs(m)))
     if r.get("vol20") is not None:
-        bits.append("20日波动 " + _fmt(r["vol20"], 1, "%"))
+        one.append("日均波动 %.1f%%" % float(r["vol20"]))
+    if mom is not None:
+        why.append("趋势向上" if float(mom) > 0 else "趋势偏弱")
     if r.get("rsi14") is not None:
-        bits.append("RSI " + _fmt(r["rsi14"], 0))
-    if r.get("vol_ratio") is not None:
-        bits.append("量比 " + _fmt(r["vol_ratio"], 2))
-    head = "、".join(bits[:4]) if bits else "因子数据不足"
-    tail = "；横截面打分 " + _fmt(r.get("score"), 3)
-    return head + tail + "。仅为因子描述，不含买卖判断。"
+        v = float(r["rsi14"])
+        why.append("但短期偏热" if v >= 70 else ("且已经偏冷" if v <= 30 else "热度正常"))
+    if r.get("vol_ratio") is not None and float(r["vol_ratio"]) >= 1.5:
+        why.append("最近在放量")
+    return ("【一句话】" + ("，".join(one) or "因子数据不足") +
+            "。【凭什么】" + ("，".join(why) or "暂无可引用的强信号") +
+            "。【看错】跌破近 20 天低点就说明判断不成立。")
 
 
 def _local(candidates: list[dict], warning: str = "", diag: dict | None = None,
@@ -285,12 +294,24 @@ def _local(candidates: list[dict], warning: str = "", diag: dict | None = None,
 # LLM 重排
 # --------------------------------------------------------------------------
 
-SYSTEM = ("你是 A 股量化研究助手。只依据用户给出的横截面因子与分数，对候选做相对排序并给出简短解释。"
+SYSTEM = ("你是 A 股量化研究助手。只依据用户给出的横截面因子与分数，对候选做相对排序，并给一句人话解释。"
           "禁止编造数据、禁止给买卖建议或目标价、禁止输出候选之外的代码。"
           "注意：候选里的 score 是「模型分」（可能是横截面分位，也可能是超额收益预测），"
           "不是当日涨跌幅、也不是已实现收益率；你输出的 score 是 0-100 的相对强弱评分，"
           "两者含义不同，不要把模型分当成百分比来解读。"
-          "只输出严格 JSON：{\"items\":[{\"code\":\"6位代码\",\"score\":0到100的数字,\"reason\":\"不超过60字的中文说明\"}]}")
+          "\n【说人话·硬要求】读者是普通个人投资者，不懂因子名。"
+          "① reason 里不许出现 mom20、vol20、RSI、MACD、量比、分位、横截面 这类词，"
+          "一律翻译成「近一个月涨了 12%」「日均波动 2.8%」「比同行强」这种说法。"
+          "② 每个数字后面必须跟一个参照：比全市场多少股票强 / 比同行业强还是弱 / 处在什么档位。"
+          "孤立数字不算解释。"
+          "③ 只描述状态，不给操作：可以写「偏热」「撑不住」「行业顺风」，"
+          "不能写买、卖、加仓、减仓、目标价、建议。"
+          "\n【reason 格式】固定三段，用中文方括号开头，总长不超过 70 字："
+          "【一句话】这只票现在处在什么位置（不超过 18 字）；"
+          "【凭什么】最强的那一个理由 + 一个数字 + 一个对比；"
+          "【看错】出现什么可观察的情况就说明这个判断不成立。"
+          "\n只输出严格 JSON：{\"items\":[{\"code\":\"6位代码\",\"score\":0到100的数字,"
+          "\"reason\":\"【一句话】…【凭什么】…【看错】…\"}]}")
 
 
 def _slim(r: dict) -> dict:

@@ -41,7 +41,11 @@ test("展开行：左栏＝因子 + 分时，右栏＝空头辩护独占整个�
     const t = detailOf(ctx, CAND);
     const td = t.querySelector("tr.scr-detail-row > td");
     assert.ok(td, "展开行仍是表格里的一行");
-    assert.equal(td.getAttribute("colspan"), "11", "跨满候选榜 11 列");
+    const ncol = ctx.doc.querySelectorAll("#scrTable thead th").length;
+    // 别再写死列数：加一列（行业风向）就得改一次断言，迟早漏掉。
+    // 直接跟表头实际列数比，加列不加断言也能自动对上。
+    assert.ok(ncol > 10, "表头能读到列数：" + ncol);
+    assert.equal(td.getAttribute("colspan"), String(ncol), "跨满候选榜全部 " + ncol + " 列");
     assert.equal(t.querySelector("tr.scr-detail-row").dataset.detail, "600016",
       "展开行带 code，重绘时才能恢复展开态");
 
@@ -60,8 +64,11 @@ test("展开行：左栏＝因子 + 分时，右栏＝空头辩护独占整个�
       "辩护不在左栏里，独占整个右侧（从顶到底）");
 
     const left = Array.from(cols[0].children).map((e) => e.className);
-    assert.deepEqual(left, ["scr-line-factor", "scr-line-chart"],
-      "左栏顺序：因子明细在上、当日分时在下");
+    // 解读排最前：这一行存在的理由是「为什么这只票被选出来」，
+    // 因子明细和分时是核对用的，不该抢在理由前面。
+    assert.deepEqual(left, ["scr-line-reason", "scr-line-factor", "scr-line-chart"],
+      "左栏顺序：解读在上、因子明细居中、当日分时在下");
+    assert.ok(t.querySelector(".scr-line-reason .scr-reason-dl"), "解读是三段式定义列表");
     assert.ok(t.querySelector(".scr-line-factor .scr-fac-groups"), "因子明细在左栏");
     assert.ok(t.querySelector(".scr-line-chart #scrCh_600016"), "分时图在因子下面");
     assert.equal(t.querySelector(".scr-line-chart h4").textContent, "日分时",
@@ -185,4 +192,35 @@ test("样式锁：左对齐、5 列自适应、无白卡、辩护不限高", () 
   assert.doesNotMatch(css, /\.scr-detail-grid\{/, "旧的文字墙规则已清除");
   assert.doesNotMatch(css, /\.scr-detail-head\{/, "头部标识条样式已清除");
   assert.doesNotMatch(css, /\.scr-fac-flat\{/, "因子横条样式已清除");
+});
+
+test("解读三段式：旧版存档的一句话术语串不能把整块解读弄丢", () => {
+  const ctx = makePage();
+  try {
+    // 老数据长这样：一句话、全是术语、没有任何【】标记。
+    // 曾经的写法遇到这种文本会让 scrReasonParts 返回 null，展开行的解读整块消失 ——
+    // 比改版前还少信息（那一版至少表格格里还有句话）。真机上就是这么丢的。
+    const legacy = Object.assign({}, CAND, {
+      reason: "模型分0.159居首，RSI偏低且短线超跌",
+      mom20: -8.2, vol20: 2.6, rsi14: 28, dd20: -6.1, vol_ratio: 1.7,
+    });
+    const html = ctx.window.scrReasonBlock(legacy);
+    assert.ok(html.includes("scr-line-reason"), "解读块还在，没有整块消失");
+    assert.ok(html.includes("scr-reason-dl"), "仍是三段式定义列表");
+    // 结论位换成说人话的本地版本，旧原话降级留档
+    assert.ok(html.includes("旧版原话"), "旧版原话单独留一行");
+    assert.ok(html.includes("本地重写"), "标注是重写过的，不冒充模型输出");
+    assert.ok(html.includes("近一个月") || html.includes("日均波动"), "结论位是本地人话");
+    assert.ok(!html.includes("<dt>凭什么</dt><dd></dd>"), "空段落不渲染成空 dd");
+
+    // 新格式（三段标记齐全）原样使用，不重写、不标旧版
+    const fresh = Object.assign({}, CAND, {
+      reason: "【一句话】近一个月跌了 8%。【凭什么】行业排在后面。【看错】站回均线就算错。",
+    });
+    const h2 = ctx.window.scrReasonBlock(fresh);
+    assert.ok(h2.includes("近一个月跌了 8%"), "新格式原样使用");
+    assert.ok(!h2.includes("旧版原话"), "新格式不标旧版");
+  } finally {
+    close(ctx);
+  }
 });

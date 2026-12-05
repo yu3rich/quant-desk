@@ -389,7 +389,11 @@
         </div>
         <div id="bearAbBody"></div>
         <div class="scr-funnel" id="scrFunnel"></div>
-        <div class="scr-table-wrap"><table class="pool-table" id="scrTable">          <thead><tr><th>#</th><th>代码</th><th data-tip="板块角标：沪/深/科/创/北，悬停看全称">名称</th><th>行业</th><th data-tip="选股日真实收盘价（未复权）">收盘</th><th>当日</th>
+        <!-- 市场状态条：股指期货基差 → 「小盘现在什么环境」。
+             放在表格上方而不是塞进表格：它说的是「这一整批候选的胜率要不要打折」，
+             属于整批的上下文，不属于任何一行。 -->
+        <div class="scr-windbar" id="scrWindBar" hidden></div>
+        <div class="scr-table-wrap"><table class="pool-table" id="scrTable">          <thead><tr><th>#</th><th>代码</th><th data-tip="板块角标：沪/深/科/创/北，悬停看全称">名称</th><th>行业</th><th class="wind-h" data-tip="行业 20 日等权涨幅（全部行业都有）；有对应行业 ETF 时再加一行申赎净流入。份额增加只是拥挤度在升，不等于行业变好">行业风向</th><th data-tip="选股日真实收盘价（未复权）">收盘</th><th>当日</th>
             <th data-tip="否决 / 保留：空头辩护的裁决结论，悬停看完整理由">辩护</th>
             <th><span class="term" data-term="score">打分</span></th><th>20 日<span class="term" data-term="mom">动量</span></th>
             <th>LLM</th><th>解读</th></tr></thead>
@@ -462,7 +466,17 @@
           <div class="card" id="stkReportCard" hidden>
             <div class="scr-table-head">
               <div><h3>AI 解读</h3><p class="cap" id="stkReportMeta">—</p></div>
-              <span class="pill" id="stkMode"></span>
+              <div class="stk-readbar">
+                <!-- 双读法：默认简明版（每节留一句），要核对推导再切全文。
+                     报告是用来「先判断值不值得看」的，不是让人从第一节读到第五节。 -->
+                <div class="rt-seg stk-readseg" id="stkReadMode" role="group" aria-label="阅读详略">
+                  <button type="button" data-read="brief" class="on"
+                    data-tip="每节只留一句结论，结论摘要留前三句">简明</button>
+                  <button type="button" data-read="full"
+                    data-tip="展开每节全部依据与口径">看细节</button>
+                </div>
+                <span class="pill" id="stkMode"></span>
+              </div>
             </div>
             <div class="stk-debate" id="stkDebate" hidden></div>
             <div class="jn-preview stk-report" id="stkReport"></div>

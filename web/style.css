@@ -741,8 +741,38 @@ button.codelink{border:0;background:transparent;padding:0;color:var(--blue);font
   font-size:var(--fs-2);cursor:pointer;font-family:inherit}
 button.codelink:hover{text-decoration:underline}
 button.codelink::after{content:" ⓘ";font-size:var(--fs-1);color:var(--ink3);font-weight:400}
-.reason{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
-  max-width:230px;min-width:170px;font-size:var(--fs-1);line-height:1.45;color:var(--ink2);white-space:normal}
+/* 行业风向：第一行是行业 20 日等权涨幅（31 个行业全都有），第二行是该行业 ETF 的
+   申赎净流入（只有映射得到的 7 个行业才有）。两行都压在 fs-1，否则这一列会把
+   「解读」挤到折行 —— 候选榜本来就有 12 列了。 */
+#scrTable .wind-cell{line-height:1.32;white-space:nowrap}
+#scrTable .wind-cell b{font-weight:650;font-size:var(--fs-1);font-variant-numeric:tabular-nums}
+#scrTable .wind-cell i{display:block;font-style:normal;font-size:var(--fs-1);
+  font-variant-numeric:tabular-nums;opacity:.95}
+/* 市场状态条：整批候选的上下文，不属于任何一行。左边一条色带表示档位，
+   文字本身保持 ink2 —— 别用颜色当唯一区分（也为了两种主题下都读得清）。 */
+.scr-windbar{display:flex;gap:8px;align-items:flex-start;margin-top:8px;padding:8px 12px;
+  border:1px solid var(--line2);border-left:3px solid var(--line);border-radius:8px;
+  background:var(--inset);font-size:var(--fs-1);line-height:1.55;color:var(--ink2)}
+.scr-windbar[data-level="calm"]{border-left-color:var(--down)}
+.scr-windbar[data-level="normal"]{border-left-color:var(--blue)}
+.scr-windbar[data-level="tight"]{border-left-color:var(--amber)}
+.scr-windbar[data-level="stress"]{border-left-color:var(--up)}
+.scr-windbar b{color:var(--ink);font-weight:650}
+.scr-windbar .wb-body{min-width:0}
+.scr-windbar .wb-nums{margin-top:2px;color:var(--ink3);font-variant-numeric:tabular-nums}
+.reason{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
+  max-width:250px;min-width:180px;font-size:var(--fs-1);line-height:1.45;color:var(--ink2);white-space:normal}
+/* 展开行顶部的解读：三段竖排，结论 / 依据 / 什么时候算看错 各自起行。
+   这段以前只挤在表格那一格里、还被 line-clamp 截断，等于写了没人看得全。 */
+.scr-line-reason{padding-bottom:8px;border-bottom:1px solid var(--line)}
+.scr-reason-dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:4px 12px;
+  font-size:var(--fs-2);line-height:1.55}
+.scr-reason-dl dt{color:var(--ink3);font-size:var(--fs-1);white-space:nowrap;padding-top:2px}
+.scr-reason-dl dd{margin:0;color:var(--ink2);overflow-wrap:anywhere}
+/* 旧版存档的原话：不是结论，是留档，压到 fs-1 并降一档色阶 */
+.scr-reason-old{margin:8px 0 0;font-size:var(--fs-1);color:var(--ink3);line-height:1.55;
+  overflow-wrap:anywhere}
+.scr-reason-old b{font-weight:600;margin-right:4px}
 .scr-empty-actions{margin-top:12px;display:flex;gap:8px;justify-content:center}
 .scr-under{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:8px}
 .scr-under .note{margin:0}
@@ -2237,6 +2267,16 @@ input[type=date]:focus::-webkit-calendar-picker-indicator{opacity:1}
   .stk-prow{grid-template-columns:76px 46px minmax(0,1fr) 38px;gap:4px}
 }
 .stk-report{max-height:none;min-height:0}
+/* 双读法：简明版每节只留一句，看细节切全文。
+   两种读法的正文都走 .jn-preview 的排版，这里只管「节」这一层的呼吸和提示。 */
+.stk-readbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.stk-readseg button{padding:4px 12px}
+.stk-sec{margin-top:4px}
+.stk-sec + .stk-sec{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+/* 简明版里「另有 N 条」只是指路，不是内容：压到 fs-1 并降一档色阶，
+   免得它跟正文抢注意力 —— 它唯一的作用是告诉人「还有东西没看」。 */
+.stk-sec-more{margin:4px 0 0;font-size:var(--fs-1);color:var(--ink3)}
+.stk-sec-more::before{content:"⋯ ";opacity:.7}
 /* 多空辩论：先看两侧证据，再读整篇报告 */
 .stk-debate{border:1px solid var(--line);border-radius:10px;padding:12px 12px;
   margin:12px 12px 0;background:var(--inset)}

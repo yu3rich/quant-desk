@@ -48,6 +48,7 @@ import recorder
 import etfdata
 import futdata
 import newsfeed
+import wind
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -1045,6 +1046,24 @@ def screen_freshness():
     """流水线时效：行情 / 快照 / 训练集 / 模型各落后几个交易日，以及建议动作。"""
     try:
         return jsonify(pipeline.freshness())
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/screen/wind")
+def screen_wind():
+    """行业风向 + 市场状态。
+
+    单独一个接口、不塞进 /api/screen/run：ETF 快照（30 只）和期货快照都是网络请求，
+    塞进选股主链路会让「一键选股」多等好几秒，而这两块数据跟选股结果无关 ——
+    它们解释的是「为什么这批票会一起涨/一起跌」，晚几百毫秒到没有影响。
+    前端并行拉，谁先到谁先画。
+    """
+    try:
+        force = str(request.args.get("force") or "") in ("1", "true", "True")
+        return jsonify({"ok": True,
+                        "industry": wind.industry_wind(force=force),
+                        "market": wind.market_state(force=force)})
     except Exception as e:
         return fail(e)
 

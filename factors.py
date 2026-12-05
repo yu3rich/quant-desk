@@ -454,6 +454,7 @@ def _capital_rows(limit: int = 300, days: int = 120, step: int = 1,
                         "autocorr": auto.get(k), "cover": cov.get(k),
                         "monthly": _monthly(ic.get("series") or []),
                         "series": (ic.get("series") or [])[-120:],
+                        "unavailable": m.get("unavailable", ""),
                         "external": True})
         return out
     except Exception:

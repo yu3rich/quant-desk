@@ -139,6 +139,14 @@ CREATE TABLE IF NOT EXISTS etf_share(
   code TEXT NOT NULL, date TEXT NOT NULL,
   share REAL, iopv REAL,
   PRIMARY KEY(code, date)) WITHOUT ROWID;
+-- 股指期货基差按日留档：贴水水位只有跟自己的历史比才有意义。
+-- 研报给的 IC 7.88% / IM 9.62% 是全样本常数，能当「现在偏高还是偏低」的锚，
+-- 但当不了「今天是历史第几分位」——那需要逐日累积。攒够 20 个交易日才给分位，
+-- 不够就只报绝对值，不编。
+CREATE TABLE IF NOT EXISTS fut_basis(
+  date TEXT NOT NULL, code TEXT NOT NULL,
+  basis_pct REAL, annual REAL,
+  PRIMARY KEY(date, code)) WITHOUT ROWID;
 """
 
 
@@ -1684,3 +1692,40 @@ def etf_share_days(code: str) -> int:
     r = conn().execute("SELECT count(*) FROM etf_share WHERE code=?",
                        (str(code).zfill(6),)).fetchone()
     return int(r[0] or 0) if r else 0
+
+
+def fut_basis_put(day: str, legs: list[dict]) -> int:
+    """按日写股指期货基差。同一天重复调用就是覆盖，不做累加。
+
+    annual 一起存：年化贴水依赖「剩余天数」，而剩余天数是按到期日估的，
+    口径将来若调整，历史行仍保留当时算出来的值，不会把旧结论悄悄改写。
+    """
+    day = str(day or "")[:10]
+    if not day or not legs:
+        return 0
+    n = 0
+    c = conn()
+    for x in legs or []:
+        code = str(x.get("code") or "")
+        if not code or x.get("basis_pct") is None:
+            continue
+        c.execute("INSERT OR REPLACE INTO fut_basis(date,code,basis_pct,annual) "
+                  "VALUES(?,?,?,?)", (day, code, x.get("basis_pct"), x.get("annual")))
+        n += 1
+    c.commit()
+    return n
+
+
+def fut_basis_hist(code: str, days: int = 250) -> list[float]:
+    """最近 N 条年化贴水（正数，越大贴水越深）。没有就返回空列表。
+
+    只取有 annual 的行：老数据或某天接口没给现货价时 annual 是 NULL，
+    拿 0 顶上去会把分位算偏。
+    """
+    try:
+        rows = conn().execute(
+            "SELECT annual FROM fut_basis WHERE code=? AND annual IS NOT NULL "
+            "ORDER BY date DESC LIMIT ?", (str(code), int(days))).fetchall()
+        return [-float(r[0]) for r in rows if r[0] is not None]
+    except Exception:
+        return []

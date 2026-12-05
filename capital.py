@@ -59,7 +59,11 @@ CAP_FACTORS = [
     {"key": "cap_blk_prem", "name": "大宗折溢价", "unit": "%",
      "desc": "近 %d 日大宗加权折溢价率，折价为负（减持压力）", "dir": 1},
     {"key": "cap_north_chg", "name": "北向持股变化", "unit": "%",
-     "desc": "近 %d 日陆股通持股数量变化率，外资连续加仓为正", "dir": 1},
+     "desc": "近 %d 日陆股通持股数量变化率，外资连续加仓为正", "dir": 1,
+     # 交易所 2024-08 起停止披露个股每日持股，接口只剩港股通标的，A 股永远取不到。
+     # 留着定义是为了将来恢复时不用重写，但必须在界面上说清楚「不是没跑，是没源」，
+     # 否则一列 null 看起来像数据坏了。
+     "dead": "交易所 2024-08 起停止披露个股每日持股，A 股取不到数"},
 ]
 
 
@@ -78,9 +82,35 @@ def save(patch: dict) -> dict:
     for k, v in (patch or {}).items():
         if k in DEFAULT:
             c[k] = v
+    # 这个开关不能撒谎。
+    # 它真正决定的是「打分是否依赖这份数据」——pipeline 用它决定数据一旧要不要硬告警。
+    # 而「进不进模型」的唯一事实来源是 screener.FEATURE_KEYS 里有没有 cap_* 因子。
+    # 曾经出现过 capital.json 写着 in_model=true、screener 里一个 cap_ 因子都没有的情况：
+    # 界面上说「已进模型」，打分其实完全没用它，用户按这句话去理解结果就是错的。
+    # 所以打开前必须自证：因子确实在模型特征里，否则拒绝并把开关按回去。
+    if c.get("in_model") and not _in_model_for_real():
+        c["in_model"] = False
+        _write_cfg(c)
+        return {"ok": False, "config": c,
+                "error": "资金流因子还没接进模型特征（screener.FEATURE_KEYS 里没有 cap_*），"
+                         "打开这个开关不会有任何效果，已保持关闭。要真的接入需要同时改 "
+                         "screener.FEATURES、升 FEATURE_VERSION 并重训一次。"}
+    _write_cfg(c)
+    return {"ok": True, "config": c}
+
+
+def _in_model_for_real() -> bool:
+    """资金流因子是否真的在模型特征里。唯一判据，不看配置文件。"""
+    try:
+        import screener
+        return any(str(k).startswith("cap_") for k in screener.FEATURE_KEYS)
+    except Exception:                                  # noqa: BLE001
+        return False
+
+
+def _write_cfg(c: dict) -> None:
     CFG_PATH.parent.mkdir(parents=True, exist_ok=True)
     CFG_PATH.write_text(json.dumps(c, ensure_ascii=False, indent=1), encoding="utf-8")
-    return {"ok": True, "config": c}
 
 
 # --------------------------------------------------------------------------
@@ -491,7 +521,8 @@ def factor_meta() -> list[dict]:
     w = int(cfg().get("window") or 20)
     return [{"key": x["key"], "name": x["name"], "group": "资金流",
              "unit": x["unit"], "desc": x["desc"] % w if "%d" in x["desc"] else x["desc"],
-             "model_only": True, "direction": 0}
+             "model_only": True, "direction": 0,
+             "unavailable": x.get("dead", "")}
             for x in CAP_FACTORS]
 
 
