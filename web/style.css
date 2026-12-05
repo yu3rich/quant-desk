@@ -130,29 +130,118 @@ body.in-tauri .sidebar{top:34px;height:calc(100vh - 34px)}
 .nav-item.on{background:var(--blue-soft);color:var(--blue-dark);font-weight:700}
 .nav-item.on svg{opacity:1}
 
-/* ---------- 侧栏底部：今日待办 ---------- */
+/* ---------- 侧栏底部 + 左下角待办悬浮球 ---------- */
 .side-foot{border-top:1px solid var(--line2);padding-top:12px;margin-top:auto}
-.sf-todo{min-width:0}
-.sf-todo-head{display:flex;align-items:center;justify-content:space-between;width:100%;
-  background:none;border:0;padding:0 2px;font:inherit;font-size:var(--fs-2);font-weight:700;
-  color:var(--ink2);cursor:pointer;letter-spacing:.02em}
-.sf-todo-head:hover{color:var(--ink)}
-.sf-count{font-style:normal;font-size:var(--fs-1);font-weight:700;color:var(--ink3);
-  background:var(--line2);border-radius:9px;padding:1px 8px;font-variant-numeric:tabular-nums}
-.sf-count.warn{background:#fdf1dc;color:#9a6208}
-.sf-count.info{background:var(--blue-soft);color:var(--blue)}
-.sf-count.good{background:var(--down-soft);color:#187a45}
-.sf-todo-list{margin-top:8px;max-height:184px;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
+
+/* 球：fixed 浮在所有内容之上（drawer 70 / modal 81 / termPop 90 / toast 96，这里 200），
+   left/top 由 JS 按拖动位置写，默认贴左下。--tk 是收缩方向上的位移，--tuck 是 0/1 开关 ——
+   收缩和缩放要落在同一条 transform 上，只能靠变量相乘；写两条 transform 会互相覆盖。 */
+.tfab{position:fixed;left:16px;top:calc(100vh - 64px);z-index:200;--tk:-34px;
+  /* 容器本身必须让位：球缩进侧边后，48×48 的容器还留在原地，
+     不设 none 就等于在页面左下角钉了一块看不见的挡板 */
+  pointer-events:none}
+.tfab[data-side="right"]{--tk:34px}
+.tfab-btn{--s:1;--tuck:0;position:relative;width:48px;height:48px;padding:0;border-radius:50%;
+  border:1px solid var(--line);background:var(--card);color:var(--ink2);cursor:grab;
+  pointer-events:auto;             /* 容器让位了，球自己得接住事件 */
+  touch-action:none;              /* 手机上拖球不能顺带把页面滚起来 */
+  display:flex;align-items:center;justify-content:center;
+  box-shadow:0 6px 18px rgba(12,20,34,.12);
+  transform:translateX(calc(var(--tuck) * var(--tk))) scale(var(--s));
+  /* 过冲 10% 的阻尼曲线：松手回弹一下才像「有质量」，线性缩放会显得很塑料 */
+  transition:transform .44s cubic-bezier(.34,1.56,.64,1),color .18s,background .18s,
+    border-color .18s,box-shadow .18s}
+.tfab.drag .tfab-btn{cursor:grabbing}
+/* 悬停样式挂在球自己身上，不写 .tfab:hover —— 容器已经 pointer-events:none，
+   别让样式依赖「祖先的 hover 算不算」这种说不准的语义 */
+.tfab-btn:hover{--s:1.06;color:var(--blue);border-color:#c9d8ef;
+  box-shadow:0 10px 26px rgba(28,95,216,.2)}
+.tfab-ico{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.5;
+  stroke-linecap:round;stroke-linejoin:round}
+.tfab-ticks{opacity:.5;transition:opacity .2s}
+.tfab-btn:hover .tfab-ticks{opacity:1}
+
+/* 数量气泡。没有待办时缩成一点并淡出，球同时缩到 86% —— 「今天不用动手」是个正反馈，
+   不该和「有 5 件事等着」长得一样。 */
+.tfab-badge{position:absolute;top:-4px;right:-4px;min-width:18px;height:18px;padding:0 4px;
+  border-radius:9px;background:var(--amber);color:var(--surface);font-style:normal;
+  font-size:var(--fs-1);font-weight:700;line-height:18px;text-align:center;
+  font-variant-numeric:tabular-nums;box-shadow:0 0 0 2px var(--card);
+  transition:transform .34s cubic-bezier(.34,1.56,.64,1),opacity .2s}
+.tfab-badge.info{background:var(--blue)}
+.tfab-badge.good{background:var(--down)}
+.tfab[data-empty="1"] .tfab-btn{--s:.86;color:var(--ink3)}
+.tfab[data-empty="1"] .tfab-btn:hover{--s:1}
+.tfab[data-empty="1"] .tfab-badge{transform:scale(.4);opacity:0}
+
+/* 空态收缩：只留一条在视口里。判断全部落在球自己身上，不靠容器的 :hover / :has ——
+   容器是 pointer-events:none，那些语义在这儿不可靠，实测过 :has(.tfab-btn:hover) 不触发。
+   「展开 / 拖动」在容器上，只能排除；「悬停 / 键盘聚焦」在球上，用更高具体度压回来。
+   聚焦用 :focus-visible 而不是 :focus —— 鼠标点一下、拖一下按钮也会拿到焦点，
+   用 :focus 的话「拖完就再也收不回去了」。 */
+.tfab[data-empty="1"]:not(.on):not(.drag) .tfab-btn{--tuck:1}
+.tfab[data-empty="1"]:not(.on):not(.drag) .tfab-btn:hover{--tuck:0}
+.tfab[data-empty="1"]:not(.on):not(.drag) .tfab-btn:focus-visible{--tuck:0}
+/* .hot 是 JS 算出来的「指针在边缘热区里」。为什么不用 :hover 一条了事：
+   球滑出去以后指针就不在球上了，hover 立刻丢失、球又缩回去、指针再次进入 —— 会一直抖。
+   热区跟球的位移无关，指针在边上停着它就一直是 hot。 */
+.tfab[data-empty="1"]:not(.on):not(.drag).hot .tfab-btn{--tuck:0}
+/* 触屏没有悬停，露多一点（24px），否则一收就点不到了 */
+@media (hover:none){
+  .tfab{--tk:-24px}
+  .tfab[data-side="right"]{--tk:24px}
+}
+
+/* 面板：右上角通知卡那种质感 —— 白卡、细边、大投影、从球那一角缩放滑入。
+   方向由 data-px / data-py 决定（看球在哪半屏），拖到右上角就往左下弹，不会顶出视口。 */
+.tfab-panel{position:absolute;width:288px;max-width:calc(100vw - 32px);
+  padding:12px;background:var(--card);border:1px solid var(--line);border-radius:14px;
+  box-shadow:0 24px 56px -12px rgba(12,20,34,.3),0 4px 12px rgba(12,20,34,.07);
+  opacity:0;pointer-events:none;
+  transform:translate(var(--inx,0),var(--iny,0)) scale(.96);
+  transition:opacity .18s ease,transform .38s cubic-bezier(.34,1.56,.64,1)}
+.tfab[data-px="r"] .tfab-panel{left:0;--inx:-8px}
+.tfab[data-px="l"] .tfab-panel{right:0;--inx:8px}
+.tfab[data-py="up"] .tfab-panel{bottom:calc(100% + 12px);--iny:8px}
+.tfab[data-py="down"] .tfab-panel{top:calc(100% + 12px);--iny:-8px}
+.tfab[data-px="r"][data-py="up"] .tfab-panel{transform-origin:0 100%}
+.tfab[data-px="r"][data-py="down"] .tfab-panel{transform-origin:0 0}
+.tfab[data-px="l"][data-py="up"] .tfab-panel{transform-origin:100% 100%}
+.tfab[data-px="l"][data-py="down"] .tfab-panel{transform-origin:100% 0}
+.tfab.on .tfab-panel{opacity:1;transform:none;pointer-events:auto}
+.tfab-head{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:0 4px 8px;border-bottom:1px solid var(--line2)}
+.tfab-head b{font-size:var(--fs-3);color:var(--ink);font-weight:700;letter-spacing:.02em}
+.tfab-refresh{width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;
+  color:var(--ink3);cursor:pointer;display:flex;align-items:center;justify-content:center;
+  transition:background .14s,color .14s}
+.tfab-refresh:hover{background:var(--inset);color:var(--ink)}
+.tfab-refresh svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6;
+  stroke-linecap:round;stroke-linejoin:round}
+.tfab-list{margin-top:8px;max-height:min(360px,calc(100vh - 200px));overflow-y:auto;
+  display:flex;flex-direction:column;gap:4px;padding-right:2px}
+
+/* 待办条目做成通知列表的小卡片：一眼能扫、悬停有反馈 */
 .sf-item{display:flex;gap:8px;align-items:flex-start;text-align:left;width:100%;
-  background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:4px 8px;
-  font:inherit;font-size:var(--fs-1);line-height:1.45;color:var(--ink2);cursor:pointer}
-.sf-item:hover{border-color:#cbd6e4;background:var(--inset);color:var(--ink)}
+  background:var(--inset);border:1px solid transparent;border-radius:8px;padding:8px 12px;
+  font:inherit;font-size:var(--fs-2);line-height:1.45;color:var(--ink2);cursor:pointer;
+  transition:background .14s,border-color .14s,color .14s}
+.sf-item:hover{background:var(--card);border-color:var(--line);color:var(--ink)}
 .sf-dot{flex:none;width:6px;height:6px;border-radius:50%;margin-top:4px;background:var(--amber)}
 .sf-item.info .sf-dot{background:var(--blue)}
 .sf-item.good{cursor:default;color:var(--ink3);border-style:dashed}
 .sf-item.good .sf-dot{background:#2c9c62}
-.sf-empty{font-size:var(--fs-1);color:var(--ink3);margin:0;line-height:1.45;padding:2px}
+.sf-empty{font-size:var(--fs-2);color:var(--ink3);margin:0;line-height:1.45;padding:4px}
 .sf-legal{font-size:var(--fs-1);color:var(--ink3);margin:8px 0 0;line-height:1.4;opacity:.85}
+
+/* 内容逐条淡入：延迟按序号递增（--i 由 sideTodoRender 写入），
+   整体像「依次落下」，而不是整块一起出现。只在展开态挂动画，
+   收起后重开会重播，视觉上等于「重新看了一眼」。 */
+.tfab.on .sf-item{animation:tfabIn .42s cubic-bezier(.22,1.2,.36,1) both;
+  animation-delay:calc(var(--i,0) * 42ms)}
+@keyframes tfabIn{
+  from{opacity:0;transform:translateY(8px) scale(.97)}
+  to{opacity:1;transform:none}}
 
 /* ---------- 待办跳转后的按钮闪光提示 ---------- */
 @keyframes qd-spot-glow{
@@ -1171,8 +1260,9 @@ summary:focus-visible,a:focus-visible{outline:2px solid var(--blue);outline-offs
   .side-foot{display:none}
   .nav .side-foot{display:block;margin-top:auto;padding:12px 4px 0;
     border-top:1px solid var(--line2);flex:none}
-  .nav .sf-todo-list{max-height:none}
-  .main{padding:12px 12px 56px;order:1}
+  /* 悬浮球的位置全交给 JS（拖动 + 记忆），这里不能再写 left/bottom ——
+     top 和 bottom 同时非 auto 会把 .tfab 拉满整屏，面板定位就全乱了 */
+  .main{padding:12px 12px 68px;order:1}
   .topbar{gap:8px;margin-bottom:12px;flex-wrap:wrap}
   .topbar h2{font-size:var(--fs-4)}
   .crumb{flex:1 1 auto;margin-right:0}
@@ -2417,7 +2507,7 @@ input[type=date]:focus::-webkit-calendar-picker-indicator{opacity:1}
 .num,th.num,td.num,td,
 .kpi .n,.stk-kpi b,.stk-score b,.scr-top-num b,.scr-fac-item b,
 .mk-tq-px,.mk-tq-chg,.mk-tq-time,.mk-px,.mk-pct,.mk-meta,
-.mk-today-grid dd,.scr-today-grid dd,.sf-count,.rank{
+.mk-today-grid dd,.scr-today-grid dd,.tfab-badge,.rank{
   font-variant-numeric:tabular-nums lining-nums;
   font-feature-settings:"tnum" 1,"lnum" 1;
   font-variant-ligatures:none}

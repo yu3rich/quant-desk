@@ -1762,7 +1762,7 @@ async function uniLoad() {
   UNI.total = r.total;
   const tn = $("#ptabN_all"); if (tn) tn.textContent = r.total;
   // 名单与实时价各自标一次「旧」：以前只在名单落后时提示一句，实时价悄悄用
-  // 上一次的快照，页面看着是新的、其实是昨天的价。判断口径与侧栏待办一致，
+  // 上一次的快照，页面看着是新的、其实是昨天的价。判断口径与待办球一致，
   // 都拿「应到交易日」（后端给的 target）比，不按自然日。
   const sp = r.spot || {};
   const dg = (v) => String(v || "").replace(/[^0-9]/g, "").slice(0, 8);
@@ -5980,7 +5980,7 @@ const ABOUT_DOC = [
       { ul: [
         "**应到交易日**：收盘后 17:45 起算当天；盘中打开时，页面用的是上一交易日的收盘数据，会标注数据日。",
         "**自动班次**：数据中枢 → 自动更新里可以开一个每日班次（计划 18:10 跑主流水线）；关着时，17:45 之后待办会提醒你手动跑一次。",
-        "**待办**：左侧或数据中枢的待办只列「影响结果」的缺口；点一下直达对应刷新按钮。**行情覆盖不足这类提示只在 17:45 之后出现** —— 盘中数据源还在补最后几只，催了也补不齐。"
+        "**待办**：左下角的待办球（悬停或点一下展开）和数据中枢里的待办只列「影响结果」的缺口；点一下直达对应刷新按钮。球上没有数字、缩小一号，就是今天没有要补的。**行情覆盖不足这类提示只在 17:45 之后出现** —— 盘中数据源还在补最后几只，催了也补不齐。"
       ] },
       { h: "各段节奏" },
       { kv: [
@@ -6919,13 +6919,20 @@ function hubSchedInfo(s) {
   const info = $("#hubSchedInfo");
   if (!info || !s || !s.ok) { if (info) info.textContent = "定时任务读取失败"; return; }
   hubCheck("hubSched", s.enabled);
+  // 老接口不回这两个键时按「开」显示：后端默认就是开，别让界面显示成关的
+  hubCheck("hubCatchup", s.catchup !== false);
+  hubCheck("hubValAuto", s.valuation !== false);
   hubSet("hubTime", s.time || "18:10");
   const tm = $("#hubTime"); if (tm) tm.disabled = !s.enabled;
   const last = s.last || {};
   const lastTxt = last.at ? ("上次 " + last.at.slice(5, 16) + " " +
     (last.ok === false ? "失败" : last.ok === null ? "执行中" : "成功")) : "尚未执行";
-  info.textContent = (s.enabled ? (autoDays(s.weekdays) + " " + s.time + " · " + (s.state || "")) : "已关闭") +
-    " · " + lastTxt + (s.next_run ? " · 下次 " + s.next_run.slice(5, 16) : "");
+  // 关掉定时批 ≠ 什么都不做。落后补跑是独立开关，默认开着，所以文案要写「仍在补」，
+  // 否则用户以为全停了，实际每天还在悄悄拉数据，出问题时对不上账。
+  const head = s.enabled
+    ? (autoDays(s.weekdays) + " " + s.time + " · " + (s.state || ""))
+    : ("定时批已关闭" + (s.catchup !== false ? " · 落后时仍会自动补" : ""));
+  info.textContent = head + " · " + lastTxt + (s.next_run ? " · 下次 " + s.next_run.slice(5, 16) : "");
   info.classList.toggle("bad", last.ok === false);
 }
 
@@ -7262,9 +7269,18 @@ async function hubWorkersSave(btn) {
 }
 
 async function hubSchedSave() {
-  const r = await post("/api/screen/scheduler",
-    { enabled: $("#hubSched").checked, time: $("#hubTime").value || "18:10" });
+  const r = await post("/api/screen/scheduler", {
+    enabled: $("#hubSched").checked,
+    time: $("#hubTime").value || "18:10",
+    catchup: $("#hubCatchup") ? $("#hubCatchup").checked : true,
+    valuation: $("#hubValAuto") ? $("#hubValAuto").checked : true,
+  });
   hubSchedInfo(r);
+  // 三个开关各自独立，保存后直接把「兜底/估值」的实际状态念一遍：
+  // 用户关掉定时批时最需要确认的就是这两项没被一起关掉。
+  toast(r && r.ok
+    ? "已保存 · 落后补跑" + (r.catchup ? "开" : "关") + " · 估值自动取" + (r.valuation ? "开" : "关")
+    : ((r && r.error) || "保存失败"), r && r.ok ? "ok" : "err");
 }
 
 async function hubSrcSave(btn) {
@@ -8788,7 +8804,7 @@ async function clearCache() {
   toast(r.ok ? "已清除 " + r.cleared + " 根日线缓存（SQLite）" : (r.error || "清除失败"), r.ok ? "ok" : "err");
   updateStatus();
 }
-/* ---------------- 侧栏「今日待办」：只提示该更新的数据，点击直达 ---------------- */
+/* ---------------- 左下角待办球 / 数据中枢待办：只提示该更新的数据，点击直达 ---------------- */
 const SIDE_TODO = { busy: false, at: 0, timer: null };
 // 待办只是「检查结果」：后台增量、定时任务、手动刷新都会让结论变，页面却一直挂着
 // 加载时那一份，于是数据链面板说「需更新」、待办里是空的。两分钟对一次 + 回到
@@ -8837,9 +8853,203 @@ function spotlight(el, text) {
   window.addEventListener("resize", SPOT_MOVE, { passive: true });
   SPOT_TIMER = setTimeout(spotClear, 4800);
 }
+/* ---------- 待办悬浮球：位置记忆 / 拖动 / 方向 ---------- */
+// 位置记成「贴哪一边 + 竖直比例」而不是绝对坐标：换窗口大小、换屏宽都不会跑到视口外
+const TFAB_KEY = "qd_todo_fab";
+const TFAB_PAD = 12;        // 贴边留的呼吸位
+const TFAB_SIZE = 48;
+const TFAB_HOT = 28;        // 收缩后靠边多宽算「指针靠近了」
+let TFAB_OPEN_T = 0;        // 空态收缩时「先滑出来再弹面板」的延迟句柄
+let TFAB_DRAGGED = 0;       // 刚拖完的时间戳：松手后那一次 click 要吞掉
+
+function todoFabPlace(x, y, side, save) {
+  const el = $("#todoFab");
+  if (!el) return;
+  const w = el.offsetWidth || TFAB_SIZE, h = el.offsetHeight || TFAB_SIZE;
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const nx = Math.max(8, Math.min(vw - w - 8, x));
+  const ny = Math.max(8, Math.min(vh - h - 8, y));
+  el.style.left = Math.round(nx) + "px";
+  el.style.top = Math.round(ny) + "px";
+  const cx = nx + w / 2, cy = ny + h / 2;
+  el.dataset.side = side || (cx < vw / 2 ? "left" : "right");
+  // 面板往空的那半边弹：球在左就往右展开、球在下就往上弹。
+  // 不这么算，把球拖到右上角后面板会直接被顶出视口。
+  el.dataset.px = cx < vw / 2 ? "r" : "l";
+  el.dataset.py = cy > vh / 2 ? "up" : "down";
+  if (!save) return;
+  try {
+    localStorage.setItem(TFAB_KEY, JSON.stringify({
+      side: el.dataset.side, ry: vh > h + 16 ? ny / (vh - h) : 1,
+    }));
+  } catch (err) { /* 隐私模式写不进去，位置就只在本次生效 */ }
+}
+
+function todoFabRestore() {
+  const el = $("#todoFab");
+  if (!el) return;
+  let st = null;
+  try { st = JSON.parse(localStorage.getItem(TFAB_KEY) || "null"); } catch (err) { st = null; }
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const side = st && st.side === "right" ? "right" : "left";
+  // 没有记录时默认贴左下（ry=1），也就是以前的位置；上下左右都留 TFAB_PAD
+  const ry = st && typeof st.ry === "number" ? Math.max(0, Math.min(1, st.ry)) : 1;
+  const x = side === "left" ? TFAB_PAD : vw - TFAB_SIZE - TFAB_PAD;
+  todoFabPlace(x, TFAB_PAD + ry * (vh - TFAB_SIZE - TFAB_PAD * 2), side, false);
+}
+
+function todoFabDrag() {
+  const el = $("#todoFab"), btn = $("#todoFabBtn");
+  if (!el || !btn) return;
+  let drag = null;
+  // 位置一律读自己写进去的 style，不读 getBoundingClientRect：收缩态球带着 translateX，
+  // rect 会比「几何位置」偏一段，按住拖的时候会先跳一下。
+  const at = () => ({ l: parseFloat(el.style.left) || 0, t: parseFloat(el.style.top) || 0 });
+
+  btn.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const p = at();
+    drag = { x0: e.clientX, y0: e.clientY, l: p.l, t: p.t, moved: false };
+    try { btn.setPointerCapture(e.pointerId); } catch (err) { /* 老浏览器没有就算了 */ }
+  });
+
+  btn.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0;
+    // 4px 以内算手抖：不然「点一下」会被当成拖动，面板永远打不开
+    if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      el.classList.add("drag");
+      todoFabOpen(false);      // 面板跟着球跑很别扭，拖动一开始就先收
+    }
+    todoFabPlace(drag.l + dx, drag.t + dy, null, false);
+  });
+
+  const finish = (e) => {
+    if (!drag) return;
+    const moved = drag.moved;
+    drag = null;
+    el.classList.remove("drag");
+    try { btn.releasePointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+    if (!moved) return;
+    // 松手吸附到最近的左右边：不吸附就没有「边」可收，空态收缩会变成球在屏幕中间缩一下
+    const p = at();
+    const w = el.offsetWidth || TFAB_SIZE;
+    const side = p.l + w / 2 < window.innerWidth / 2 ? "left" : "right";
+    const x = side === "left" ? TFAB_PAD : window.innerWidth - w - TFAB_PAD;
+    todoFabPlace(x, p.t, side, true);
+    TFAB_DRAGGED = Date.now();
+  };
+  btn.addEventListener("pointerup", finish);
+  btn.addEventListener("pointercancel", finish);
+
+  // 窗口大小变了按比例重新贴边，别让球留在视口外
+  window.addEventListener("resize", () => todoFabRestore());
+}
+
+function todoFabOpen(open, now) {
+  const el = $("#todoFab");
+  if (!el) return;
+  // 已经在等「滑出后再展开」了就别重设定时器：球滑出那 440ms 里指针会在球上进进出出，
+  // 每进一次都重设的话，320ms 永远走不完，面板就永远弹不出来。
+  if (open && !now && TFAB_OPEN_T) return;
+  if (TFAB_OPEN_T) { clearTimeout(TFAB_OPEN_T); TFAB_OPEN_T = 0; }
+  // 空态时球缩在边上：先让它滑出来再弹面板，否则面板会跟着球横移一段，像被甩出去
+  if (open && !now && el.dataset.empty === "1" && !el.classList.contains("on")) {
+    TFAB_OPEN_T = setTimeout(() => todoFabOpen(true, true), 320);
+    return;
+  }
+  el.classList.toggle("on", !!open);
+  const btn = $("#todoFabBtn");
+  if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+  // 展开时顺手对一次时效。sideTodoLoad 自带 60 秒节流，悬停再多次也不会真发请求。
+  if (open) sideTodoLoad();
+}
+
+function todoFabBind() {
+  const el = $("#todoFab"), btn = $("#todoFabBtn");
+  if (!el || !btn) return;
+  let timer = 0;
+  const clear = () => { if (timer) { clearTimeout(timer); timer = 0; } };
+  const open = () => { clear(); todoFabOpen(true); };
+  // 收起前留 160ms：鼠标从球斜着划到面板上会短暂离开容器，不留缓冲就会「一移就收」，
+  // 面板永远点不到。这个延迟比动画的 380ms 短，观感上仍是「移开就收」。
+  // 热区里直接不收起：球滑出去以后指针已经不在球身上了，enter/leave 会来回触发，
+  // 让 later 把「先滑出再弹面板」的定时器一路清掉 —— 结果是球滑出来了、面板永远不弹。
+  const later = () => {
+    clear();
+    if (el.classList.contains("hot")) return;
+    timer = setTimeout(() => todoFabOpen(false), 160);
+  };
+
+  // 绑在球和面板两个元素上，而不是外层容器：容器是 pointer-events:none，
+  // 指针事件根本不会落到它身上（而且 pointerenter 不冒泡）。
+  // 从球划到面板会先 leave 再 enter，160ms 的缓冲正好把这一下吸收掉。
+  // 只认鼠标：触屏的 pointerenter 在按下时就触发，会让「点一下」变成「开→关」。
+  const panel = $("#todoFabPanel");
+  for (const t of [btn, panel]) {
+    if (!t) continue;
+    t.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") open(); });
+    t.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") later(); });
+  }
+
+  // 点击：桌面（有 hover）时悬停已经开了，点击只负责收起；触屏和键盘则是开合切换。
+  btn.addEventListener("click", (e) => {
+    if (Date.now() - TFAB_DRAGGED < 400) return;   // 刚拖完的那一下不是点击
+    const hover = window.matchMedia && window.matchMedia("(hover:hover)").matches;
+    if (e.detail > 0 && hover) todoFabOpen(false);
+    else todoFabOpen(!el.classList.contains("on"));
+  });
+
+  // 键盘走到球上就展开，焦点离开（含点到外面）就收起。
+  // refocus 挡的是「自己制造的焦点」：Esc 收起后要把焦点还给球，而 focusin 会立刻
+  // 把面板重新展开 —— 看上去就是「Esc 没反应」。
+  let refocus = false;
+  el.addEventListener("focusin", () => { if (!refocus) open(); });
+  el.addEventListener("focusout", (e) => { if (!el.contains(e.relatedTarget)) todoFabOpen(false); });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !el.classList.contains("on")) return;
+    todoFabOpen(false);
+    refocus = true;
+    btn.focus();
+    setTimeout(() => { refocus = false; }, 0);
+  });
+  document.addEventListener("click", (e) => {
+    if (!el.contains(e.target)) todoFabOpen(false);
+  });
+
+  // 边缘热区：球缩进侧边后，指针只要停在视口那一条竖带上，就把球叫出来。
+  // 光靠 :hover 不行 —— 球滑出后指针已经不在球身上了，hover 立刻丢失、球又缩回去，
+  // 于是在两态之间来回抖。热区的位置跟球的位移无关，指针不动它就一直是 hot。
+  let hotRaf = 0, hx = 0, hy = 0;
+  document.addEventListener("pointermove", (e) => {
+    if (e.pointerType !== "mouse") return;
+    hx = e.clientX; hy = e.clientY;
+    if (hotRaf) return;
+    hotRaf = requestAnimationFrame(() => {
+      hotRaf = 0;
+      if (el.dataset.empty !== "1" || el.classList.contains("on") || el.classList.contains("drag")) {
+        if (el.classList.contains("hot")) el.classList.remove("hot");
+        return;
+      }
+      const r = el.getBoundingClientRect();
+      const near = el.dataset.side === "right" ? hx >= window.innerWidth - TFAB_HOT : hx <= TFAB_HOT;
+      const inY = hy >= r.top - 12 && hy <= r.bottom + 12;
+      const was = el.classList.contains("hot");
+      el.classList.toggle("hot", near && inY);
+      // 只在「刚进入热区」时叫一次：每帧都叫会把 320ms 的延迟不断重置，永远弹不出来
+      if (near && inY) { if (!was) open(); }
+      else if (was) later();
+    });
+  }, { passive: true });
+}
+
 function sideTodoGo(it) {
+  todoFabOpen(false);   // 先收起：跳转后球还开着会盖住目标页左下角
   if (it.hub) goHub(it.hub); else switchTab(it.go);
-  navDrawer(false);   // 待办在窄屏抽屉里，跳转后要收起，否则挡住目标页
+  navDrawer(false);   // 兜底：抽屉开着时跳转要收起，否则遮住目标页
   if (it.tab) {
     const t = $('.ptab[data-ptab="' + it.tab + '"]');
     if (t && !t.classList.contains("on")) t.click();
@@ -8850,21 +9060,27 @@ function sideTodoGo(it) {
   if (target) setTimeout(() => spotlight(target, it.tip), 320);
 }
 function sideTodoRender(items) {
-  const list = $("#sfTodoList"), cnt = $("#sfTodoCount");
+  const list = $("#sfTodoList"), cnt = $("#sfTodoCount"), fab = $("#todoFab");
   if (!list) return;
+  const btn = $("#todoFabBtn");
+  // 气泡、球的大小、无障碍文案三件事永远同步改，免得出现「球小了但气泡还挂着 3」
+  const setBadge = (text, cls, empty) => {
+    if (cnt) { cnt.textContent = text; cnt.className = "tfab-badge" + (cls ? " " + cls : ""); }
+    if (fab) fab.dataset.empty = empty ? "1" : "0";
+    if (btn) btn.setAttribute("aria-label", empty ? "今日待办，暂无待办"
+      : "今日待办，" + text + " 项");
+  };
   if (!items.length) {
     list.innerHTML = '<p class="sf-empty">本交易日的数据都已更新，暂无待办。</p>';
-    if (cnt) { cnt.textContent = "0"; cnt.className = "sf-count good"; }
+    setBadge("0", "good", true);
     return;
   }
   // 只有 info 时别用橙色：那会让「补个资金流」看起来跟「行情断了」一样严重
   const nWarn = items.filter((x) => x.level !== "info").length;
-  if (cnt) {
-    cnt.textContent = String(items.length);
-    cnt.className = "sf-count " + (nWarn ? "warn" : "info");
-  }
+  setBadge(String(items.length), nWarn ? "warn" : "info", false);
   list.innerHTML = items.map((it, i) =>
-    '<button class="sf-item ' + (it.level || "warn") + '" data-i="' + i + '">' +
+    '<button class="sf-item ' + (it.level || "warn") + '" data-i="' + i +
+    '" style="--i:' + i + '">' +
     '<span class="sf-dot"></span><span>' + esc(it.text) + "</span></button>").join("");
   list.onclick = (e) => {
     const b = e.target.closest(".sf-item[data-i]");
@@ -8890,9 +9106,11 @@ async function sideTodoLoad(force) {
   try { uni = await api("/api/universe?limit=1"); } catch (e) { uni = null; }
   const hubOk = !!(hub && hub.ok), uniOk = !!(uni && uni.ok);
   if (!hubOk && !uniOk) {
-    list.innerHTML = '<p class="sf-empty">状态读取失败，点上方「今日待办」重试。</p>';
+    list.innerHTML = '<p class="sf-empty">状态读取失败，点右上角刷新重试。</p>';
     const c0 = $("#sfTodoCount");
-    if (c0) { c0.textContent = "—"; c0.className = "sf-count"; }
+    // 读不到状态时气泡给个「!」而不是 0：0 会被当成「今天没事」，实际是「不知道」。
+    if (c0) { c0.textContent = "!"; c0.className = "tfab-badge warn"; }
+    const f0 = $("#todoFab"); if (f0) f0.dataset.empty = "0";
     return;
   }
   if (!hubOk) {
@@ -9222,6 +9440,8 @@ function bind() {
   });
   if ($("#hubSched")) $("#hubSched").addEventListener("change", hubSchedSave);
   if ($("#hubTime")) $("#hubTime").addEventListener("change", hubSchedSave);
+  if ($("#hubCatchup")) $("#hubCatchup").addEventListener("change", hubSchedSave);
+  if ($("#hubValAuto")) $("#hubValAuto").addEventListener("change", hubSchedSave);
   if ($("#btnHubRuns")) $("#btnHubRuns").addEventListener("click", () => runsLoad(true));
 
   // 更新记录：筛选 + 翻页（记录全部保留，靠分页看历史）
@@ -9372,7 +9592,13 @@ function bind() {
   $("#btnScrExport").addEventListener("click", screenExport);
   $("#btnScrEmptyRun").addEventListener("click", (e) => screenRun(false, e.currentTarget));
   $("#btnScrEmptyPrewarm").addEventListener("click", () => switchTab("pool"));
-  $("#btnSfTodoRefresh").addEventListener("click", sideTodoLoad);
+  // 显式传 true：以前直接把 sideTodoLoad 当监听器，靠「event 是 truthy」当 force，
+  // 一旦哪天改了参数含义就静默变成「点了没反应」。
+  $("#btnSfTodoRefresh").addEventListener("click", () => sideTodoLoad(true));
+  // 先落位置再绑事件：拖动要读当前的盒子，方向（data-px/py）也得先按位置算好
+  todoFabRestore();
+  todoFabDrag();
+  todoFabBind();
   // 指数条只在行情页活着：30 秒一次，切到别的页就停
   setInterval(() => {
     if (!document.hidden && document.body.dataset.page === "kline") mkIndicesLoad();

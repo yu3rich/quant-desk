@@ -151,14 +151,6 @@
     </nav>
 
     <div class="side-foot">
-      <div class="sf-todo">
-        <button class="sf-todo-head" id="btnSfTodoRefresh" data-tip="点击重新检查">
-          <span>今日待办</span><i class="sf-count" id="sfTodoCount">—</i>
-        </button>
-        <div class="sf-todo-list" id="sfTodoList">
-          <p class="sf-empty">正在检查数据时效…</p>
-        </div>
-      </div>
       <p class="sf-legal">仅个人研究 · 账户只读 · 数据全部本地</p>
     </div>
   </aside>
@@ -1079,6 +1071,13 @@
             <input class="auto-time" id="hubTime" type="time" step="60" value="18:10" aria-label="自动更新时间">
             <span class="hint" id="hubSchedInfo">读取中…</span>
           </div>
+          <!-- 两个轻活单独成组：上面那班是「全市场增量」（十几分钟、持续敲数据源），
+               关掉它只是为了不跑重活，不该连兜底和估值一起停。默认都开。 -->
+          <div class="auto-row">
+            <label class="check" data-tip="电脑在 18:10 关着时，第二天打开发现数据落后就自动补，不看上面的开关"><input type="checkbox" id="hubCatchup"> 落后自动补</label>
+            <label class="check" data-tip="收盘 15:05 后自动取一次当日估值，几秒钟，不看上面的开关"><input type="checkbox" id="hubValAuto"> 收盘后自动取估值</label>
+            <span class="hint">这两项与上面的开关无关：错过 18:10 靠前者补，收盘后靠后者把当日估值定盘。都是秒级轻活。</span>
+          </div>
           <div class="inline" style="margin-top:9px">
             <label class="hub-workers">行情并发进程
               <input id="hubWorkers" type="number" value="6" min="1" max="8" style="max-width:70px">
@@ -1111,7 +1110,7 @@
           <!-- 更新策略是「数据链」这张卡的一部分，不再单独占一张卡造成割裂 -->
           <p class="caption hub-chain-note">按数据日自动判断要跑哪几段 · 模型不会自动重训<i class="q" tabindex="0" role="button"
             data-tip-name="更新到最新会做什么"
-            data-tip="日常只跑行情与快照；训练集落后约一个月才自动补；模型不会自动重训，到期会在侧栏「今日待办」提醒，确认后手动执行。跑完后到「更新记录」看每一步的结果与耗时。"
+            data-tip="日常只跑行情与快照；训练集落后约一个月才自动补；模型不会自动重训，到期会在左下角待办球上提醒，确认后手动执行。跑完后到「更新记录」看每一步的结果与耗时。"
             aria-label="说明">?</i></p>
         </div>
 
@@ -2038,6 +2037,34 @@
       </div>
     </section>
   </main>
+</div>
+
+<!-- 待办悬浮球：一颗浮在所有内容之上的球，可以拖到页面任意位置（松手吸附到最近的左右边），
+     位置记在 localStorage 里。悬停展开一张通知卡质感的面板；没有待办时球缩进侧边只露一条，
+     鼠标靠近边缘就滑出来 —— 空态不占地方，也不至于找不着。
+     面板是球的子元素，鼠标从球移到面板不会经过「外面」，所以不会闪断。 -->
+<div class="tfab" id="todoFab" data-empty="1" data-side="left" data-px="r" data-py="up">
+  <button class="tfab-btn" id="todoFabBtn" aria-expanded="false" aria-controls="todoFabPanel"
+          aria-label="今日待办">
+    <svg class="tfab-ico" viewBox="0 0 20 20" aria-hidden="true">
+      <path class="tfab-lines" d="M7 5h10M7 10h10M7 15h10"/>
+      <path class="tfab-ticks" d="M2.6 5.1l1.1 1.1 2-2.1M2.6 10.1l1.1 1.1 2-2.1M2.6 15.1l1.1 1.1 2-2.1"/>
+    </svg>
+    <i class="tfab-badge" id="sfTodoCount" aria-hidden="true">0</i>
+  </button>
+  <div class="tfab-panel" id="todoFabPanel" role="dialog" aria-label="今日待办">
+    <div class="tfab-head">
+      <b>今日待办</b>
+      <button class="tfab-refresh" id="btnSfTodoRefresh" data-tip="重新检查" aria-label="重新检查">
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.8M13.4 3.2v3.4H10"/>
+        </svg>
+      </button>
+    </div>
+    <div class="tfab-list" id="sfTodoList">
+      <p class="sf-empty">正在检查数据时效…</p>
+    </div>
+  </div>
 </div>
 
 <script src="/static/select-enhance.js?v=20261125b"></script>
