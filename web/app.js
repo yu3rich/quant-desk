@@ -3772,8 +3772,9 @@ async function stkClear() {
 const SCR = {
   candidates: [], last: null, llmRows: null, llmReady: false, llmMode: "",
   noteBase: "", status: null, detail: new Set(), busy: false, autoTimer: null,
-  // 行业风向 + 市场状态（ETF 份额 / 股指期货基差）。单独接口并行拉，
-  // 不进选股主链路 —— 这两块跟候选集无关，晚到几百毫秒不影响，但塞进主链路要多等几秒。
+  // 行业风向（ETF 份额 / 行业动量）。单独接口并行拉，
+  // 不进选股主链路 —— 这块跟候选集无关，晚到几百毫秒不影响，但塞进主链路要多等几秒。
+  // 响应里还带 market（股指期货基差）字段，前端不渲染，只留档给以后的失效预警。
   wind: null, windAt: 0, windBusy: false
 };
 const SCR_PREF_KEY = "quantdesk_screen_prefs_v1";
@@ -4390,11 +4391,12 @@ function scrReasonBlock(x) {
     row("看错", p.bad) + "</dl>" + old + "</section>";
 }
 
-/* ---------------- 行业风向 + 市场状态 ----------------
-   两块数据都不进模型：ETF 份额是行业级、期货基差是全市场级，塞进截面因子做中性化后
-   方差归零，等于给每只票加同一个常数。它们的位置是解释层 —— 说清「这一列票为什么
-   一起涨/一起跌」和「模型什么时候会集体失灵」。
-   数据从 /api/screen/wind 并行拉，到了就补格子，不重绘整张表（重绘会丢展开状态和分时图）。 */
+/* ---------------- 行业风向 ----------------
+   不进模型：ETF 份额是行业级数据，塞进个股截面因子做行业中性化后方差归零，
+   等于给每只票加同一个常数。它的位置是解释层 —— 说清「这一列票为什么一起涨/一起跌」。
+   数据从 /api/screen/wind 并行拉，到了就补格子，不重绘整张表（重绘会丢展开状态和分时图）。
+   同一响应里的 market（股指期货基差）前端不渲染：一整条横带只讲一句话，
+   跟表格抢视觉，用户判断不了拿它做什么。后端继续按日留档，留给以后的失效预警。 */
 const WIND_TTL = 90000;
 function scrWindLoad(force) {
   if (SCR.windBusy) return;
@@ -4409,68 +4411,51 @@ function scrWindLoad(force) {
   }).catch(() => { SCR.windBusy = false; });
 }
 
-/* 一个行业的风向格子。两行：
-     20日+3.4%      ← 行业等权 20 日涨幅，31 个行业都有，永远是这一列的主信息
-     被买 2.3亿     ← 该行业 ETF 的申赎净流入，只有映射得到的行业才有
-   方向陷阱写在 data-tip 里：「被买」是拥挤度在升，不是看好。实证里份额减少较多的
-   行业反而是多头组合，不把这句说清楚，用户会按直觉反着用。 */
+/* 一个行业的风向格子：**永远单行**。
+     +3.4%   申赎 -2.1亿
+     左边是行业等权 20 日涨幅（32 个行业全有），右边是该行业 ETF 的申赎净流入
+     （只有 7 个行业有对应 ETF，其余不显示这一段）。
+
+   为什么坚持单行：第一版是两行（涨幅一行、流入一行），结果有 ETF 的行高 39px、
+   没有的 29px，整张表锯齿状，列宽还在 69↔93 之间跳。表格错乱从来不是「内容多」，
+   是「同一列里结构不一致」。
+
+   颜色纪律：涨幅按红涨绿跌上色，**流入金额一律用中性灰**。给流入上红/绿等于替用户
+   下判断，而这里的方向恰好是反的 —— 份额增加是拥挤度在升，实证里多头组合是份额减少
+   较多的行业。不把这句说清楚，用户会按直觉反着用。 */
 function windCell(x) {
   const w = SCR.wind && SCR.wind.industry;
   const it = w && w.items ? w.items[x.industry] : null;
   if (!it) return '<td class="wind-cell"><span class="scr-dim">—</span></td>';
   const ret = it.ret20;
   const cls = ret == null ? "" : (ret > 0 ? "pos" : ret < 0 ? "neg" : "");
-  const l1 = '<b class="' + cls + '">20日' +
+  let html = '<b class="' + cls + '">' +
     (ret == null ? "—" : (ret > 0 ? "+" : "") + Number(ret).toFixed(1) + "%") + "</b>";
-  let l2 = "";
+  // 没有份额数字时不写任何占位文案 —— 占位符会撑出第二行，也会被读成「功能坏了」。
+  // 为什么没有，去 data-tip 里说。
   if (it.flow != null) {
-    const fc = it.flow > 0 ? "pos" : it.flow < 0 ? "neg" : "";
-    l2 = '<i class="' + fc + '">' + it.label + " " + Math.abs(it.flow).toFixed(1) + "亿</i>";
-      } else if (it.etf) {
-        // 有 ETF 但份额还没攒够两天：说清楚在等什么、已经攒了几天。
-        // 只写「待累积」等于不给判据，用户没法区分「正常累积」和「坏了」。
-        const got = (w && w.share_days) || 0;
-        const need = (w && w.share_need) || 2;
-        l2 = '<i class="scr-dim">份额留档 ' + got + "/" + need + " 天</i>";
-      }
+    html += '<span class="wf">申赎 ' + (it.flow > 0 ? "+" : "−") +
+      Math.abs(Number(it.flow)).toFixed(1) + "亿</span>";
+  }
+  const got = (w && w.share_days) || 0;
+  const need = (w && w.share_need) || 2;
   const tip = [
-    esc(it.industry) + (it.rank ? " · 31 个行业里排第 " + it.rank : ""),
+    esc(it.industry) + (it.rank ? " · " + (it.rank_of || "?") + " 个行业里排第 " + it.rank : ""),
     "近 20 日等权涨幅 " + (ret == null ? "—" : (ret > 0 ? "+" : "") + Number(ret).toFixed(2) + "%"),
     it.etf
       ? (it.flow == null
-        ? it.etf_name + " 份额变化需要两个交易日才能算出来"
+        ? it.etf_name + " 份额变化要两个交易日才能算，目前只留档 " + got + "/" + need + " 天"
         : it.etf_name + " 申赎净流入 " + (it.flow > 0 ? "+" : "") + Number(it.flow).toFixed(2) + " 亿元")
       : "这个行业没有对应的行业 ETF，只给动量",
-    it.flow != null && it.flow > 0 ? "份额增加 = 被动资金在买、拥挤度在升，不等于行业变好" : "",
+    it.flow != null
+      ? (it.flow > 0 ? "份额增加 = 被动资金在买、拥挤度在升，不等于行业变好"
+        : "份额减少 = 拥挤度在回落；实证里这类行业反而更容易走强")
+      : "",
   ].filter(Boolean).join("；");
-  return '<td class="wind-cell" data-tip="' + esc(tip) + '">' + l1 + l2 + "</td>";
+  return '<td class="wind-cell" data-tip="' + esc(tip) + '">' + html + "</td>";
 }
 
-/* 市场状态条：一句话结论 + 四个品种的年化贴水。整批候选的上下文，所以贴表格上方。 */
-function windBarHtml() {
-  const m = SCR.wind && SCR.wind.market;
-  if (!m || !m.ok || !m.text) return "";
-  const legs = (m.legs || []).filter((x) => x.discount != null)
-    .map((x) => x.code.replace(/0$/, "") + " " + Number(x.discount).toFixed(1) + "%").join(" · ");
-  const stamp = m.src === "daily" ? "收盘值" : "盘中";
-  const nums = [legs, m.gap != null ? "IM−IC " + Number(m.gap).toFixed(1) + "pp" : "",
-    "年化贴水 · " + stamp].filter(Boolean).join("　");
-  return '<b>市场状态</b><div class="wb-body">' + esc(m.text) +
-    (nums ? '<div class="wb-nums">' + esc(nums) + "</div>" : "") + "</div>";
-}
 function scrWindPaint() {
-  const bar = $("#scrWindBar");
-  if (bar) {
-    const html = windBarHtml();
-    bar.hidden = !html;
-    if (html) {
-      bar.dataset.level = (SCR.wind.market && SCR.wind.market.level) || "";
-      bar.innerHTML = html;
-      const m = SCR.wind.market || {};
-      bar.dataset.tip = [m.note || "", "贴水越深，小盘抛压越重；它同时也是对冲成本 —— 对中性策略是另一回事。"]
-        .filter(Boolean).join(" ");
-    }
-  }
   // 补格子：按 tbody 里的数据行顺序对齐，不重绘整表
   const rows = SCR.llmRows || SCR.candidates || [];
   const trs = Array.prototype.slice.call(document.querySelectorAll("#scrBody > tr[data-code]"));
@@ -4488,7 +4473,7 @@ function scrWindPaint() {
 }
 function scrDetailHtml(x) {
   /* 展开行 = 左右两栏：左栏「因子明细 5 列 + 当日分时」上下叠，
-     右栏「空头辩护」独占整个右侧、从顶到底；底部操作行。
+     右栏「空头辩护 + 解读」上下叠（辩护在上、解读在下）；底部操作行。
      三块都直接铺在展开行的灰底上，不套白底圆角容器；
      头部标识条（代码 / 名称 / chip）不显示，那些信息候选榜表格行里本来就有。
      右侧辩护不设滚动，理由全部自适应展开。 */
@@ -4531,7 +4516,6 @@ function scrDetailHtml(x) {
     '<div class="scr-detail">' +
       '<div class="scr-detail-cols">' +
         '<div class="scr-detail-left">' +
-          scrReasonBlock(x) +
           '<section class="scr-line-factor">' +
             '<div class="scr-block-h"><h4>因子明细</h4>' +
               '<span class="scr-block-note">18 项 · 后复权口径</span></div>' +
@@ -4549,7 +4533,11 @@ function scrDetailHtml(x) {
               "</aside>" +
             "</div>" +
           "</section>" +
-        "</div>" + bearBlock +
+        "</div>" +
+        // 右栏：先辩护（这条最该被看见的反面证据），再解读（为什么会被选出来）。
+        // 解读原来在左栏最上面，把因子和分时往下压，而它跟辩护说的是同一件事的两面，
+        // 拆到两栏反而要来回看。
+        '<div class="scr-detail-right">' + bearBlock + scrReasonBlock(x) + "</div>" +
       "</div>" +
       '<div class="scr-detail-foot">' +
         '<button class="opb" data-act="chart" data-code="' + x.code + '">完整行情 ↗</button>' +
@@ -6423,7 +6411,14 @@ const ABOUT_DOC = [
         "**行业分布**：横向堆叠柱，**蓝 = 组合暴露、灰 = 全市场基线**，两段首尾相接、按「暴露 + 基线」的全局最大值归一；悬停看两段数值与差额。",
         "**T+N 后验**：这批候选在历史同类参数下的表现，与全市场均值、同行业中位数对照。"
       ] },
-      { note: "样本期数少时，后验只报数不下结论。任何「这组参数最好」的判断，都要先看参数扫描里的敏感度。" }
+      { note: "样本期数少时，后验只报数不下结论。任何「这组参数最好」的判断，都要先看参数扫描里的敏感度。" },
+      { h: "候选榜的「行业风向」列" },
+      { ul: [
+        "**左边一个数**：该行业等权 20 日涨幅，所有行业都有。悬停看它在全部行业里排第几 —— 单看「+3.4%」没有参照。",
+        "**右边一个数（只有 7 个行业有）**：对应行业 ETF 的申赎净流入。份额变化要两个交易日才能算，还没攒够时这里**什么都不写**（占位符会把行撑高、也会被读成功能坏了），原因在悬停里。",
+        "**方向是反的**：份额增加说明被动资金在买、拥挤度在升，**不等于行业变好**；实证里多头组合恰恰是份额减少较多的行业。所以金额一律灰色，不跟涨幅一起上红绿 —— 上色等于替人下判断。",
+        "**它不进模型**：ETF 份额是行业级数据，同一行业所有股票拿到同一个数，塞进个股截面因子再做行业中性化，这一列方差直接归零，等于给每只票加个常数。只做解释，不参与打分。"
+      ] }
     ]
   },
   {

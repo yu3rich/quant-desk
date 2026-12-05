@@ -2,7 +2,7 @@
  * 候选榜展开行的排版回归。
  *
  * 最终版：整体左右两栏——左栏「因子明细 5 列（基本信息排第一）+ 当日分时」上下叠，
- * 右栏「空头辩护」独占整个右侧、从顶到底；底部操作行。
+ * 右栏「空头辩护 + 解读」上下叠，辩护在上、解读在下；底部操作行。
  * 三块都直接铺在灰底上，没有白底圆角容器；辩护不设滚动、理由全部自适应展开。
  * 头部标识条（代码 / 名称 / 打分 chip）不显示。
  * 这里锁住设计意图，不断言实现细节（class 名可以换，结构不能退回去）。
@@ -35,7 +35,7 @@ function detailOf(ctx, x) {
   return table;
 }
 
-test("展开行：左栏＝因子 + 分时，右栏＝空头辩护独占整个右侧，无头部标识条", () => {
+test("展开行：左栏＝因子 + 分时，右栏＝辩护在上、解读在下，无头部标识条", () => {
   const ctx = makePage();
   try {
     const t = detailOf(ctx, CAND);
@@ -59,15 +59,22 @@ test("展开行：左栏＝因子 + 分时，右栏＝空头辩护独占整个�
     const cols = t.querySelectorAll(".scr-detail-cols > *");
     assert.equal(cols.length, 2, "主体是左右两栏");
     assert.equal(cols[0].className, "scr-detail-left", "左栏包住因子与分时");
-    assert.equal(cols[1].className, "scr-bear-plain", "右栏＝空头辩护，与左栏平级");
+    assert.equal(cols[1].className, "scr-detail-right", "右栏容器");
     assert.equal(cols[1].parentElement.className, "scr-detail-cols",
-      "辩护不在左栏里，独占整个右侧（从顶到底）");
+      "右栏与左栏平级，不嵌在左栏里");
 
+    // 左栏只留核对用的东西（因子、分时）。
+    // 解读原本压在左栏最上面，把因子和分时往下推；它跟辩护说的其实是同一件事的两面
+    // （入选理由 / 反面证据），拆到两栏反而要来回扫，所以并到右栏辩护下面。
     const left = Array.from(cols[0].children).map((e) => e.className);
-    // 解读排最前：这一行存在的理由是「为什么这只票被选出来」，
-    // 因子明细和分时是核对用的，不该抢在理由前面。
-    assert.deepEqual(left, ["scr-line-reason", "scr-line-factor", "scr-line-chart"],
-      "左栏顺序：解读在上、因子明细居中、当日分时在下");
+    assert.deepEqual(left, ["scr-line-factor", "scr-line-chart"],
+      "左栏只剩因子与分时");
+
+    // 右栏：先辩护（这条最该被看见的反面证据），再解读（为什么会被选出来）。
+    const right = Array.from(cols[1].children).map((e) => e.className);
+    assert.deepEqual(right, ["scr-bear-plain", "scr-line-reason"],
+      "右栏顺序：辩护在上、解读在下");
+
     assert.ok(t.querySelector(".scr-line-reason .scr-reason-dl"), "解读是三段式定义列表");
     assert.ok(t.querySelector(".scr-line-factor .scr-fac-groups"), "因子明细在左栏");
     assert.ok(t.querySelector(".scr-line-chart #scrCh_600016"), "分时图在因子下面");
@@ -166,11 +173,18 @@ test("样式锁：左对齐、5 列自适应、无白卡、辩护不限高", () 
   assert.match(css, /\.scr-fac-groups\{[^}]*repeat\(auto-fit,minmax\(min\(120px,100%\)/,
     "因子 5 列靠 auto-fit，宽屏一行、窄屏自动折行（左栏较窄，min 不能取 190px）");
   assert.match(css, /\.scr-detail-cols\{[^}]*display:flex[^}]*flex-wrap:wrap/,
-    "两栏用 flex-wrap 自适应，右栏辩护与左栏顶部对齐、独占整个右侧");
+    "两栏用 flex-wrap 自适应，右栏与左栏顶部对齐");
   assert.match(css, /\.scr-detail-left\{[^}]*flex:4 1 400px/,
     "左栏吃到约 2/3 宽，才放得下 5 列因子");
-  assert.match(css, /\.scr-bear-plain\{[^}]*flex:1 1 330px/,
-    "右栏辩护是独立的一栏、宽度已加宽，不是左栏里的第二块");
+  // 宽度归右栏容器管，辩护块自己只负责「不拉伸」。
+  // 放在纵向 flex 里如果写 flex:1 1 330px，330px 会被当成高度基准，
+  // 把辩护块撑到 330px 高、把下面的解读顶出可视区。
+  assert.match(css, /\.scr-detail-right\{[^}]*flex:1 1 330px/,
+    "右栏是独立的一栏、宽度已加宽，不是左栏里的第二块");
+  assert.match(css, /\.scr-detail-right\{[^}]*flex-direction:column/,
+    "右栏纵向叠放：辩护在上、解读在下");
+  assert.match(css, /\.scr-bear-plain\{[^}]*flex:0 0 auto/,
+    "辩护块不被拉伸（高度由内容决定，别抢解读的位置）");
   assert.match(css, /\.chart\.scr-mini\{height:1[0-8]\dpx/, "分时图高度收窄（旧版 210px）");
 
   // 三块都直接铺在灰底上：没有白卡规则，也没有白底 / 圆角 / 投影

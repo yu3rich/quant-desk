@@ -741,30 +741,23 @@ button.codelink{border:0;background:transparent;padding:0;color:var(--blue);font
   font-size:var(--fs-2);cursor:pointer;font-family:inherit}
 button.codelink:hover{text-decoration:underline}
 button.codelink::after{content:" ⓘ";font-size:var(--fs-1);color:var(--ink3);font-weight:400}
-/* 行业风向：第一行是行业 20 日等权涨幅（31 个行业全都有），第二行是该行业 ETF 的
-   申赎净流入（只有映射得到的 7 个行业才有）。两行都压在 fs-1，否则这一列会把
-   「解读」挤到折行 —— 候选榜本来就有 12 列了。 */
-#scrTable .wind-cell{line-height:1.32;white-space:nowrap}
-#scrTable .wind-cell b{font-weight:650;font-size:var(--fs-1);font-variant-numeric:tabular-nums}
-#scrTable .wind-cell i{display:block;font-style:normal;font-size:var(--fs-1);
-  font-variant-numeric:tabular-nums;opacity:.95}
-/* 市场状态条：整批候选的上下文，不属于任何一行。左边一条色带表示档位，
-   文字本身保持 ink2 —— 别用颜色当唯一区分（也为了两种主题下都读得清）。 */
-.scr-windbar{display:flex;gap:8px;align-items:flex-start;margin-top:8px;padding:8px 12px;
-  border:1px solid var(--line2);border-left:3px solid var(--line);border-radius:8px;
-  background:var(--inset);font-size:var(--fs-1);line-height:1.55;color:var(--ink2)}
-.scr-windbar[data-level="calm"]{border-left-color:var(--down)}
-.scr-windbar[data-level="normal"]{border-left-color:var(--blue)}
-.scr-windbar[data-level="tight"]{border-left-color:var(--amber)}
-.scr-windbar[data-level="stress"]{border-left-color:var(--up)}
-.scr-windbar b{color:var(--ink);font-weight:650}
-.scr-windbar .wb-body{min-width:0}
-.scr-windbar .wb-nums{margin-top:2px;color:var(--ink3);font-variant-numeric:tabular-nums}
+/* 行业风向：**单行**。左边行业等权 20 日涨幅，右边该行业 ETF 的申赎净流入
+   （只有 7 个行业有对应 ETF，其余只有左边一段）。
+   第一版做成两行，结果有 ETF 的行 39px、没有的 29px，整张表锯齿状，列宽还在
+   69↔93 之间跳。表格错乱不是内容多，是同一列里结构不一致 —— 所以这里强制 nowrap，
+   任何情况下都只有一行，行高自然统一。 */
+#scrTable .wind-cell{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:var(--fs-1)}
+#scrTable .wind-cell b{font-weight:650}
+/* 流入金额用中性灰：给它上红绿等于替用户下判断，而这里的方向恰好是反的
+   （份额增加是拥挤度在升，实证里多头是份额减少的行业）。 */
+#scrTable .wind-cell .wf{margin-left:8px;color:var(--ink3);font-weight:400}
 .reason{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
   max-width:250px;min-width:180px;font-size:var(--fs-1);line-height:1.45;color:var(--ink2);white-space:normal}
 /* 展开行顶部的解读：三段竖排，结论 / 依据 / 什么时候算看错 各自起行。
    这段以前只挤在表格那一格里、还被 line-clamp 截断，等于写了没人看得全。 */
-.scr-line-reason{padding-bottom:8px;border-bottom:1px solid var(--line)}
+/* 解读现在排在右栏末尾，不再需要底部分隔线（它上面是辩护块，靠 12px 间距 +
+   「解读」小标题就够分开）。 */
+.scr-line-reason{min-width:0}
 .scr-reason-dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:4px 12px;
   font-size:var(--fs-2);line-height:1.55}
 .scr-reason-dl dt{color:var(--ink3);font-size:var(--fs-1);white-space:nowrap;padding-top:2px}
@@ -820,9 +813,12 @@ button.codelink::after{content:" ⓘ";font-size:var(--fs-1);color:var(--ink3);fo
   white-space:nowrap;flex:none;max-width:56%;overflow:hidden;text-overflow:ellipsis}
 
 /* 两栏用 flex-wrap：宽屏左栏吃到约 2/3 宽（因子 5 列才放得下），
-   右栏辩护与左栏顶部对齐、独占整个右侧；窄屏自动折成上下，无需 @media。 */
+   右栏「辩护 + 解读」与左栏顶部对齐；窄屏自动折成上下，无需 @media。 */
 .scr-detail-cols{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:flex-start}
 .scr-detail-left{flex:4 1 400px;min-width:0;display:flex;flex-direction:column;gap:12px}
+/* 右栏：辩护在上、解读在下。两块讲的是同一件事的两面（反面证据 / 入选理由），
+   放在一起读比分散到两栏来回扫更省力。 */
+.scr-detail-right{flex:1 1 330px;min-width:0;display:flex;flex-direction:column;gap:12px}
 .scr-line-chart{min-width:0}
 .scr-line-chart .scr-ch-q{margin-left:auto;display:flex;align-items:baseline;gap:8px;font-size:var(--fs-1)}
 .scr-ch-q .mk-px{font-size:var(--fs-4)}
@@ -851,7 +847,9 @@ button.codelink::after{content:" ⓘ";font-size:var(--fs-1);color:var(--ink3);fo
   white-space:nowrap}
 
 /* 空头辩护：直接展示、无容器、不滚动，理由全部自适应展开；条目只用细虚线分隔 */
-.scr-bear-plain{flex:1 1 330px;min-width:0;padding:0 2px}
+/* 宽度由父级 .scr-detail-right 决定，这里只负责「不拉伸」—— 放在纵向 flex 里，
+   flex:1 会把 330px 当成高度基准，把辩护块撑到 330px 高、把解读顶到看不见的地方。 */
+.scr-bear-plain{flex:0 0 auto;min-width:0;padding:0 2px}
 .scr-bear-plain .scr-block-h{border-bottom:1px solid var(--line);padding-bottom:4px}
 .scr-bear-verdict{font-size:var(--fs-1);font-weight:700;border-radius:5px;padding:1px 8px;margin-left:auto}
 .scr-bear-verdict.keep{color:var(--down);background:var(--down-soft)}

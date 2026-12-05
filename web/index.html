@@ -389,11 +389,7 @@
         </div>
         <div id="bearAbBody"></div>
         <div class="scr-funnel" id="scrFunnel"></div>
-        <!-- 市场状态条：股指期货基差 → 「小盘现在什么环境」。
-             放在表格上方而不是塞进表格：它说的是「这一整批候选的胜率要不要打折」，
-             属于整批的上下文，不属于任何一行。 -->
-        <div class="scr-windbar" id="scrWindBar" hidden></div>
-        <div class="scr-table-wrap"><table class="pool-table" id="scrTable">          <thead><tr><th>#</th><th>代码</th><th data-tip="板块角标：沪/深/科/创/北，悬停看全称">名称</th><th>行业</th><th class="wind-h" data-tip="行业 20 日等权涨幅（全部行业都有）；有对应行业 ETF 时再加一行申赎净流入。份额增加只是拥挤度在升，不等于行业变好">行业风向</th><th data-tip="选股日真实收盘价（未复权）">收盘</th><th>当日</th>
+        <div class="scr-table-wrap"><table class="pool-table" id="scrTable">          <thead><tr><th>#</th><th>代码</th><th data-tip="板块角标：沪/深/科/创/北，悬停看全称">名称</th><th>行业</th><th class="wind-h" data-tip="行业等权 20 日涨幅；后面跟的是该行业 ETF 的申赎净流入（只有 7 个行业有）。方向与直觉相反——份额增加是拥挤度在升，不等于行业变好，口径见「关于 → 选股链路」">行业风向</th><th data-tip="选股日真实收盘价（未复权）">收盘</th><th>当日</th>
             <th data-tip="否决 / 保留：空头辩护的裁决结论，悬停看完整理由">辩护</th>
             <th><span class="term" data-term="score">打分</span></th><th>20 日<span class="term" data-term="mom">动量</span></th>
             <th>LLM</th><th>解读</th></tr></thead>
