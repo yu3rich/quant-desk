@@ -35,7 +35,7 @@ CFG_PATH = DATA / "valsrc.json"
 
 COVER_OK = 0.95      # 覆盖率达到这个比例才算「全市场」
 FILL_OK = 0.90       # 关键字段（PE_TTM / PB / 总市值）完整度
-MIN_WRITE = 0.50     # 低于这个覆盖率绝不覆盖既有文件
+MIN_WRITE = 0.90     # 低于这个覆盖率绝不覆盖既有文件（半份数据会静默降级一整天）
 BACKOFF_SEC = 90     # 普通源失败后的退避，避免连点把源打挂
 BACKUP_BACKOFF_SEC = 6 * 3600   # 低频备份源（东财）失败后的冷却：本机代理常不通，别每小时都敲
 ORDER_VERSION = 2    # 出厂顺序迁到「腾讯主源、东财低频备份」，老配置只迁一次

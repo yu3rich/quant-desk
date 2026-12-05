@@ -1264,6 +1264,29 @@ def kv_count(table: str) -> int:
     return int(conn().execute("SELECT COUNT(*) FROM %s" % table).fetchone()[0])
 
 
+def flag_get(k: str) -> str:
+    """读 flags 里的单值状态（迁移标记、覆盖率快照这类）。
+
+    和 kv_* 的区别：kv_* 是「按 key+date 存一批行」，flags 是「一个键一个值」，
+    适合存「上次看到某天覆盖率是多少」这种随时会被覆盖的小状态。
+    """
+    try:
+        r = conn().execute("SELECT v FROM flags WHERE k=?", (str(k),)).fetchone()
+        return str(r[0]) if r else ""
+    except Exception:
+        return ""
+
+
+def flag_set(k: str, v: str) -> None:
+    """写一个键。异常一律吞掉：状态快照写失败不该反过来影响主流程。"""
+    try:
+        c = conn()
+        c.execute("INSERT OR REPLACE INTO flags(k, v) VALUES(?,?)", (str(k), str(v)))
+        c.commit()
+    except Exception:
+        pass
+
+
 # --------------------------------------------------------------------------
 # 更新记录（数据中枢统一日志：流水线多步 + 各页快捷单步）
 # --------------------------------------------------------------------------
@@ -1624,6 +1647,19 @@ def etf_share_write(rows: list[tuple[str, str, float, float | None]]) -> int:
          for c, d, v, n in rows])
     conn().commit()
     return len(rows)
+
+
+def etf_share_last_day() -> str:
+    """etf_share 里最新的一天（YYYY-MM-DD），没有就空串。
+
+    给 etfdata.snapshot_shares 做「今天已经落过没」的去重判断用：
+    份额收盘后就定了，一天反复请求拿到的是同一组数字。
+    """
+    try:
+        r = conn().execute("SELECT MAX(date) FROM etf_share").fetchone()
+        return str(r[0] or "") if r else ""
+    except Exception:
+        return ""
 
 
 def etf_share_prev(codes: list[str], day: str) -> dict[str, float]:

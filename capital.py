@@ -134,10 +134,34 @@ def _f(v):
         return None
 
 
+# 判定「这一天齐了」必须看的几路。北向默认关（2024-08 起交易所不再披露个股
+# 每日持股，接口只剩港股通标的），关着的时候不算缺失，否则每天都会被判成缺路。
+ROUTES = ("lhb", "blk", "margin")
+
+
+def _routes_key(day: str) -> str:
+    """这一天的「哪几路取成功」记在 flags 里，键按日区分。"""
+    return "capital:routes:" + str(day)[:10]
+
+
 def fetch_day(day: str) -> list[dict]:
-    """拉一天的四路数据，按代码合并成一行。"""
+    """拉一天的四路数据，按代码合并成一行（兼容旧调用）。"""
+    return fetch_day_ex(day)[0]
+
+
+def fetch_day_ex(day: str) -> tuple[list[dict], dict]:
+    """拉一天的四路数据，返回 (合并后的行, 每一路是否真取成功)。
+
+    为什么要单独回一份 `got`：以前只用「单日行数 > 500」判断这天是否已完成，
+    而两融一次就有 4000+ 行 —— 只要两融成功，龙虎榜或大宗那天失败了也会被当成
+    「已完成」，从此永久缺一路且没人知道。这里记的是「请求有没有跑通」，
+    不是「有没有数据」：龙虎榜当天真没有上榜的票，返回空列表也是成功。
+    """
     day = str(day)[:10]
     acc: dict[str, dict] = {}
+    got = {k: 0 for k in ROUTES}
+    if cfg().get("north"):
+        got["north"] = 0
 
     def row(code: str) -> dict:
         return acc.setdefault(code, {"code": code, "date": day})
@@ -151,6 +175,7 @@ def fetch_day(day: str) -> list[dict]:
             r = row(code)
             r["lhb_net"] = (r.get("lhb_net") or 0.0) + (_f(x.get("BILLBOARD_NET_AMT")) or 0.0)
             r["lhb_amt"] = (r.get("lhb_amt") or 0.0) + (_f(x.get("BILLBOARD_DEAL_AMT")) or 0.0)
+        got["lhb"] = 1
     except Exception:
         pass
 
@@ -171,6 +196,7 @@ def fetch_day(day: str) -> list[dict]:
         for code, v in num.items():
             if den.get(code):
                 row(code)["blk_prem"] = v / den[code]
+        got["blk"] = 1
     except Exception:
         pass
 
@@ -183,6 +209,7 @@ def fetch_day(day: str) -> list[dict]:
             r = row(code)
             r["margin_bal"] = _f(x.get("RZYE"))
             r["margin_net"] = _f(x.get("RZJME"))
+        got["margin"] = 1
     except Exception:
         pass
 
@@ -203,12 +230,13 @@ def fetch_day(day: str) -> list[dict]:
                 r = row(code)
                 r["north_ratio"] = ratio
                 r["north_chg"] = chg
+            got["north"] = 1
         except Exception:
             pass
 
-    return [v for v in acc.values()
-            if any(v.get(k) is not None for k in
-                   ("lhb_net", "blk_amt", "margin_bal", "north_ratio"))]
+    return ([v for v in acc.values()
+             if any(v.get(k) is not None for k in
+                    ("lhb_net", "blk_amt", "margin_bal", "north_ratio"))], got)
 
 
 def _recent_days(n: int) -> list[str]:
@@ -264,33 +292,55 @@ def sync(days: int = 25, force: bool = False) -> dict:
     todo = _recent_days(days)
     if not todo:
         return {"ok": False, "error": "取不到交易日列表"}
+    need = ROUTES + (("north",) if cfg().get("north") else ())
     if not force:
         have = set()
         try:
             df = store.capital_rows(start=todo[0], end=todo[-1])
-            # 只有「四路都试过」的日期才算有；这里用行数粗略判断：
-            # 单日行数 > 500 说明主要数据已入库（两融本身就有 4000+ 行）
+            # 旧口径（只用于没有路由标记的历史日）：单日行数 > 500 说明主要数据
+            # 已入库（两融本身就有 4000+ 行）。
             cnt = df.groupby("date").size().to_dict() if len(df) else {}
             have = {d for d, n in cnt.items() if n > 500}
+            # 新口径：逐日看四路是否都真取成功。两融成功就能让行数过 500，
+            # 龙虎榜/大宗那天失败也会被当成「已完成」，从此永久缺一路。
+            for d in list(have):
+                raw = store.flag_get(_routes_key(d))
+                if not raw:
+                    continue                      # 老数据没有标记，沿用行数判断
+                try:
+                    got = json.loads(raw)
+                except Exception:
+                    continue
+                if not all(got.get(k) for k in need):
+                    have.discard(d)               # 缺哪路就整日重拉，重拉时只补缺的
         except Exception:
             have = set()
         todo = [d for d in todo if d not in have]
     _STATE.update(running=True, done=0, total=len(todo), rows=0,
                   message="准备中…", last="", error="")
     total_rows = 0
+    bad = 0
     for day in todo:
         _STATE["last"] = day
         try:
-            rows = fetch_day(day)
+            rows, got = fetch_day_ex(day)
             n = store.capital_put(rows)
             total_rows += n
             _STATE["rows"] = total_rows
+            # 把「这一路到底有没有跑通」记下来，下次同步据此只补缺的那几路，
+            # 而不是因为某一天行数够了就永远不再碰它。
+            store.flag_set(_routes_key(day), json.dumps(got))
+            if not all(got.get(k) for k in need):
+                bad += 1
         except Exception as e:                         # noqa: BLE001
             _STATE["error"] = str(e)[:160]
+            bad += 1
         _STATE["done"] += 1
-        _STATE["message"] = "已处理 %d/%d 天" % (_STATE["done"], _STATE["total"])
+        _STATE["message"] = "已处理 %d/%d 天%s" % (
+            _STATE["done"], _STATE["total"], "（%d 天缺路）" % bad if bad else "")
         time.sleep(0.15)
-    _STATE.update(running=False, message="完成：%d 天，%d 行" % (len(todo), total_rows))
+    _STATE.update(running=False, message="完成：%d 天，%d 行%s" % (
+        len(todo), total_rows, "，其中 %d 天有路没取到" % bad if bad else ""))
     try:
         store.log("capital", "资金流同步完成：%d 天 / %d 行" % (len(todo), total_rows),
                   level="info", act="sync", detail=_STATE.get("error") or "")

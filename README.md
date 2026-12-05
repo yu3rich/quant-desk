@@ -234,7 +234,7 @@ quant-desk/
 ├── journal.py          复盘日记（一天一篇 .md）
 │
 ├── pipeline.py         四段数据流水线
-├── scheduler.py        进程内定时任务
+├── scheduler.py        进程内定时任务（三开关 + 落后补跑，见 docs/data-refresh.md）
 │
 ├── web/                单页前端（原生 JS + 本地 ECharts）
 └── data/               运行时数据（不入库）

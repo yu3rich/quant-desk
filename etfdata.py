@@ -381,14 +381,14 @@ def snapshot_shares() -> dict:
             continue
         rows.append((code, day[:4] + "-" + day[4:6] + "-" + day[6:8], share, iopv))
     n = store.etf_share_write(rows) if rows else 0
-    return {"ok": bool(rows), "written": n}
+    return {"ok": bool(rows), "written": n, "day": max((r[1] for r in rows), default="")}
 
 
 # 份额历史只服务「份额变化 / 申赎净流入」这两列，攒不出来就永远是「—」。
 # 不把这件事只挂在定时任务上：scheduler.enabled 关着、或用户只用「一键更新」
 # 手动跑流水线时，定时钩子根本不触发。挂在读取路径上，收盘后打开页面就攒一份，
 # 代价只有一次批量快照（约 0.3 秒），半小时最多一次。
-_SNAP = {"at": 0.0}
+_SNAP = {"at": 0.0, "day": ""}
 _SNAP_TTL = 1800
 
 
@@ -396,9 +396,26 @@ def _maybe_snapshot() -> None:
     now = time.time()
     if time.strftime("%H%M") < "1505" or now - _SNAP["at"] < _SNAP_TTL:
         return
+    today = time.strftime("%Y-%m-%d")
+    # 份额收盘后就定了：今天已经落过一份就不再请求。以前每半小时打一次腾讯
+    # 批量快照，一天十几次拿回的都是同一组数字，还多占一次被限流的额度。
+    # 进程刚起时内存里没记录，查一次库（MAX(date)）补上。
+    day = _SNAP["day"]
+    if not day:
+        try:
+            day = store.etf_share_last_day()
+        except Exception:
+            day = ""
+        _SNAP["day"] = day
     # 先占位再写：失败了也等半小时再试，否则每次刷新页面都往腾讯打一次
     _SNAP["at"] = now
+    if day and day >= today:
+        return
     try:
-        snapshot_shares()
+        r = snapshot_shares()
+        # 源站还没更新时拿到的是上一交易日的日期，那就半小时后再试，
+        # 不能把它当成「今天已落」而把当天彻底跳过。
+        if r.get("day"):
+            _SNAP["day"] = r["day"]
     except Exception:
         pass

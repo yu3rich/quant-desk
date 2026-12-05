@@ -1085,7 +1085,10 @@ def screen_scheduler():
             return jsonify(scheduler.status())
         b = request.get_json(silent=True) or {}
         patch = {}
-        for k in ("enabled", "time", "weekdays", "quote", "level", "window_min"):
+        # catchup / valuation 是两个独立的轻开关：关掉 enabled 只是不跑 18:10 的
+        # 全市场增量，不该连带把「落后补跑」和「收盘取估值」一起停掉。
+        for k in ("enabled", "time", "weekdays", "quote", "level", "window_min",
+                  "catchup", "valuation"):
             if k in b:
                 patch[k] = b[k]
         if patch:

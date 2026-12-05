@@ -515,9 +515,26 @@ def freshness() -> dict:
                 (latest,)).fetchone()[0]
         except Exception:
             miss = 0
-        actions.append({"key": "cover", "level": "warn", "auto": True,
-                        "text": "行情覆盖 %.1f%%（%d 只停在更早的日期），重跑一次增量即可补齐"
-                                % (cover * 100, miss)})
+        # 「重跑一次增量即可补齐」以前是无条件写的，但很多缺口根本补不上：
+        # 停牌股当天本来就没有 K 线，退市整理股永远停在旧日期。同一数据日连跑
+        # 两遍覆盖率纹丝不动，用户被赶着白跑一趟（2026-12-03 就白跑了两遍）。
+        # 所以跟「上次看到这一天的覆盖率」比一比，只有真涨了才催重跑。
+        prev = 0.0
+        try:
+            prev = float(store.flag_get("cover:" + latest) or 0)
+        except Exception:
+            prev = 0.0
+        grew = cover > prev + 0.001
+        if abs(cover - prev) > 1e-6:
+            store.flag_set("cover:" + latest, "%.4f" % cover)
+        if grew:
+            actions.append({"key": "cover", "level": "warn", "auto": True,
+                            "text": "行情覆盖 %.1f%%（%d 只停在更早的日期），重跑一次增量即可补齐"
+                                    % (cover * 100, miss)})
+        else:
+            actions.append({"key": "cover", "level": "info", "auto": True,
+                            "text": "行情覆盖 %.1f%%（%d 只停在更早的日期，多为停牌或退市整理），"
+                                    "重跑没有提升，等数据源补齐即可" % (cover * 100, miss)})
     if snap_lag is None:
         actions.append({"key": "snapshot", "level": "warn", "auto": True,
                         "text": "还没有横截面快照，选股前需要先建一次"})

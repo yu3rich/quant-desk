@@ -10,11 +10,15 @@
 进程内一个 daemon 线程，随服务启停，配置存在 data/scheduler.json 里，
 界面上一目了然，不用去翻任务计划程序。
 
+**三件事三个开关**（代价差两个数量级，不该共用一个布尔值）：
+  * `catchup` 落后补跑 —— 只读一次本地状态，真落后才跑；**默认开，不受总开关影响**。
+    它是「电脑在 18:10 关着」的唯一兜底，关掉它等于数据永远停在旧的一天；
+  * `valuation` 收盘后自动取估值 —— 一次请求、几秒；**默认开，不受总开关影响**；
+  * `enabled` 18:10 定时批 —— 全市场增量，重，**默认关**。
+
 调度规则（刻意保守）：
   * 计划日、设定时刻之后的补跑窗口内触发（默认 18:10 + 4 小时）；
-  * 另外只要「数据链确实落后于应有的交易日」就补跑一次 —— 电脑在 18:10 关着
-    是最常见的漏跑原因，第二天打开工作台必须能自己补上，而不是干等下一个 18:10；
-  * 同一天最多自动跑一次；失败只给一次重试（间隔半小时），避免整点轰炸数据源；
+  * 同一天最多自动跑两次；失败只给一次重试（间隔半小时），避免整点轰炸数据源；
   * 已经在跑（手动点了「更新到最新」）就跳过，不叠加；
   * 只跑 1~3 段（行情/快照/训练集），模型重训仍按月提醒、手动确认 —— 见 pipeline.py。
 """
@@ -42,6 +46,14 @@ DEFAULT = {
     "quote": True,            # 顺带做行情增量，否则快照建在旧数据上
     "level": "auto",          # auto = 按 freshness 决定做哪几段
     "window_min": 240,        # 错过时刻 4 小时内仍补跑（晚开机也不至于当天没数据）
+    # ---- 下面两个是「轻活」，和上面的「重活」分开开关 ----
+    # 落后补跑：只读一次本地状态（5 分钟缓存），真落后才跑。
+    # 这条是「电脑在 18:10 关着」的唯一兜底，**默认开**，且不受 enabled 影响 ——
+    # 以前它被总开关一起关掉，默认配置下等于兜底逻辑根本不存在。
+    "catchup": True,
+    # 收盘后自动取估值：一次请求、几秒钟，15:05 腾讯/东财就有当日值。
+    # 同样不受 enabled 影响：关掉全市场增量的人，不该连估值也一起失去。
+    "valuation": True,
     "last": None,
 }
 
@@ -184,6 +196,10 @@ def load() -> dict:
                 cfg[k] = raw[k]
     cfg["enabled"] = bool(cfg.get("enabled"))
     cfg["quote"] = bool(cfg.get("quote"))
+    # 老配置里没有这两个键，默认给 True —— 升级后兜底与估值自动取立刻生效，
+    # 不需要用户再去勾一遍（它们都是轻活，开着的代价可以忽略）。
+    cfg["catchup"] = bool(cfg.get("catchup", True))
+    cfg["valuation"] = bool(cfg.get("valuation", True))
     cfg["time"] = _norm_time(cfg.get("time"))
     wd = cfg.get("weekdays")
     cfg["weekdays"] = sorted({int(x) for x in wd if 1 <= int(x) <= 7}) if isinstance(wd, list) else [1, 2, 3, 4, 5]
@@ -250,52 +266,83 @@ def next_run(cfg: dict | None = None, now: dt.datetime | None = None) -> dt.date
 
 
 def _due(cfg: dict, now: dt.datetime) -> tuple[bool, str]:
-    """是否该在本次 tick 触发，以及不触发的原因。"""
-    if not cfg.get("enabled"):
-        return False, "定时任务已关闭"
+    """是否该在本次 tick 触发，以及不触发的原因。
+
+    三件事按代价分开判断，因为差两个数量级：
+      * 18:10 计划班（enabled）：全市场增量，十几分钟，会持续敲数据源；
+      * 落后补跑（catchup）：同样跑一次流水线，但只在数据真落后时才动，不看 enabled。
+        这是「电脑在 18:10 关着」的唯一兜底 —— 否则为了关掉重活顺手把兜底也关了，
+        数据会一直停在旧的一天而没人发现；
+      * 收盘估值（valuation）：一次请求、几秒钟，在 _tick 里单独判断，不经过这里。
+
+    白天补跑**不占晚上的名额**：判断「今天这一班跑过没」只看计划时刻之后有没有跑过。
+    否则早上补两次，18:10 那一班就被次数上限吞掉，当天收盘的行情要等第二天才补得上。
+    """
     last = cfg.get("last") or {}
     today = now.strftime("%Y-%m-%d")
     auto_today = last.get("date") == today and last.get("trigger") == "auto"
     runs_today = int(last.get("tries") or 0) if auto_today else 0
-    # 今天已经成功跑过：只有「数据已经补齐」才算收工。
-    # 白天补跑的是昨天的行情，晚上收盘后数据日又会落后一天，18:10 那一班还得照跑，
-    # 否则今天收盘的行情要拖到明天才入库 —— 一天最多两次自动运行，防止空转敲门。
-    if auto_today and last.get("ok") is not False:
-        if _data_lag() <= 0:
-            return False, "今天已经跑过"
-        if runs_today >= 2:
-            return False, "今天已自动跑过 2 次，数据仍落后（可能数据源还没出当天日线）"
-    # 今天失败过：最多再试一次，且间隔至少半小时。
-    # 无人值守时数据源抽风很常见，但绝不无限重试 —— 反复敲门只会被限流。
-    if auto_today and last.get("ok") is False:
-        if runs_today >= 2:
-            return False, "今天已跑过（含一次重试）"
-        try:
-            at = dt.datetime.strptime(str(last.get("at") or ""), "%Y-%m-%d %H:%M:%S")
-        except Exception:
-            at = None
-        if at and (now - at).total_seconds() < 1800:
-            return False, "上次失败，半小时后重试"
-    # 一、正常班次：计划日 + 到点 + 在补跑窗口内 + 今天确实开市。
-    # 周一至周五也可能休市（国庆/春节等）：确认今天真开市再拉数据，
-    # 否则节假日会空跑一轮全市场增量，白白消耗数据源配额。
-    planned = now.isoweekday() in cfg["weekdays"]
+    lag = _data_lag()
     t = _target(now.date(), cfg["time"])
-    if planned and t <= now <= t + dt.timedelta(minutes=cfg["window_min"]):
+
+    def _at():
         try:
-            import pipeline
-            if pipeline._is_trading_day(now.strftime("%Y%m%d")) is False:
-                return False, "今天休市"
+            return dt.datetime.strptime(str(last.get("at") or ""), "%Y-%m-%d %H:%M:%S")
         except Exception:
-            pass
-        return True, ""
-    # 二、漏跑补跑：18:10 那会儿电脑没开，是最常见的漏跑原因。第二天上午打开
-    # 工作台，按原逻辑既不报待办也不补数据，用户看到的还是前天选出来的票。
-    # 这里改成「只要数据链确实落后于应有交易日就补一次」，不再看几点、不看星期几
-    # （周末补周五的行情同样有意义）；同一自然日最多一次，失败一次后半小时再试。
-    if _data_lag() > 0:
-        return True, ""
-    if planned and now < t:
+            return None
+
+    def _cooling() -> str:
+        """失败后 / 刚成功后的半小时门槛；返回空串表示现在可以跑。"""
+        at = _at()
+        if not (auto_today and at) or (now - at).total_seconds() >= 1800:
+            return ""
+        if last.get("ok") is False:
+            return "上次失败，半小时后重试"
+        # 刚成功跑过还是落后：多半是数据源还没出当天日线，隔几分钟重跑纯浪费
+        return "刚跑过，半小时后再看是否仍落后"
+
+    # 一、18:10 计划班。受 enabled 控制，且只看计划时刻之后跑过没。
+    if cfg.get("enabled") and now.isoweekday() in cfg["weekdays"]:
+        if t <= now <= t + dt.timedelta(minutes=cfg["window_min"]):
+            # 周一至周五也可能休市（国庆/春节等）：确认今天真开市再拉数据，
+            # 否则节假日会空跑一轮全市场增量，白白消耗数据源配额。
+            try:
+                import pipeline
+                if pipeline._is_trading_day(now.strftime("%Y%m%d")) is False:
+                    return False, "今天休市"
+            except Exception:
+                pass
+            at = _at()
+            # 收工条件二选一：
+            #   * 计划时刻之后已经跑过（白天那次不算，它拿的是昨天的行情）；
+            #   * 数据已经补齐 —— 17:00 的补跑如果已把当天日线拿到，18:10 再跑一遍
+            #     全市场增量纯属白费十几分钟，还反复敲数据源。
+            if auto_today and last.get("ok") is not False and ((at and at >= t) or lag <= 0):
+                return False, "今天这一班已经跑过"
+            # 一天最多三次自动跑（含补跑）：重活重试太多次只是反复敲数据源
+            if auto_today and runs_today >= 3:
+                return False, "今天已自动跑过 3 次，不再重试"
+            why = _cooling()
+            return (False, why) if why else (True, "")
+
+    # 二、落后补跑：不看开关、不看几点、不看星期几。
+    # 周末补周五的行情同样有意义；一天最多两次，两次之间至少隔半小时。
+    if cfg.get("catchup") and lag > 0:
+        if auto_today and runs_today >= 2:
+            return False, "今天已自动跑过 2 次，数据仍落后（可能数据源还没出当天日线）"
+        why = _cooling()
+        return (False, why) if why else (True, "")
+
+    # 三、都不触发：给一个能看懂的原因，别让界面只显示「已关闭」。
+    if lag > 0:
+        return False, "数据落后 %d 个交易日，但「落后自动补」关着" % lag
+    if not cfg.get("enabled"):
+        # 补一句「数据已最新」：只说「已关闭」会让人以为数据停在旧的一天，
+        # 而这里能走到说明数据其实是最新的。
+        return False, "定时任务已关闭（数据已最新）"
+    if now.isoweekday() not in cfg["weekdays"]:
+        return False, "今天不在计划内"
+    if now < t:
         return False, "未到 %s" % cfg["time"]
     return False, "数据已是最新"
 
@@ -427,8 +474,9 @@ def _tick():
         # 估值有自己的到点时刻：开快照源时 15:05 就有当日 PE/PB，没必要跟行情一起
         # 等到 18:10（baostock 日线的入库时间）。否则 15:05~18:10 这三小时里，
         # 页面上的估值一直是昨天的，用户还得手动点 —— 而盘中手动点必然失败。
-        # 必须跟总开关联动：关了定时却还偷偷拉估值，等于开关没生效。
-        if not _val_running and cfg.get("enabled") and _val_can():
+        # 看 valuation 而不是 enabled：关掉「每交易日自动更新」是为了不跑全市场增量，
+        # 不该连带把这一次请求也停掉（两者代价差两个数量级）。
+        if not _val_running and cfg.get("valuation") and _val_can():
             _val_running = True
             threading.Thread(target=_val_go, name="sched-val", daemon=True).start()
     except Exception:
@@ -466,9 +514,10 @@ def start():
         cfg = load()
         store.log("scheduler", "调度线程已启动",
                   level="info", act="boot",
-                  detail="计划 %s（周 %s）· 行情增量=%s · 估值到点自动取%s" %
+                  detail="定时批 %s（周 %s）· 落后补跑=%s · 估值自动取=%s · 行情增量=%s%s" %
                          (cfg.get("time"), ",".join(str(x) for x in cfg.get("weekdays") or []),
-                          cfg.get("quote"), ("· 清理旧日志 %d 条" % n) if n else ""))
+                          cfg.get("catchup"), cfg.get("valuation"), cfg.get("quote"),
+                          (" · 清理旧日志 %d 条" % n) if n else ""))
     except Exception:
         pass
     return True
@@ -483,6 +532,8 @@ def status() -> dict:
     return {
         "ok": True,
         "enabled": cfg["enabled"],
+        "catchup": cfg["catchup"],
+        "valuation": cfg["valuation"],
         "time": cfg["time"],
         "weekdays": cfg["weekdays"],
         "quote": cfg["quote"],

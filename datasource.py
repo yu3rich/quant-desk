@@ -316,13 +316,24 @@ def fetch_daily_basic(trade_date: str | None = None, force: bool = False) -> dic
     if not rows:
         # 全部源都不可用但本地已有旧值：如实返回 stale，不要用空数据覆盖现有文件
         return r
-    if float(r.get("cover") or 0) < 0.5:
-        # 只拿到小半个市场（单只限流、分页中断）：宁可继续用旧文件，
-        # 也不能让 900 只的半份数据把 5500 只的全市场估值覆盖掉。
+    # 覆盖门槛分两道，目的都是「别让半份数据盖掉全份」：
+    #   ① 绝对：连 90% 的股票池都没拿到，说明源站限流或分页中断，直接用旧的；
+    #   ② 相对：比现有文件少了 10% 以上 —— 市场不会一天缩水一成，只可能是本次没取全。
+    # 以前门槛是 50%：3300 只就能把 5600 只的全市场文件盖掉，PE 分位与市值中性化
+    # 会静默降级一整天，而界面上只显示「成功」。
+    cover = float(r.get("cover") or 0)
+    old_n = len(load_basic())
+    got_n = len(rows)
+    why = ""
+    if cover < float(valsrc.MIN_WRITE):
+        why = "本次覆盖率仅 %.0f%%（门槛 %.0f%%）" % (cover * 100, valsrc.MIN_WRITE * 100)
+    elif old_n and got_n < old_n * 0.9:
+        why = "本次 %d 只，比现有文件的 %d 只少 %.0f%%" % (
+            got_n, old_n, (1 - got_n / float(old_n)) * 100)
+    if why:
         r["stale"] = True
         r["rows"] = []
-        r["message"] = "%s；本次覆盖率仅 %.0f%%，未覆盖现有文件" % (
-            r.get("message") or "取到部分数据", float(r.get("cover") or 0) * 100)
+        r["message"] = "%s；%s，未覆盖现有文件" % (r.get("message") or "取到部分数据", why)
         return r
     date = str(r.get("date") or "")
     EXTRA.mkdir(parents=True, exist_ok=True)
