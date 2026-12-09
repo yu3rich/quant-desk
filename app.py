@@ -48,6 +48,7 @@ import recorder
 import etfdata
 import futdata
 import newsfeed
+import minute
 import wind
 import ztboard
 
@@ -591,6 +592,58 @@ def market_news():
             name = watchlist.lookup(code).get("name") or ""
         return jsonify(newsfeed.stock(name, code,
                                       force=request.args.get("force") == "1"))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/market/news/archive", methods=["GET", "POST"])
+def market_news_archive():
+    """资讯落库：GET 看攒了多少天，POST 手动落一份当天的。
+
+    目的是攒样本，不是打分 —— 资讯源不给历史，今天不存就永远缺这一天。
+    """
+    try:
+        if request.method == "GET":
+            return jsonify(newsfeed.history(days=int(request.args.get("days") or 60)))
+        b = request.get_json(silent=True) or {}
+        return jsonify(newsfeed.archive(str(b.get("day") or "")[:10],
+                                        force=bool(b.get("force"))))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/market/news/read")
+def market_news_read():
+    """读回某天落库的资讯，用来核对落库内容没走样。"""
+    try:
+        return jsonify(newsfeed.read(request.args.get("day") or ""))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/market/minute", methods=["GET", "POST"])
+def market_minute():
+    """分时落库：GET 看覆盖，POST 补一天（不带 codes 就取涨停 + 准涨停那批）。"""
+    try:
+        if request.method == "GET":
+            return jsonify(minute.status())
+        b = request.get_json(silent=True) or {}
+        codes = [str(c).zfill(6) for c in (b.get("codes") or []) if c]
+        return jsonify(minute.save_day(str(b.get("day") or "")[:10], codes,
+                                       limit=int(b.get("limit") or 0)))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/market/minute/one")
+def market_minute_one():
+    """单只票的分时封板统计（首封 / 炸板 / 封板时长），从落库数据算。"""
+    try:
+        code = (request.args.get("code") or "").strip().zfill(6)
+        day = (request.args.get("day") or "")[:10]
+        lp = request.args.get("limit_price")
+        return jsonify(minute.seal_stats(code, day,
+                                         float(lp) if lp else None))
     except Exception as e:
         return fail(e)
 

@@ -677,7 +677,11 @@ def replay_curve(days: int = 120, step: int = 1, topn: int = 20, hold: int = 10,
             "slippage_bp": slip,
             "gross_ann": round(gross_ann * 100, 2) if gross_ann is not None else None,
             "avg_turnover": round(float(np.mean(ts)) * 100, 1),
-            "grid": bench.cost_grid(gross_ann if gross_ann is not None else 0.0, hold),
+            # 把**实际换手**塞进网格：原来只有 30/60/100% 三档假设，
+            # 读者得自己插值猜策略落在哪一格，而结论对这件事非常敏感。
+            "grid": bench.cost_grid(gross_ann if gross_ann is not None else 0.0, hold,
+                                    actual_turnover=float(np.mean(ts)),
+                                    actual_slip=slip),
             "breakeven_bp": bench.breakeven_slippage(rs, ts, ew_ann),
             "breakeven_bp_index": bench.breakeven_slippage(rs, ts, bench_ann),
             "hold": hold,
@@ -818,7 +822,12 @@ def scorecard(days: int = 60, step: int = 5, topn: int = 10,
         except Exception:
             pass
     try:
-        cov = listing.coverage()
+        # 分母用**本次回放的真实起点**，不是「近两年」这种拍出来的数：
+        # 回放窗口是 replay 自己选的，退市股有没有补齐该跟它比。
+        cov = listing.coverage({"from": rows[0]["date"],
+                                "source": "本次回放的实际起点",
+                                "how": "按本次回放取到的第一根样本日",
+                                "detail": "回放 %s 起，%d 期" % (rows[0]["date"], len(rows))})
     except Exception:
         cov = {}
     attr = _attribute(dim_items.get(max(horizons), []), ATTR_DIMS)
@@ -835,10 +844,13 @@ def scorecard(days: int = 60, step: int = 5, topn: int = 10,
             "pool": len(panel), "delisted_in_pool": len(delisted_hit),
             "delisted_cached": cov.get("cached"), "delisted_total": cov.get("total"),
             "cover": cov.get("cover"), "pending_bars": pending,
-            # 全历史覆盖率没意义（2005 年退市的票接口早查无此股），
-            # 判断「回放可信不可信」要看回放窗口覆盖到的那两年。
-            "recent_2y": cov.get("recent_2y"), "recent_cached": cov.get("recent_cached"),
-            "recent_missing": cov.get("recent_missing"),
+            # 判断「回放可信不可信」要看**本次窗口内**的退市股覆盖，
+            # 全历史覆盖率只作参考（2005 年退市的票接口早查无此股）。
+            "win_from": cov.get("need_from"), "win_total": cov.get("need_total"),
+            "win_cached": cov.get("need_cached"), "win_missing": cov.get("need_missing"),
+            "win_cover": cov.get("need_cover"),
+            "recent_2y": cov.get("need_total"), "recent_cached": cov.get("need_cached"),
+            "recent_missing": cov.get("need_missing"),
         },
         "note": "口径：T 日收盘打分、T+1 收盘等权建仓，持有 N 个交易日到 T+1+N；"
                 "停牌按最后一根 bar 估值、退市按末根 bar 结算（留在样本里），"

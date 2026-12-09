@@ -139,10 +139,52 @@ def _write_rows(items: dict[str, dict]):
     tmp.replace(INDUSTRY_CSV)
 
 
+def map_day() -> str:
+    """行业映射的**快照日**（最后一行 updated 的众数）。
+
+    必须说清它不是「生效日」：industry.csv 只保留最新一期，没有任何一只票的
+    「这个行业从哪天开始算」的历史。回放 2022 年时用的是 2026 年的行业归属，
+    属于近似，不是 PIT。
+
+    为什么还要把它写出来：没有日期的话，「行业回填」这件事在界面上等于不存在，
+    谁也不会去想它有多旧；有一个具体日期，才谈得上「多旧、能不能接受」。
+    """
+    days = [str(r.get("updated") or "")[:10] for r in rows()]
+    days = [d for d in days if len(d) == 10]
+    if not days:
+        return ""
+    return max(set(days), key=days.count)
+
+
+def map_age() -> dict:
+    """快照日距今多少个交易日 / 自然日；日历不可用时只给自然日。"""
+    day = map_day()
+    out = {"map_day": day, "trade_lag": None, "cal_days": None}
+    if not day:
+        return out
+    try:
+        out["cal_days"] = (dt.date.today() - dt.date.fromisoformat(day)).days
+    except Exception:
+        pass
+    try:
+        import pipeline
+        exp = pipeline._expected_day()
+        if exp:
+            out["trade_lag"] = pipeline._trade_lag(day, exp)
+    except Exception:
+        pass
+    return out
+
+
 def enrich(df, code_col: str = "code", industry_col: str = "industry"):
-    """补行业列；查不到的留空字符串，不编造。"""
+    """补行业列；查不到的留空字符串，不编造。
+
+    顺带把快照日写进 ``ind_day`` 列：行业映射没有生效日（见 ``map_day()``），
+    下游要能知道「这批行业归属是哪一天抄下来的」，否则它会悄悄混进历史回放。
+    """
     m = load_map()
     df[industry_col] = [m.get(str(c).zfill(6), "") for c in df[code_col]]
+    df["ind_day"] = map_day()
     return df
 
 
@@ -598,6 +640,7 @@ def status(codes: list[str] | None = None) -> dict:
            "updated": meta.get("updated", ""), "source": meta.get("source", ""),
            "levels": levels, "by_level": meta.get("by_level", {}),
            "report": meta.get("report", {}),
+           "map_day": map_day(), "age": map_age(),
            "file": str(INDUSTRY_CSV),
            "sync": {"running": _SYNC["running"], "message": _SYNC["message"],
                     "progress": _SYNC["progress"], "done_at": _SYNC["done_at"],

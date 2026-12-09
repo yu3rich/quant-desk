@@ -1201,11 +1201,18 @@ def build_snapshot(scope: str = "cached", as_of: str | None = None,
     try:
         import industry
         snap = industry.enrich(snap)      # 补「代码 → 行业」，查不到留空（不编造）
+        ind_day = industry.map_day()      # 行业归属的快照日（不是生效日，见 industry.map_day）
     except Exception:
-        pass
+        ind_day = ""
     snap, mv_day = attach_market_cap(snap)   # 行业+市值中性化需要总市值
     snap = add_industry_features(snap)    # 行业动能 / 行业内相对动量 / 行业内百分位
     snap["base_score"] = base_scores(snap, NEUTRAL_DEFAULT).round(4)
+    # 行业映射没有生效日，回放历史时用的都是今天这一期的归属。补不回来，但可以
+    # 量一个数字：随机错标 X% 的行业后「同行业第几」会歪多少（见 neutral.drift）。
+    try:
+        ind_drift = neutral.drift(snap, "base_score")
+    except Exception as e:
+        ind_drift = {"ok": False, "error": str(e)[:80], "rates": []}
     snap = snap.sort_values("base_score", ascending=False).reset_index(drop=True)
     snap.insert(0, "rank", range(1, len(snap) + 1))
     # 带截止日的属于「历史回看」，只用于本次计算，不能覆盖「最新横截面」快照文件；
@@ -1246,6 +1253,8 @@ def build_snapshot(scope: str = "cached", as_of: str | None = None,
             "industries": len([k for k in dist if k != "未分类"]),
             "industry_dist": dist,
             "industry_cover": round((len(rows) - dist.get("未分类", 0)) / max(1, len(rows)) * 100, 1),
+            "industry_day": ind_day,
+            "industry_drift": ind_drift,
             "market_cap_cover": (round(float(snap["total_mv"].notna().mean()) * 100, 1)
                                  if "total_mv" in snap.columns else 0.0),
             "market_cap_day": mv_day,

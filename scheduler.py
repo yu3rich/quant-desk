@@ -428,6 +428,29 @@ def _go(cfg: dict, trigger: str):
             etfdata.snapshot_shares()
         except Exception:
             pass
+        # 资讯与分时也在这里落库 —— 两者都**没有历史源**：今天不存，这一天就永远缺。
+        # 资讯是攒样本（以后真要做舆情因子才有数据可体检），分时是复盘炸板与封板。
+        # 放独立线程：分时要抓 100~200 只票，串在主流程里会让「定时任务完成」这条
+        # 记录晚一两分钟才写出来，前端一直显示「运行中」，看起来像卡住了。
+        try:
+            import threading as _th
+
+            def _archive_after_pipeline():
+                try:
+                    import newsfeed
+                    newsfeed.archive()
+                except Exception:
+                    pass
+                try:
+                    import minute
+                    minute.save_day()
+                except Exception:
+                    pass
+
+            _th.Thread(target=_archive_after_pipeline, daemon=True,
+                       name="post-archive").start()
+        except Exception:
+            pass
         try:
             import store
             if bad:

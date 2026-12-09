@@ -226,7 +226,8 @@ quant-desk/
 │                       申赎净流入（份额变化 × IOPV）、折溢价
 ├── futdata.py          期货全品种（35 个 / 7 板块）：沉淀资金、资金净流入、
 │                       近 5 日净流入、持仓变化、股指基差（乘数逐个对照交易所）
-├── newsfeed.py         7×24 快讯与个股资讯（只展示，不打分）
+├── newsfeed.py         7×24 快讯与个股资讯（只展示，不打分；按日落库攒样本）
+├── minute.py           分时落库（只存涨停与准涨停，用来复盘炸板与封板）
 │
 ├── emtlink.py          实盘连接（只读）
 ├── emtbook.py          账本分析（TWR / FIFO / 归因）
@@ -315,14 +316,17 @@ quant-desk/
 结论要能被复核，所以口径都有测试守着。**改选股/回测/验收相关代码前，先跑这两组**：
 
 ```bash
-# 前端：静态检查 + jsdom 单测（153 项）
+# 前端：静态检查 + jsdom 单测（232 项）
 node --check web/app.js
 node --test --test-force-exit tests_ui/*.test.mjs
 
 # 后端：纯计算回归，秒级，不依赖全量行情
 python tests_walk_forward.py   # PIT 过滤 / 样本外指标口径 / Gate A 六项 / 实验失效判据
-python tests_bench.py          # 基准指标、成本网格、盈亏平衡滑点
-python tests_funnel_val.py     # 漏斗估值层
+python tests_bench.py          # 基准指标、成本网格（含实际换手那一行）、盈亏平衡滑点
+python tests_funnel_val.py     # 漏斗估值层（含 as_of 自证：跨期一律跳过）
+python tests_listing.py        # 退市股覆盖率的「分母」：回放窗口从参数算，不写死两年
+python tests_ind_pit.py        # 行业快照日与「错分 X% 名次歪多少」的实测
+python tests_archive.py        # 资讯 / 分时落库：幂等、日期口径、只攒不评
 python tests_llm_fix.py        # 重排裁决与空头辩护
 python tests_portfolio_exec.py # 差额单可执行性、现金与费用口径
 python tests_rerank_ab.py      # AI 重排 A/B
@@ -341,7 +345,8 @@ python tests_factor_consistency.py  # 因子训练/快照双路径一致性
 - **行业中性在本样本期是净成本**：行业 β 被一并去掉，实测 RankIC 反而降低，因此默认不用
 - **线上模型仍是旧口径**：PIT 训练池已接通（`scope="pit"` 为默认），但 `data/screen/model.json` 还是 11-25 用「当前全 A 名单」训的，重训未做
 - **样本外样本期只有 300 日 / 5 窗口**：t=1.41 < 2，还不够下统计显著结论；Gate A 是「压线通过 + 告警」，不是「模型很好」
-- **PIT 只覆盖了股票池**：行业分类、估值、ST/停牌、指数成分仍无生效日（P1-2 / P2-5 未修）
+- **PIT 覆盖到股票池与估值，行业/停牌/指数成分仍无生效日**：`screener.funnel` 现在要求估值数据日 == `as_of`，跨期整层跳过（不再拿今天的 PE 筛历史）；行业分类依旧只有最新一期快照（`industry.map_day()` 报快照日），回放时按当前归属回填属近似 —— 实测错分 20% 时行业内分位秩相关仍有 0.996、名次平均只挪 0.018，但**绝对名次不能当精确值**（`neutral.drift`）。ST/停牌与指数成分仍无生效日。
+- **资讯与分时没有历史源，只能从今天开始攒**：资讯按日落 `data/news/<day>.csv`（不打情绪分、不进打分），分时只存涨停与准涨停进 `minute_bars`，且**只能落当天**（腾讯分时接口不给历史）。两件事都在定时任务跑完后顺手做，关掉只会让以后想做因子时永远缺这段样本。
 - **回放（`replay_curve`）仍是 in-sample**：只作乐观上限与新旧口径对照，不当证据；真正的样本外看 `walk_forward()`
 
 ---

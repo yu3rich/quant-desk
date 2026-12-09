@@ -6717,6 +6717,13 @@ const ABOUT_DOC = [
         ["训练集", "按月补齐 `data/screen/dataset.csv`；改了因子或参数就要重跑，否则模型看到的还是旧列。"],
         ["模型", "只在手动重训后更新。频繁重训会让参数在噪声里乱跳，反而不如不训。"]
       ] },
+      { h: "归档（只攒不评）" },
+      { ul: [
+        "**资讯**：7×24 快讯每天落一份 `data/news/<日期>.csv`。**不打情绪分、不进选股打分** —— 给它贴利好利空，用户就会当信号用，而它恰恰是最不该当信号的：研报里沪深300 内有效、全 A 最差，2024-09 之后还阶段性失效。真要变成因子，路径是「先攒样本 → 因子体检看 IC 时序 → 稳定了再谈进模型」。",
+        "**分时**：只存**涨停与准涨停**（涨幅 ≥ 限幅 − 3%）那批票，进 `minute_bars`。全市场都存是 120 万行/天、一年 3 亿行，为了「炸板时刻」这一个用途不值得。它回答三件日线答不出的事：几点封上、封了多久、盘中开过板没有。",
+        "**分时只能落当天**：腾讯分时接口不给历史。所以指定历史日期会被拒（`mismatch`），不会把今天的分钟数据配上昨天的涨停池存进去 —— 日期看着对、内容是错的，那种错最难发现。",
+        "两件事都在定时任务跑完后顺手做，没有开关：攒样本本身没有代价，关掉只会让以后想做因子时永远缺这一段。数据中枢「数据链」末尾显示各自攒了多少天。"
+      ] },
       { note: "盘中不要反复点全市场刷新：行情源有频率限制，连续点击会触发冷却，反而更慢。" }
     ]
   },
@@ -6845,6 +6852,13 @@ const ABOUT_DOC = [
         "**T+N 后验**：这批候选在历史同类参数下的表现，与全市场均值、同行业中位数对照。"
       ] },
       { note: "样本期数少时，后验只报数不下结论。任何「这组参数最好」的判断，都要先看参数扫描里的敏感度。" },
+      { h: "行业归属的时间口径（一处近似，不是 PIT）" },
+      { ul: [
+        "行业表只保留**最新一期**：`data/industry.csv` 每只票只有一行行业名，没有任何「这个行业从哪天开始算」的历史。所以回放 2022 年时，用到的其实是当期抄下来的行业归属 —— 这是**近似**，不是 point-in-time。",
+        "同步日会写进名单（现在的快照日是 2026-11-30），界面上叫**行业快照日**，不叫「生效日」：它只说明这批归属是哪天抄的。",
+        "补不回来，但能量出一个数：随机把 X% 的票的行业标签换成别人的（模拟改名、重组、错分），重算「同行业第几」。实测错分 20% 时秩相关 0.996、名次平均只挪 0.018、挪超过 0.1 的不足 1% —— **排序方向没被打乱，但绝对名次不能当精确值**，越小的行业越容易被一只票的进出带偏。",
+        "所以「同行业第几」只做横向参照，不拿它单独下结论；行业上限这类硬约束也不因为「差一名」而改判。每次选股的 meta 里都带着 `industry_day` 与这次实测的 `industry_drift`，可自行核对。"
+      ] },
       { h: "候选榜的「行业风向」列" },
       { ul: [
         "**左边一个数**：该行业等权 20 日涨幅，所有行业都有。悬停看它在全部行业里排第几 —— 单看「+3.4%」没有参照。",
@@ -7818,6 +7832,7 @@ function hubRender(d) {
   hubSources(d);
   hubBearPaint(d.llm);
   hubAuxLoad();
+  hubArcLoad();
   // 首屏先用中枢带回来的 40 条快速铺上，再按筛选条补一次带 total 的分页结果
   hubRuns(d.runs);
   if (!runsFiltered()) runsLoad(true);
@@ -7825,6 +7840,34 @@ function hubRender(d) {
 
 /* 名单与资金流不在 /api/data/hub 里（各自有独立接口，能单独同步），
    进中枢时并行补一次；任一失败就只让那一张卡显示「读取失败」，不拖垮整页。 */
+async function hubArcLoad() {
+  const box = $("#hubArc"), note = $("#hubArcNote");
+  if (!box) return;
+  const [n, m] = await Promise.all([api("/api/market/news/archive"),
+                                    api("/api/market/minute")]);
+  const k = (a, b) => '<div class="k">' + a + '</div><div class="v">' + b + "</div>";
+  const nk = n && n.ok ? (n.days || 0) : null;
+  const mk = m && m.ok ? (m.days || 0) : null;
+  box.innerHTML =
+    k("资讯归档", nk == null
+      ? '<span class="pipe-flag">读取失败</span>'
+      : (nk ? (nk + " 天 · " + (n.rows || 0).toLocaleString("zh-CN") + " 条") : "还没有"))
+    + k("分时归档", mk == null
+      ? '<span class="pipe-flag">读取失败</span>'
+      : (mk ? (mk + " 天 · " + (m.points || 0).toLocaleString("zh-CN") + " 个分钟点") : "还没有"));
+  if (!note) return;
+  if (m && m.running) {
+    note.textContent = "正在落分时：已处理 " + (m.done || 0) + " / " + (m.total || 0) + " 只。";
+    return;
+  }
+  const bits = [];
+  if (!nk) bits.push("资讯还没开始攒（定时任务跑完会顺手存一份）");
+  if (!mk) bits.push("分时还没开始攒（同上）");
+  note.textContent = bits.length
+    ? bits.join("；") + "。这两项都没有历史源，今天不存就永远缺这一天，所以只攒不评。"
+    : "归档只攒不评：资讯不打情绪分、不进选股打分；分时只存涨停与准涨停，用来复盘炸板与封板过程。";
+}
+
 async function hubAuxLoad() {
   const [l, c] = await Promise.all([api("/api/listing"), api("/api/capital")]);
   if (l && l.ok !== false) hubListingUi(l);
@@ -8171,12 +8214,17 @@ function hubListingUi(d) {
   const kv = $("#hubListKv");
   if (kv) {
     const pct = (v) => (v == null ? "—" : (Number(v) * 100).toFixed(1) + "%");
+    const need = cov.need || {};
     const rows = [
       ["名单总数", (d.total || 0).toLocaleString("zh-CN") + " 只"],
       ["在市 / 退市", (d.listed || 0) + " / " + (d.delisted || 0)],
       ["名单日期", esc(d.updated || "—")],
-      ["退市股有行情", cov.total ? (cov.cached + " / " + cov.total + "（" + pct(cov.cover) + "）") : "—"],
-      ["近两年退市", cov.recent_2y ? (cov.recent_cached + " / " + cov.recent_2y + " 只可回放") : "—"],
+      ["回放窗口", esc(cov.need_from || need.from || "—") +
+        (need.trade_days ? "（前 " + need.trade_days + " 个交易日）" : "")],
+      ["窗口内退市有行情", cov.need_total
+        ? (cov.need_cached + " / " + cov.need_total + "（" + pct(cov.need_cover) + "）")
+        : "—"],
+      ["全历史退市有行情", cov.total ? (cov.cached + " / " + cov.total + "（" + pct(cov.cover) + "）") : "—"],
       ["补全进度", pw.running
         ? ("进行中 " + (pw.done || 0) + " / " + (pw.total || 0) + "（成 " + (pw.ok || 0) + " 败 " + (pw.fail || 0) + "）")
         : (pw.message || "未运行")]
@@ -8188,13 +8236,14 @@ function hubListingUi(d) {
   if (note) {
     if (!d.total) {
       note.textContent = "还没有本地名单：点「同步名单」从 baostock 拉一次全量（约 5 秒，结果缓存到当天）。";
-    } else if (cov.recent_missing > 0) {
-      note.textContent = "近两年退市的 " + cov.recent_2y + " 只里还有 " + cov.recent_missing +
-        " 只没有行情，历史回放仍会漏掉它们 —— 点「补退市行情」串行补，中途可停。" +
-        "更早退市的个股接口已查无数据，补不全属正常。";
+    } else if (cov.need_missing > 0) {
+      note.textContent = "回放窗口（起点 " + (cov.need_from || "—") + "）内的 " + cov.need_total +
+        " 只退市股里还有 " + cov.need_missing + " 只没有行情，历史回放仍会漏掉它们 —— " +
+        "点「补退市行情」串行补，中途可停。更早退市的个股接口已查无数据，补不全属正常。";
     } else {
-      note.textContent = "近两年退市的 " + cov.recent_2y + " 只已全部有行情，" +
-        "回放窗口内的 as-of 过滤是真实生效的（不再是把退市股整批删掉）。";
+      note.textContent = "回放窗口（起点 " + (cov.need_from || "—") + "）内的 " + cov.need_total +
+        " 只退市股已全部有行情，回放里的 as-of 过滤是真实生效的（不再是把退市股整批删掉）。" +
+        "窗口边界由上一次样本外验收的参数算出，改训练/窗口段数后分母会跟着变。";
     }
   }
 }
@@ -8660,20 +8709,22 @@ function pkSurvRender(r) {
   if (!r || !r.ok) { box.innerHTML = "检查失败：" + esc((r && r.error) || "未知错误"); return; }
   const s = r.survivorship || {};
   const pct = (v) => (v == null ? "—" : (Number(v) * 100).toFixed(1) + "%");
-  // 判定只看回放窗口（近两年）：早期退市股接口已查无数据，拿全历史覆盖率当标准
+  // 判定只看**本次回放窗口**：早期退市股接口已查无数据，拿全历史覆盖率当标准
   // 会永远显示「可能虚高」，那个结论没人能改，等于没有结论。
-  const rc = (s.recent_cached != null && s.recent_2y)
-    ? s.recent_cached / s.recent_2y
-    : (s.cover == null ? null : Number(s.cover));
+  // 分母也不能写死「近两年」—— 窗口开到 8 段就是 750 多个交易日，两年不够。
+  const rc = (s.win_cover != null) ? Number(s.win_cover)
+    : (s.recent_2y ? (s.recent_cached || 0) / s.recent_2y
+      : (s.cover == null ? null : Number(s.cover)));
   const bad = rc != null && rc < 0.9;
   const kv = (k, v) => '<div class="k">' + k + '</div><div class="v">' + v + "</div>";
   box.className = "scr-kv surv-kv";
   box.innerHTML = [
     kv("重放样本", (s.pool || 0) + " 只"),
     kv("其中已退市", (s.delisted_in_pool || 0) + " 只"),
-    kv("近两年退市有行情", s.recent_2y
+    kv("窗口内退市有行情", s.recent_2y
       ? ("<b>" + (s.recent_cached || 0) + " / " + s.recent_2y + "</b>（" + pct(rc) + "）")
       : "—"),
+    kv("窗口起点", esc(s.win_from || "—")),
     kv("全历史退市覆盖", (s.delisted_cached || 0) + " / " + (s.delisted_total || 0) +
       "（" + pct(s.cover) + "）"),
     kv("窗口未走完", (s.pending_bars || 0) + " 只（记 pending，不计入收益）"),
@@ -8683,8 +8734,10 @@ function pkSurvRender(r) {
   ].join("") +
     '<p class="note" style="grid-column:1/-1;margin:8px 0 0">' +
     "判定口径：按「那天真实在市」的名单（ipo_date ≤ date &lt; out_date）取样本；" +
-    "退市股用末根 bar 结算并留在池里。全历史覆盖不到 100% 是因为更早退市的个股接口已查无数据，" +
-    "这部分漏损只能承认，不能假装没有——但它不影响当前回放窗口的结论，所以按近两年覆盖率判定。</p>";
+    "退市股用末根 bar 结算并留在池里。分母是**本次回放起点之后退市的个股**" +
+    (s.win_from ? "（起点 " + esc(s.win_from) + "）" : "") +
+    "，不是全历史 344 只——2005 年退市的票接口早查无此股，把它们算进分母只会得到一个" +
+    "永远改不动的低覆盖数。全历史覆盖列在上一行，只作参考。</p>";
 }
 
 async function pkFunnelRun(btn) {
@@ -8772,14 +8825,19 @@ function pkBenchRender(r) {
     '<div class="scroll"><table class="pool-table fc-table"><thead><tr><th>每期换手</th>' +
       [0, 5, 10, 20, 30].map((s) => '<th class="ta-r">滑点 ' + s + "bp</th>").join("") +
       "</tr></thead><tbody>" +
-      (c.grid || []).map((row) => "<tr><td>" + Math.round(row.turnover * 100) + "%</td>" +
-        row.cells.map((x) => '<td class="ta-r ' + signCls(x.net) + '">' + P(x.net, 1) + "</td>").join("") +
+      (c.grid || []).map((row) => '<tr' + (row.actual ? ' class="is-actual"' : "") + "><td>" +
+        (row.actual ? "实际 " : "") + Math.round(row.turnover * 100) + "%</td>" +
+        row.cells.map((x) => '<td class="ta-r' + (x.actual ? " is-actual" : "") + " " +
+          signCls(x.net) + '">' + P(x.net, 1) + "</td>").join("") +
         "</tr>").join("") +
       "</tbody></table></div>" +
     '<p class="note" style="margin:8px 0 0">' +
       "回放 " + r.days + " 个交易日 · " + r.periods + " 期 · 池 " + r.pool + " 只 · 引擎 " +
       esc(r.engine) + " · 日均换手 " + N(c.avg_turnover, 1) + "% · 同池等权年化 " +
-      P(m.bench_ann) + "，沪深300 年化 " + P(mi.bench_ann) + "。" + esc(r.note || "") + "</p>";
+      P(m.bench_ann) + "，沪深300 年化 " + P(mi.bench_ann) + "。" +
+      (c.grid && c.grid.some((x) => x.actual)
+        ? "表里标蓝的「实际」一行 + 那一格＝这次回放真实的换手与假设滑点，其余是假设档位。" : "") +
+      esc(r.note || "") + "</p>";
   pkBenchChart(r);
 }
 

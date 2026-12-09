@@ -2425,6 +2425,11 @@ input[type=date]:focus::-webkit-calendar-picker-indicator{opacity:1}
 .fc-table{font-size:var(--fs-2)}
 .fc-table th{white-space:nowrap;font-size:var(--fs-1)}
 .fc-table td{white-space:nowrap}
+/* 成本网格里的「实际换手 × 假设滑点」那一格：蓝＝「这就是真的」，不是好坏判断。
+   用 box-shadow 而不是 outline/border，避免多出一像素把行高挤歪。 */
+.fc-table tr.is-actual{background:var(--blue-soft)}
+.fc-table tr.is-actual td:first-child{box-shadow:inset 2px 0 0 var(--blue);font-weight:650}
+.fc-table td.is-actual{box-shadow:inset 0 0 0 1px var(--blue);border-radius:4px;font-weight:650}
 .fc-row{cursor:pointer;transition:background .12s}
 .fc-row:hover{background:var(--inset)}
 .fc-row.on{background:var(--blue-soft)}

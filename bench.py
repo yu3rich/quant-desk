@@ -173,21 +173,42 @@ def net_annual(r, turnover, slip_bp: float, periods: int = TRADING_DAYS):
 def cost_grid(gross_ann: float, hold: int,
               slip_bps=(0, 5, 10, 20, 30),
               turnovers=(0.3, 0.6, 1.0),
-              periods: int = TRADING_DAYS) -> list[dict]:
+              periods: int = TRADING_DAYS,
+              actual_turnover: float | None = None,
+              actual_slip: float | None = None) -> list[dict]:
     """固定「每 hold 日换一次、每次换 k」的成本表。
 
     单位：cost / net 为年化百分点。net 是相对毛收益的净额，
     调用方再减去基准年化就得到净超额。
+
+    actual_turnover / actual_slip 是**这次回放真实跑出来的**日均换手与假设滑点。
+    给了就把它们作为单独一行（并在对应格子上打 actual 标记）——
+    这张表原来只有 30%/60%/100% 三档假设，读者得自己在心里插值去找策略落在哪，
+    而结论对这件事很敏感：日均换手 12% 的策略看 100% 那行会以为成本吃掉六个点。
+
+    与某个假设档位差不到 2 个百分点时，**丢掉的是假设档位**而不是真实值：
+    保留「实际 31%」这一行，删掉「30%」那行，表格里每一格都是按它标签上的换手
+    算出来的。反过来（保留 30% 的标签、用 31% 的数字）就是让标签撒谎。
     """
+    ks = [float(k) for k in turnovers]
+    act_k = None
+    if actual_turnover is not None:
+        a = round(max(0.0, float(actual_turnover)), 4)
+        ks = [k for k in ks if abs(k - a) > 0.02]
+        ks.append(a)
+        act_k = a
     rows = []
-    for k in turnovers:
+    for k in sorted(ks):
+        is_act = act_k is not None and abs(k - act_k) <= 1e-9
         cells = []
         for s in slip_bps:
-            cost = (periods / float(max(1, hold))) * float(k) * (FIXED_COST + 2.0 * s / 10000.0)
+            cost = (periods / float(max(1, hold))) * k * (FIXED_COST + 2.0 * s / 10000.0)
             cells.append({"slip_bp": int(s),
                           "cost": round(cost * 100, 2),
-                          "net": round((gross_ann - cost) * 100, 2)})
-        rows.append({"turnover": k, "cells": cells})
+                          "net": round((gross_ann - cost) * 100, 2),
+                          "actual": bool(is_act and actual_slip is not None
+                                         and int(s) == int(actual_slip))})
+        rows.append({"turnover": round(k, 4), "actual": is_act, "cells": cells})
     return rows
 
 

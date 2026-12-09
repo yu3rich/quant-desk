@@ -202,6 +202,82 @@ def exposure(picked: list[dict], base: pd.DataFrame | None = None) -> dict:
     }
 
 
+def drift(df: pd.DataFrame, key: str = "score", rates=(0.05, 0.10, 0.20),
+          seed: int = 7) -> dict:
+    """行业映射错分 X% 时，「行业内分位」会歪多少 —— 给近似口径量一个可核对的数字。
+
+    背景：行业分类没有生效日（``industry.map_day()`` 只给快照日）。回放 2022 年
+    时用的是今天的行业归属，属于近似而不是 PIT。数据补不回来，但可以回答
+    「这件事到底有多要紧」：随机把 X% 样本的行业标签换成别的样本的标签
+    （模拟改名 / 重组 / 错分），重算 ``intra_rank``，跟原结果比。
+
+    这里不看 Top-N 重合度：``intra_rank`` 是组内百分位，小行业里排第一就是 1.0，
+    前 20 名基本被「只有三四只成分股的行业」包场，重合度动的是**并列名次的
+    排序**，不是行业标签的错。用那一列当证据会得出「错分 5% 就掉一半」的假警报。
+    真正该问的是两件事：
+      · 整体秩相关还保不保（结论有没有被推翻）
+      · 动的是不是**只有**被错标的那几只（有没有连带污染）
+
+    返回 ``{"rates": [{rate, n_flip, spearman, mean_delta, moved_10, untouched}]}``；
+    ``mean_delta`` 是 ind_rank 的平均绝对变化，``moved_10`` 是变化 >0.1 的占比，
+    ``untouched`` 是完全没动的占比。
+
+    **实测要点（别按想当然写结论）**：错分是**弥散**的而不是局部的 —— 改一只票的
+    标签，它新加入的那个行业里所有成员的分位都会跟着动，所以 ``untouched`` 很低
+    （约 1~3%），几乎人人都在挪。但幅度极小：错分 20% 时平均只挪 0.018，
+    挪超过 0.1 的不足 1%。所以正确的说法是「数值别当精确值看」，而不是
+    「只污染被错的那几只」。
+
+    还有一个容易读反的地方：``intra_rank`` 本质是 score 的组内分位，是个单调变换，
+    所以**即使把标签全部重排，秩相关仍能到 0.95 以上**。也就是说「秩相关高」不能
+    当作「行业错分不要紧」的证据 —— 真正会动的是绝对名次，看 ``moved_10``。
+    """
+    if key not in df.columns or "industry" not in df.columns:
+        return {"ok": False, "error": "缺 %s 或 industry 列" % key, "rates": []}
+    base = intra_rank(df, key)
+    ok = base.notna()
+    if ok.sum() < 20:
+        return {"ok": False, "error": "可用样本不足（%d 只）" % int(ok.sum()), "rates": []}
+    ind = _ind_series(df).tolist()
+    rng = __import__("random").Random(seed)
+    out = []
+    for rate in rates:
+        d2 = df.copy()
+        n_flip = max(1, int(round(len(d2) * float(rate))))
+        idx = rng.sample(range(len(d2)), n_flip)
+        src = rng.sample(range(len(d2)), n_flip)
+        col = list(ind)
+        for i, j in zip(idx, src):
+            col[i] = ind[j]
+        d2["industry"] = col
+        cur = intra_rank(d2, key)
+        pair = pd.DataFrame({"a": base, "b": cur}).dropna()
+        sp = None
+        if len(pair) > 10:
+            try:
+                sp = round(float(pair["a"].corr(pair["b"], method="spearman")), 4)
+            except Exception:
+                sp = None
+        delta = (pair["b"] - pair["a"]).abs()
+        n = max(1, len(delta))
+        out.append({"rate": round(float(rate), 3), "n_flip": n_flip,
+                    "spearman": sp,
+                    "mean_delta": round(float(delta.mean()), 4) if len(delta) else None,
+                    "moved_10": round(float((delta > 0.1).sum()) / n, 3),
+                    "untouched": round(float((delta < 1e-9).sum()) / n, 3)})
+    worst = min([x for x in out if x["spearman"] is not None],
+                key=lambda x: x["spearman"], default=None)
+    verdict = ""
+    if worst:
+        verdict = ("行业标签错分 %.0f%% 时，行业内分位秩相关 %.3f；名次平均挪 %.3f、"
+                   "挪超过 0.1 的占 %.1f%% —— 排序方向没被打乱，但「同行业第几」的"
+                   "具体数值不能当精确值，越小的行业越容易被一只票的进出带偏"
+                   % (worst["rate"] * 100, worst["spearman"] or 0,
+                      worst["mean_delta"] or 0, worst["moved_10"] * 100))
+    return {"ok": True, "key": key, "n": int(ok.sum()), "rates": out,
+            "worst_spearman": (worst or {}).get("spearman"), "verdict": verdict}
+
+
 def describe(mode: str = "industry") -> str:
     """给界面用的一句话口径说明，避免用户不知道分数被怎么处理过。"""
     return {

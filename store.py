@@ -66,6 +66,16 @@ DROP INDEX IF EXISTS idx_bars_date;
 CREATE TABLE IF NOT EXISTS bar_meta(
   code TEXT PRIMARY KEY, basis TEXT, source TEXT, updated TEXT,
   last_date TEXT, start TEXT, rows INTEGER);
+-- 分时落库：只存**当日涨停 / 准涨停**那批票，不存全市场。
+-- 全市场是 5000 只 × 241 点 = 120 万行/天、一年 3 亿行，为了「炸板时刻」这一个
+-- 用途不值得；涨停池每天 100~200 只，一年约 1000 万行，可控且正好覆盖用途。
+-- 能回答三件 pct 给不出的事：炸板时间（收盘只涨 2% 但盘中摸过涨停）、
+-- 首封时刻与封板总时长、封单从首封到收盘是加是撤。
+-- 明确不做：不进因子、不进打分 —— 分时是复盘用，不是选股信号。
+CREATE TABLE IF NOT EXISTS minute_bars(
+  code TEXT NOT NULL, date TEXT NOT NULL, t TEXT NOT NULL,
+  price REAL, avg REAL, vol REAL,
+  PRIMARY KEY(code, date, t)) WITHOUT ROWID;
 -- 指数日线单独一张表：bars 是「个股横截面」的唯一来源，universe/snapshot/因子
 -- 都按它取代码。把 sh.000300 混进 bars 会让选股、快照、行业统计把指数当成一只股票。
 CREATE TABLE IF NOT EXISTS index_bars(
