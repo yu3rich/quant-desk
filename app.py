@@ -1069,6 +1069,32 @@ def zt_board():
         return fail(e)
 
 
+@app.route("/api/ztboard/retail")
+def zt_board_retail():
+    """散户参与度三盏灯。独立接口：它要算 120 天换手率均值，比主表重一个量级，
+    失败也不该把涨停池一起拖成空白。"""
+    try:
+        return jsonify(ztboard.retail(str(request.args.get("day") or "").strip()))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/ztboard/why")
+def zt_board_why():
+    """一只涨停票「为什么涨停」—— 四层盘面证据 + 三段式解读。
+
+    按需调用（用户点开某一行才拉），结果按 (日期, 代码) 落盘缓存，不重复烧 token。
+    """
+    try:
+        code = str(request.args.get("code") or "").strip()
+        if not code:
+            return fail("缺少 code")
+        return jsonify(ztboard.why(code, str(request.args.get("day") or "").strip(),
+                                   force=str(request.args.get("force") or "") == "1"))
+    except Exception as e:
+        return fail(e)
+
+
 @app.route("/api/screen/wind")
 def screen_wind():
     """行业风向 + 市场状态。

@@ -31,8 +31,19 @@ UNIVERSE = DATA / "universe.csv"
 # 写进 FIELDS，于是 load() 读回来永远是空。它有两个用途：把快照价换算到后复权口径
 # （见 real_close_of），以及判断「这份快照是不是当天的」。缺了它换算会静默回退，
 # 页面上只表现为「价格对不上」，看不出是数据缺列。
+#
+# 打板要用的字段（2026-12-09 补）：腾讯一次返回 88 个字段，早先只取到前 39 个，
+# 涨停价/买一量/流通市值这些明明在同一份响应里却没落盘，于是涨停页只能拿
+# 「涨幅 ≥ 限幅 − 0.25」近似判定，也给不出封单强度。实测各字段位置（88 字段布局）：
+#   [9] 买一价  [10] 买一量（手）  [44] 流通市值（亿）  [45] 总市值（亿）
+#   [47] 涨停价  [48] 跌停价  [49] 量比
+# 北交所（bj 前缀）返回 87 个字段，位置一致；停牌股 [47] 给 '-1'，要当缺失处理。
+# 单位约定：*_mv 亿元，bid1_vol 手，价格元 —— 与 datasource 的 circ_mv 口径一致，
+# 免得下游再换算一次（换算过一次就多一个错的地方）。
 FIELDS = ["code", "name", "price", "pct", "prev_close", "open", "high", "low",
-          "volume", "amount", "turnover", "time"]
+          "volume", "amount", "turnover", "time",
+          "limit_up", "limit_down", "bid1", "bid1_vol", "circ_mv", "total_mv",
+          "vol_ratio"]
 HEADERS = {"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"}
 
 # 最近一次 refresh() 抓到的原始字段（code → 腾讯 "~" 分隔数组）。
@@ -50,6 +61,18 @@ def _prefix(code: str) -> str:
 def _chunks(seq: list, n: int):
     for i in range(0, len(seq), n):
         yield seq[i:i + n]
+
+
+def _fld(p: list[str], i: int) -> str:
+    """安全取腾讯第 i 个字段：越界、空、'-1' 一律返回空串。
+
+    停牌/无数据的字段腾讯给 '-1'。直接落盘会让下游把 -1 当价格或市值算
+    （封单额 = -1 × 100 × 价格 会变成负数），所以在这里一次性归一。
+    """
+    if i >= len(p):
+        return ""
+    v = (p[i] or "").strip()
+    return "" if v in ("", "-1") else v
 
 
 def _fetch_chunk(keys: list[str], keep: bool = False) -> dict[str, dict]:
@@ -77,6 +100,13 @@ def _fetch_chunk(keys: list[str], keep: bool = False) -> dict[str, dict]:
                 "prev_close": p[4],
                 "open": p[5], "high": p[33], "low": p[34],
                 "volume": p[36], "amount": p[37], "turnover": p[38], "time": p[30],
+                # 打板口径：涨停价/跌停价是交易所算好的真实价，比「昨收 × 限幅」更准
+                # （后者要自己判板块和 ST，低价股还会四舍五入到分）；买一量给封单强度；
+                # 流通市值给「封单占流通市值比」。
+                "limit_up": _fld(p, 47), "limit_down": _fld(p, 48),
+                "bid1": _fld(p, 9), "bid1_vol": _fld(p, 10),
+                "circ_mv": _fld(p, 44), "total_mv": _fld(p, 45),
+                "vol_ratio": _fld(p, 49),
             }
         except Exception:
             continue

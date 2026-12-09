@@ -1718,6 +1718,20 @@
       <div class="card">
         <div class="scr-table-head">
           <div>
+            <h3>情绪周期 <span class="hint" id="ztHistHint"></span></h3>
+            <p class="cap">近 120 个交易日 · 认的是「现在在周期的哪个位置」，不是「买哪只」</p>
+          </div>
+          <span class="scr-head-tags">
+            <span class="zt-lg"><i class="sw up"></i>涨停<i class="sw down"></i>跌停<i class="sw mid"></i>晋级率</span>
+          </span>
+        </div>
+        <div class="zt-hist" id="ztHist"></div>
+        <p class="cap" id="ztHistNote"></p>
+      </div>
+
+      <div class="card">
+        <div class="scr-table-head">
+          <div>
             <h3>连板梯队</h3>
             <p class="cap" id="ztLadderMeta">按连续涨停天数分档</p>
           </div>
@@ -1743,6 +1757,8 @@
               <th>行业</th>
               <th data-tip="含当日在内连续涨停的天数。首板是昨天没涨停、今天第一次涨停">连板</th>
               <th data-tip="当日收盘涨幅。按板块限幅判定涨停（主板 10%、创业/科创 20%、ST 5%）">涨幅</th>
+              <th data-tip="昨天收盘处在这只票近 20 日收盘区间的哪个位置：0 是区间最低、100 是最高。低位首板上方套牢盘少；90 以上是高位加速，接力一失败就是连续跌停">位置</th>
+              <th data-tip="收盘时买一档的挂单金额，以及占流通市值的比例。只有「快照日期＝数据日」才有；看历史日这一列为空">封单</th>
               <th data-tip="当日成交额。连板高度相同时排在前面的是资金更认可的">成交额</th>
               <th data-tip="当日换手率。换手过高说明分歧大、接力盘多，不一定更好">换手</th>
               <th data-tip="这个行业今天有几只涨停。大于 1 说明是板块行为，不是个股独立行情">板块涨停</th>
@@ -1774,6 +1790,18 @@
           </table></div>
           <div class="empty" id="ztBrokenEmpty" style="display:none">今天没有炸板。</div>
         </div>
+      </div>
+
+      <div class="card">
+        <div class="scr-table-head">
+          <div>
+            <h3>散户参与度 <span class="hint">三盏灯，不合成单一分数</span></h3>
+            <p class="cap">真正能定义散户参与度的是开户数与搜索热度，本机拿不到。这里只用三个代理指标，
+              各自给原值和参照 —— 合成一个「韭菜指数 78」看着精确，其实是三个近似值加权，权重怎么定都是拍脑袋。</p>
+          </div>
+        </div>
+        <div class="zt-lamps" id="ztLamps"></div>
+        <p class="cap" id="ztLampsNote"></p>
       </div>
     </section>
 

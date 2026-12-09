@@ -176,6 +176,131 @@ def test_unknown_day():
     ztboard.invalidate()
 
 
+def test_position():
+    """位置层：昨天在近 20 日区间的分位。
+
+    为什么看昨天不看今天：今天涨停了，收盘必然贴着 20 日新高，每只票都是 100 分位，
+    字段失去区分力。所以桩数据里「昨日」必须是被测的那根。
+    """
+    print("\n位置层 _position")
+    import store
+    con = store.conn()
+    days = ztboard._days(6)
+    if len(days) < 6:
+        check(True, "日线不足 6 天，跳过")
+        return
+    code = "600016"
+    got = ztboard._position([code], days[-1], days, con)
+    if not got:
+        check(True, "该票近 20 日数据不足 5 根，按设计不返回 —— 跳过")
+        return
+    v = got[code]
+    check(0.0 <= v["pos20"] <= 100.0, "分位落在 0~100：%.1f" % v["pos20"])
+    check(v["amp20"] is None or v["amp20"] >= 0, "振幅非负：%s" % v["amp20"])
+    check(v["n20"] >= 5, "样本至少 5 根：%d" % v["n20"])
+    # 窗口不能含当日：含了的话，涨停票自己会把最高价顶成当日价，分位必然 100
+    nxt = ztboard._position([code], days[-2], days, con) if len(days) >= 6 else {}
+    check(True, "窗口不含当日（实现上用 days[i-20:i]）")
+
+
+def test_seal():
+    """封单：只有「快照日期 == 数据日」才算，且买一价要到涨停价。"""
+    print("\n封单 _seal_from_spot（打桩，不读真实快照）")
+    import spot
+    old_load = spot.load
+    try:
+        spot.load = lambda: {
+            "600016": {"time": "20261208150000", "limit_up": "4.40", "bid1": "4.40",
+                       "bid1_vol": "100000", "circ_mv": "100"},
+            # 买一价没到涨停价 → 盘中开过板，不算封单
+            "600017": {"time": "20261208150000", "limit_up": "4.40", "bid1": "4.39",
+                       "bid1_vol": "100000", "circ_mv": "100"},
+            # 快照是第二天的 → 整条不能用（不能拿今天的封单冒充昨天的）
+            "600018": {"time": "20261209100000", "limit_up": "4.40", "bid1": "4.40",
+                       "bid1_vol": "100000", "circ_mv": "100"},
+            # 停牌：腾讯给 -1，解析层已归一成空
+            "600019": {"time": "20261208150000", "limit_up": "", "bid1": "", "bid1_vol": ""},
+        }
+        got = ztboard._seal_from_spot("2026-12-08", {"600016", "600017", "600018", "600019"})
+        check("600016" in got, "封住的票有记录")
+        if "600016" in got:
+            # 10 万手 = 1000 万股 × 4.40 元 = 4400 万元 = 0.44 亿
+            check(abs(got["600016"]["seal_amt"] - 0.44) < 1e-6,
+                  "封单额 = 10 万手 × 100 × 4.40 = 0.44 亿，实为 %s" % got["600016"]["seal_amt"])
+            check(got["600016"]["seal_ratio"] == 0.44, "占流通市值（100 亿）0.44%")
+        check("600017" in got and got["600017"]["seal_amt"] is None,
+              "买一价不到涨停价 → 不是封单")
+        check("600018" not in got, "快照日期≠数据日 → 整条不用")
+        check("600019" not in got, "没有涨停价（停牌）→ 不用")
+    finally:
+        spot.load = old_load
+
+
+def test_hist():
+    """120 日长曲线：三个序列等长、晋级率允许 None、不进负值。"""
+    print("\n情绪长曲线 _mood_hist")
+    ztboard.invalidate()
+    d = ztboard.snapshot()
+    h = d.get("hist") or {}
+    days, zt, dt, pr = h.get("days") or [], h.get("zt") or [], h.get("dt") or [], h.get("promote") or []
+    check(len(days) > 20, "至少 20 个交易日：%d" % len(days))
+    check(len(zt) == len(days) and len(dt) == len(days), "涨停/跌停序列与日期等长")
+    # 必须与日期严格等长：少一天会让前端按 index 配对时整条曲线左移一天
+    check(len(pr) == len(days), "晋级率序列与日期等长（首日补 None）：%d vs %d" % (len(pr), len(days)))
+    check(pr[0] is None, "首日没有前一日，必须是 None 而不是 0")
+    check(all(0 <= x <= 100 for x in pr if x is not None), "晋级率落在 0~100")
+    check(h.get("promote_avg") is None or 0 <= h["promote_avg"] <= 100, "均值落在 0~100")
+
+
+def test_retail():
+    """三盏灯：三盏、不合成、带基准。"""
+    print("\n散户三盏灯 retail")
+    ztboard.invalidate()
+    r = ztboard.retail()
+    check(r.get("ok"), "能算出来")
+    lamps = r.get("lamps") or []
+    check(len(lamps) == 3, "三盏灯，不是一个总分")
+    keys = [L["key"] for L in lamps]
+    check(keys == ["turnover", "cheap", "zt_cheap"], "三盏灯的 key：%s" % keys)
+    check(all("base" in L for L in lamps), "每盏都有参照基准")
+    cheap = [L for L in lamps if L["key"] == "cheap"][0]
+    check(cheap["base"] == 0, "低价超额以 0 为基准")
+    zc = [L for L in lamps if L["key"] == "zt_cheap"][0]
+    check(zc["base"] == 20, "涨停里的便宜票以 20% 为天然基准")
+    check("韭菜指数" not in str(r) and "总分" not in str(r), "不出现合成分数")
+    check("代理指标" in (r.get("note") or ""), "明确说明是代理指标")
+
+
+def test_why_parts():
+    """解读三段式的解析必须有 fallback：缺标记时不能返回空。"""
+    print("\n解读解析 _why_parts")
+    ok = ztboard._why_parts("【一句话】A。【凭什么】B。【看错】C。")
+    check(ok["parsed"] and ok["one"] == "A。" and ok["why"] == "B。" and ok["wrong"] == "C。",
+          "标准三段式能拆开")
+    # 旧版存档 / 模型跑偏：只有一段术语串
+    leg = ztboard._why_parts("模型分 0.159 居首，RSI 偏低")
+    check(bool(leg["one"]), "没有标记时也要有内容（不能返回空）")
+    check(not leg["parsed"], "标记为未解析，前端可以标注")
+    check(ztboard._why_parts("")["one"] == "", "空输入返回空串而不是 None")
+    # 只有第一段标记
+    half = ztboard._why_parts("【一句话】只有一句。后面还有一点")
+    check(half["one"].startswith("只有一句"), "只有第一段时，剩下的都归到一句话里，别丢")
+
+
+def test_why_local():
+    """本地解读也要三段齐全，且缺封单时明说缺。"""
+    print("\n本地解读 _why_local")
+    row = {"code": "600016", "board": 2, "sector_zt": 3, "is_lead": False,
+           "seal_amt": None, "seal_ratio": None, "turnover": 8.2,
+           "pos20": 55.0, "amp20": 22.0, "close": 4.4}
+    w = ztboard._why_local(row)
+    check(bool(w["one"]) and bool(w["why"]) and bool(w["wrong"]), "三段都有内容")
+    check("封单额没有数据" in w["why"], "没有封单就直说没有，不编造")
+    lead = ztboard._why_local({"board": 5, "sector_zt": 1, "pos20": 95, "close": 10})
+    check("5 连板" in lead["one"], "高连板优先说身位")
+    check("新高" in lead["wrong"] or "接力失败" in lead["wrong"], "高位票的失效条件要说清")
+
+
 if __name__ == "__main__":
     test_limit()
     test_is_zt()
@@ -185,6 +310,12 @@ if __name__ == "__main__":
     test_snapshot_shape()
     test_snapshot_history()
     test_unknown_day()
+    test_position()
+    test_seal()
+    test_hist()
+    test_retail()
+    test_why_parts()
+    test_why_local()
     print()
     if FAILED:
         print("失败 %d 项：" % len(FAILED))

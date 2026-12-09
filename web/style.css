@@ -2675,3 +2675,72 @@ th.num,td.num,.num{text-align:right}
 #ztSecBody tr:hover{background:var(--inset)}
 #ztSecBody tr.on{background:var(--blue-soft)}
 #ztSecBody tr.on td{color:var(--blue)}
+
+/* ---- 情绪周期长曲线（纯 SVG，不用 ECharts） ----
+   preserveAspectRatio="none" 会把线宽一起横向拉伸，所以每条线都加
+   vector-effect:non-scaling-stroke，让描边保持 1.2~1.4px 不被压扁。 */
+.zt-hist{margin-top:8px}
+.zt-hist-svg{width:100%;height:96px;display:block;overflow:visible}
+.zt-hist-svg .ax{stroke:var(--line);stroke-width:1}
+.zt-hist-svg .l-up{fill:none;stroke:var(--up);stroke-width:1.4;stroke-linejoin:round;
+  vector-effect:non-scaling-stroke}
+.zt-hist-svg .l-down{fill:none;stroke:var(--down);stroke-width:1.4;stroke-linejoin:round;
+  vector-effect:non-scaling-stroke}
+.zt-hist-svg .l-pr{fill:none;stroke:var(--amber);stroke-width:1.2;stroke-dasharray:3 3;
+  vector-effect:non-scaling-stroke}
+.zt-hist-ft{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin-top:8px;
+  font-size:var(--fs-1);color:var(--ink3);font-variant-numeric:tabular-nums}
+.zt-hist-ft b{font-weight:600}
+.zt-hist-ft b.up{color:var(--up)}
+.zt-hist-ft b.down{color:var(--down)}
+.zt-lg{display:flex;align-items:center;gap:12px;font-size:var(--fs-1);color:var(--ink3)}
+.zt-lg .sw{width:8px;height:8px;border-radius:2px;display:inline-block;margin-right:4px}
+.zt-lg .sw.up{background:var(--up)}
+.zt-lg .sw.down{background:var(--down)}
+.zt-lg .sw.mid{background:var(--amber)}
+
+/* ---- 位置列 ----
+   位置说的是「在区间里的哪一段」，不是涨跌，所以**不用红绿**（红绿在这套系统里
+   等于涨跌，用上去会被读成「高位=看涨」）。高位用琥珀当警示、低位用蓝，
+   中段不上色 —— 一列只允许一种结构，颜色也一样。 */
+#ztTable .zt-pos{display:inline-block;min-width:28px;padding:0 4px;border-radius:4px;
+  font-variant-numeric:tabular-nums;font-weight:600}
+#ztTable .zt-pos.hi{background:var(--amber-soft);color:var(--amber)}
+#ztTable .zt-pos.lo{background:var(--blue-soft);color:var(--blue)}
+
+/* ---- 散户三盏灯 ----
+   每盏一个原值 + 一条刻度 + 一句「跟什么比」。刻度上的竖线是参照基准
+   （低价超额是零轴，涨停里的便宜票是 20% 的天然占比，换手是历史均值）。 */
+.zt-lamps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));
+  gap:12px;margin-top:8px}
+.zt-lamp{padding:12px;border-radius:8px;background:var(--inset);min-width:0}
+.zt-lamp-h{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.zt-lamp-h span{font-size:var(--fs-1);color:var(--ink3);white-space:nowrap}
+.zt-lamp-h b{font-size:var(--fs-5);font-weight:650;font-variant-numeric:tabular-nums;
+  white-space:nowrap}
+.zt-lamp-h b i{font-size:var(--fs-1);font-style:normal;font-weight:400;color:var(--ink3);
+  margin-left:2px}
+.zt-lamp-bar{position:relative;height:6px;border-radius:3px;background:var(--canvas);margin-top:8px}
+.zt-lamp-bar i{display:block;height:100%;border-radius:3px;background:var(--blue)}
+.zt-lamp-bar u{position:absolute;top:-2px;width:2px;height:10px;background:var(--ink3);
+  text-decoration:none}
+.zt-lamp-sub{margin-top:8px;font-size:var(--fs-1);color:var(--ink3);line-height:1.5}
+
+/* ---- 涨停行的展开解读 ----
+   这一行是整表唯一的 colspan，必须显式 text-align:left：
+   .pool-table td:first-child 有居中规则，colspan 会让它把整行带歪（候选榜踩过）。 */
+#ztTable .zt-why-row > td{padding:12px 20px;background:var(--inset);text-align:left}
+#ztTable .zt-why-row dl{margin:0}
+.zt-ev{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:8px;font-size:var(--fs-1);
+  color:var(--ink2)}
+.zt-ev span{display:inline-flex;align-items:baseline;gap:4px}
+.zt-ev em{font-style:normal;color:var(--ink3);flex:0 0 auto}
+.zt-why-src{margin-top:8px;font-size:var(--fs-1);color:var(--ink3);line-height:1.5}
+
+/* ---- 涨停池：一行一种高度 ----
+   「一列一种结构」还不够。位置块是 inline-block、连板徽章带 padding、
+   龙头标是行内块 —— 它们各自参与行框计算，结果有位置块的行 28.6px、
+   没有的 28.1px，滚动时是锯齿（实测 123 行里最后一行矮 0.5px）。
+   给 td 和这三种行内元素同一套 line-height，行高就只由 td 的 padding 决定。 */
+#ztTable td{line-height:20px}
+#ztTable .zt-pos,#ztTable .zt-bd,#ztTable .zt-lead{line-height:20px;vertical-align:middle}

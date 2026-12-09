@@ -997,7 +997,11 @@ function etpRender() {
 
    数据来自 /api/ztboard：纯日线计算、不发网络请求，冷算 1.4s、缓存后 1ms。
    所以进页面直接读，不需要轮询、不需要骨架屏（长任务才走右上角状态灯）。 */
-const ZT = { data: null, at: 0, busy: false, sec: "" };
+const ZT = {
+  data: null, at: 0, busy: false, sec: "",
+  retail: null, retailAt: 0,     // 三盏灯：独立接口，慢一步不影响主表
+  why: {},                       // code → 解读（按日缓存，展开过的再点不重复请求）
+};
 const ZT_TTL = 600000;     // 日线一天只变一次，10 分钟缓存足够
 /* 情绪四阶段的徽章配色。红=热、绿=冷，跟涨跌色同一套语义：
    高潮是红的（赚钱效应最强），退潮是绿的（接力开始亏钱），
@@ -1026,8 +1030,28 @@ function ztLoad(force) {
     ZT.data = d;
     ZT.at = Date.now();
     ZT.sec = "";
+    ZT.why = {};          // 换了数据日，解读要重新取 —— 旧解读配新数据就是错配
     ztPaint();
+    ztRetailLoad(false);
   }).catch(() => { ZT.busy = false; });
+}
+
+/** 三盏灯单独拉：它要算 120 天换手率均值，比主表重一个量级，
+    单独一路失败也不该把涨停池拖成空白。 */
+function ztRetailLoad(force) {
+  if (!$("#ztLamps")) return;
+  if (!force && ZT.retail && Date.now() - ZT.retailAt < ZT_TTL) {
+    document.getElementById("ztLamps").innerHTML = ztLampsHtml(ZT.retail);
+    return;
+  }
+  api("/api/ztboard/retail").then((r) => {
+    ZT.retail = r || null;
+    ZT.retailAt = Date.now();
+    const box = document.getElementById("ztLamps");
+    if (box) box.innerHTML = ztLampsHtml(ZT.retail);
+    const note = document.getElementById("ztLampsNote");
+    if (note) note.textContent = (r && r.note) || "";
+  }).catch(() => {});
 }
 
 function ztPaint() {
@@ -1057,10 +1081,30 @@ function ztPaint() {
   if (st) st.innerHTML = ztStatsHtml(m);
   const sp = $("#ztSpark");
   if (sp) sp.innerHTML = ztSparkHtml(d.trend || []);
+  const hist = $("#ztHist");
+  if (hist) hist.innerHTML = ztHistHtml(d.hist || {});
+  const histNote = $("#ztHistNote");
+  if (histNote) {
+    const h = d.hist || {};
+    const hz = h.zt || [];
+    const avg = hz.length ? Math.round((hz.reduce((a, b) => a + b, 0) / hz.length) * 10) / 10 : null;
+    histNote.textContent = hz.length
+      ? "近 " + hz.length + " 个交易日涨停均值 " + avg + " 家；晋级率均值 " +
+        (h.promote_avg == null ? "—" : numText(h.promote_avg, 1) + "%") +
+        "。晋级率决定打板能不能赚钱 —— 它掉到 15% 以下时，接力的人基本在亏。"
+      : "";
+  }
   const ld = $("#ztLadder");
   if (ld) ld.innerHTML = ztLadderHtml(d.ladder || [], m);
   const hint = $("#ztListHint");
   if (hint) hint.textContent = ZT.sec ? "只看 " + ZT.sec : "共 " + (d.list || []).length + " 只";
+  // 封单只在「快照日期＝数据日」时才有。空着不加解释，用户会以为「这些票没封住」，
+  // 而真实原因是看的那天没有当日快照 —— 这是两种完全不同的结论。
+  const lcap = $("#ztListCap");
+  if (lcap) {
+    lcap.textContent = "按连板高度排序，同高度看成交额" +
+      (d.seal_ok ? "" : " · 封单需要当日盘后快照，看历史日时为空");
+  }
   const bAll = $("#btnZtAll");
   if (bAll) bAll.hidden = !ZT.sec;
   const body = $("#ztBody");
@@ -1150,6 +1194,16 @@ function ztRowsHtml(list) {
     // 「板块涨停」这一列只放数字，独立涨停（只有它自己）用灰色 —— 
     // 一列一种结构，不给它加「独立」之类的文案，否则这列宽度会随文案跳。
     const secN = x.sector_zt == null ? null : Number(x.sector_zt);
+    // 位置：昨天在近 20 日区间的分位。90 以上标红（高位加速），30 以下标绿底（低位启动）。
+    // 只放整数，不放「高位/低位」这类文案 —— 文案会让这一列宽度随内容跳。
+    const posN = x.pos20 == null ? null : Math.round(Number(x.pos20));
+    const posCls = posN == null ? "" : posN >= 90 ? "hi" : posN <= 30 ? "lo" : "";
+    // 封单：金额小的时候换成「万」，否则「0.02 亿」这种写法等于没给。
+    const seal = x.seal_amt == null ? "" :
+      (Number(x.seal_amt) < 0.1 ? numText(Number(x.seal_amt) * 1e4, 0) + "万"
+        : numText(Number(x.seal_amt), 2) + "亿");
+    const sealTip = x.seal_ratio == null ? "" :
+      "封单占流通市值 " + numText(Number(x.seal_ratio), 2) + "%";
     return '<tr data-code="' + esc(x.code) + '" data-ind="' + esc(x.industry) + '">' +
       "<td>" + (i + 1) + "</td>" +
       '<td><button type="button" class="codelink zt-cl" data-code="' + esc(x.code) + '">' +
@@ -1159,6 +1213,8 @@ function ztRowsHtml(list) {
       "<td>" + esc(x.industry || "未分类") + "</td>" +
       '<td><span class="zt-bd ' + bcls + '">' + btxt + "</span></td>" +
       '<td class="num">' + fmtPct(x.pct) + "</td>" +
+      '<td class="num">' + (posN == null ? "" : '<span class="zt-pos ' + posCls + '">' + posN + "</span>") + "</td>" +
+      '<td class="num"' + (sealTip ? ' data-tip="' + esc(sealTip) + '"' : "") + ">" + seal + "</td>" +
       '<td class="num">' + amt + "</td>" +
       '<td class="num">' + (x.turnover == null ? "" : numText(x.turnover, 1) + "%") + "</td>" +
       '<td class="num">' + (secN == null ? "" : '<span class="' +
@@ -1166,6 +1222,64 @@ function ztRowsHtml(list) {
       "</tr>";
   }).join("");
 }
+
+/** 近 120 日情绪曲线。**纯 SVG，不用 ECharts。**
+    理由有两个：一是 ECharts 在隐藏 tab 里初始化会把容器量成 0×0、切回来画不出来
+    （这个项目踩过）；二是这张图是「周期形状」的上下文，SVG 用 viewBox 自适应，
+    无头环境也能真渲染。三条线：涨停（红实线）、跌停（绿实线）、晋级率（琥珀虚线，右轴 0~100）。 */
+function ztHistHtml(h) {
+  const days = (h && h.days) || [];
+  if (days.length < 10) return '<span class="hint">历史数据不足 10 个交易日</span>';
+  const W = 600, H = 96, PAD = 4;
+  const zt = h.zt || [], dt = h.dt || [], pr = h.promote || [];
+  const maxV = Math.max(1, ...zt, ...dt);
+  const xAt = (i) => PAD + (i * (W - PAD * 2)) / Math.max(1, days.length - 1);
+  const yV = (v) => H - PAD - (Math.max(0, v) / maxV) * (H - PAD * 2);
+  const yP = (v) => H - PAD - (Math.max(0, Math.min(100, v)) / 100) * (H - PAD * 2);
+  const poly = (arr, yfn) => arr.map((v, i) => (v == null ? null : xAt(i).toFixed(1) + "," + yfn(v).toFixed(1)))
+    .filter(Boolean).join(" ");
+  const lastZt = zt[zt.length - 1], lastDt = dt[dt.length - 1], lastPr = pr[pr.length - 1];
+  return '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none" class="zt-hist-svg" ' +
+      'role="img" aria-label="近 ' + days.length + ' 日涨停、跌停与晋级率">' +
+    '<line x1="' + PAD + '" y1="' + (H - PAD) + '" x2="' + (W - PAD) + '" y2="' + (H - PAD) + '" class="ax"/>' +
+    '<polyline points="' + poly(zt, yV) + '" class="l-up"/>' +
+    '<polyline points="' + poly(dt, yV) + '" class="l-down"/>' +
+    '<polyline points="' + poly(pr, yP) + '" class="l-pr"/>' +
+    "</svg>" +
+    '<div class="zt-hist-ft">' +
+      '<span>最新：涨停 <b class="up">' + (lastZt == null ? "—" : lastZt) + "</b> 家、" +
+        '跌停 <b class="down">' + (lastDt == null ? "—" : lastDt) + "</b> 家、" +
+        "晋级率 <b>" + (lastPr == null ? "—" : numText(lastPr, 1) + "%") + "</b></span>" +
+      '<span class="hint">' + days[0] + " → " + days[days.length - 1] + "</span>" +
+    "</div>";
+}
+
+/** 三盏灯。每盏：原值 + 一条刻度（含参照基准）+ 一句「跟什么比」。
+    刻意不合成一个总分 —— 合成出来会被当信号用，而它只是三个近似值。 */
+const ZT_LAMP_SC = { turnover: [0, 8], cheap: [-3, 3], zt_cheap: [0, 60] };
+function ztLampsHtml(r) {
+  if (!r || !r.ok) return '<span class="hint">' + esc((r && r.error) || "读取失败") + "</span>";
+  return (r.lamps || []).map((L) => {
+    const sc = ZT_LAMP_SC[L.key] || [0, 100];
+    const at = (v) => {
+      if (v == null) return 0;
+      return Math.max(0, Math.min(100, ((Number(v) - sc[0]) / (sc[1] - sc[0])) * 100));
+    };
+    const v = L.value == null ? "—" : (L.key === "cheap" && Number(L.value) > 0 ? "+" : "") +
+      numText(Number(L.value), L.key === "turnover" ? 2 : 1);
+    const cls = L.key === "cheap" && Number(L.value) !== 0 ? (Number(L.value) > 0 ? "up" : "down") : "";
+    return '<div class="zt-lamp" data-tip="' + esc(L.note || "") + '">' +
+      '<div class="zt-lamp-h"><span>' + esc(L.label) + "</span>" +
+        '<b class="' + cls + '">' + v + '<i>' + esc(L.unit || "") + "</i></b></div>" +
+      '<div class="zt-lamp-bar"><i style="width:' + Math.round(at(L.value)) + '%"></i>' +
+        '<u style="left:' + Math.round(at(L.base)) + '%"></u></div>' +
+      '<p class="zt-lamp-sub">' + esc(L.lead || "") +
+        (L.base_label ? " · " + esc(L.base_label) : "") +
+        (L.pct != null ? " · 近一年 " + Math.round(L.pct) + " 分位" : "") + "</p>" +
+      "</div>";
+  }).join("");
+}
+
 
 /** 板块效应：涨停最集中的行业。点一行只看该行业。 */
 function ztSecHtml(sectors) {
@@ -1203,6 +1317,72 @@ function ztToStock(code) {
   STK.code = String(code || "");
   STK.loaded = false;     // 让 ensureTabData 重新画像
   switchTab("stock");
+}
+
+/** 展开「为什么涨停」。同一时间只留一行 —— 一次读一个理由，比堆一屏好。 */
+function ztToggleWhy(code) {
+  const tr = document.querySelector('#ztBody tr[data-code="' + code + '"]');
+  if (!tr) return;
+  const next = tr.nextElementSibling;
+  if (next && next.classList.contains("zt-why-row")) { next.remove(); return; }
+  document.querySelectorAll("#ztBody .zt-why-row").forEach((r) => r.remove());
+  const row = document.createElement("tr");
+  row.className = "zt-why-row";
+  row.dataset.code = code;
+  // colspan 要跟着列数走：现在是 11 列。列数变了这里也得改，否则最后几列会错位。
+  row.innerHTML = '<td colspan="11"><div class="zt-why">' +
+    '<span class="hint">正在按盘面证据生成解读…</span></div></td>';
+  tr.after(row);
+  if (ZT.why[code]) { ztWhyPaint(code); return; }
+  api("/api/ztboard/why?code=" + encodeURIComponent(code)).then((w) => {
+    ZT.why[code] = w || { ok: false, error: "没有返回" };
+    ztWhyPaint(code);
+  }).catch(() => {
+    const box = row.querySelector(".zt-why");
+    if (box) box.innerHTML = '<span class="hint">解读读取失败，稍后再试</span>';
+  });
+}
+
+/** 解读内容：三段人话 + 四层证据。证据放在下面而不是上面 ——
+    人先要结论，核对数字是第二步。 */
+function ztWhyPaint(code) {
+  const row = document.querySelector('#ztBody .zt-why-row[data-code="' + code + '"]');
+  const w = ZT.why[code];
+  if (!row || !w) return;
+  const box = row.querySelector(".zt-why");
+  if (!box) return;
+  if (!w.ok) {
+    box.innerHTML = '<span class="hint">' + esc(w.error || "没有解读") + "</span>";
+    return;
+  }
+  const ev = w.evidence || {};
+  const board = ev["连板数"];
+  const pos = ev["昨日在20日区间分位"];
+  const rows = [
+    ["身位", (board == null ? "—" : board === 1 ? "首板" : "第 " + board + " 板") +
+      (pos == null ? "" : " · 昨日处 20 日区间 " + Math.round(pos) + " 分位")],
+    ["板块", (ev["行业"] || "未分类") + " · 今日 " + (ev["本行业今日涨停家数"] || 1) + " 家涨停" +
+      (ev["是否板块龙头"] ? " · 龙头" : "")],
+    ["资金", "换手 " + (ev["换手率"] == null ? "—" : numText(ev["换手率"], 1) + "%") +
+      " · 成交 " + (ev["成交额_亿"] == null ? "—" : numText(ev["成交额_亿"], 2) + "亿") +
+      (ev["封单额_亿"] == null ? " · 封单无数据"
+        : " · 封单 " + numText(ev["封单额_亿"], 2) + "亿（占流通 " +
+          numText(ev["封单占流通市值"], 2) + "%）")],
+    ["位置", "前 20 日振幅 " + (ev["前20日振幅"] == null ? "—" : numText(ev["前20日振幅"], 1) + "%") +
+      " · 昨日分位 " + (pos == null ? "—" : Math.round(pos))],
+  ];
+  const mode = w.mode === "llm" ? "模型解读" : "本地规则";
+  box.innerHTML =
+    '<dl class="scr-reason-dl">' +
+      "<dt>一句话</dt><dd>" + esc(w.one || "—") + "</dd>" +
+      "<dt>凭什么</dt><dd>" + esc(w.why || "—") + "</dd>" +
+      "<dt>看错</dt><dd>" + esc(w.wrong || "—") + "</dd>" +
+    "</dl>" +
+    '<div class="zt-ev">' + rows.map(([k, v]) =>
+      '<span><em>' + k + "</em>" + esc(v) + "</span>").join("") + "</div>" +
+    '<p class="zt-why-src">' + esc(mode) +
+      " · 全部来自日线与当日快照，没有资讯源，所以这里不会出现「因为 XX 利好」" +
+      (w.warning ? " · " + esc(w.warning) : "") + "</p>";
 }
 
 async function ftpLoad(force) {
@@ -10281,13 +10461,19 @@ function bind() {
     const el = e.target.closest(".codelink");
     if (el) toggleScrDetail(el.dataset.code);
   });
-  /* 涨停板：代码 → 单股分析；行业行 → 只看该行业；刷新按钮 → 强制重算。
-     点代码跳走而不是就地展开 —— 这一页已经有 8 列，再塞一个展开行会比候选榜更挤，
-     而单股分析页本来就有分时、因子分位、多空辩论，不需要在这里重复一遍。 */
+  /* 涨停板：代码 → 单股分析；行的其他位置 → 就地展开「为什么涨停」；
+     行业行 → 只看该行业；刷新按钮 → 强制重算。
+     为什么两套动作并存：点代码是最常见的动作（去单股分析看分时和因子），
+     不该因为加了展开而变慢；而「为什么涨停」要的是四层盘面证据，
+     放进展开行比让人再去跳一页快得多。 */
   if ($("#ztBody")) {
     $("#ztBody").addEventListener("click", (e) => {
       const el = e.target.closest(".zt-cl");
-      if (el) ztToStock(el.dataset.code);
+      if (el) { ztToStock(el.dataset.code); return; }
+      // 点行的其他位置 = 就地展开「为什么涨停」。
+      // 代码本身仍然跳到单股分析 —— 那是最常见的动作，不该因为加了展开而变慢。
+      const tr = e.target.closest("tr[data-code]");
+      if (tr) ztToggleWhy(tr.dataset.code);
     });
   }
   if ($("#ztBrokenBody")) {

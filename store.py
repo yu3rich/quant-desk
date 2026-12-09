@@ -52,13 +52,17 @@ CREATE TABLE IF NOT EXISTS bars(
   PRIMARY KEY(code, date)) WITHOUT ROWID;
 -- bars 的主键是 (code, date)，按 code 查很快，但「按日期查全市场」这一侧完全没索引 ——
 -- 涨停板、情绪趋势、覆盖率这些都要按 date 取，实测每次全表扫 0.89s（986 万行）。
--- 只建单列 (date) 还不够：聚合「某日涨幅 >= x 的家数」时 pct 不在索引里，
--- 每行都要回表，250 天聚合仍要 8.6s。做成 (date, pct) 覆盖索引后：
---   按日期查全市场   0.89s → 0.000s
---   250 天涨停家数聚合 8.6s → 0.060s
--- 代价：首次建索引 10s、空间 +200MB，之后每写一根 bar 多维护一次（每日 5000 行可忽略）。
--- 单列 (date) 与它前缀重复，别再单独建。加之前都量过。
-CREATE INDEX IF NOT EXISTS idx_bars_date_pct ON bars(date, pct);
+-- 只建单列 (date) 不够：聚合「某日涨幅 >= x 的家数」时 pct 不在索引里，每行都要回表，
+-- 250 天聚合仍要 8.6s。做成覆盖索引后：
+--   按日期查全市场        0.89s → 0.048s
+--   250 天涨停家数聚合     8.6s → 0.068s
+--   AVG(turnover) 120 天  6.58s → 0.069s   ← 散户三盏灯要用换手率历史
+-- 第三列 turnover（2026-12-09 加）就是为最后一项：不加的话每条聚合都要回表 66 万次。
+-- 代价实测：建索引 12s，库 1417MB → 1792MB（VACUUM 后 1438MB，几乎不涨）。
+-- 单列 (date) 是它的前缀，别再单独建；旧的 idx_bars_date_pct 也被它完全覆盖，会删掉。
+CREATE INDEX IF NOT EXISTS idx_bars_dpt ON bars(date, pct, turnover);
+DROP INDEX IF EXISTS idx_bars_date_pct;
+DROP INDEX IF EXISTS idx_bars_date;
 CREATE TABLE IF NOT EXISTS bar_meta(
   code TEXT PRIMARY KEY, basis TEXT, source TEXT, updated TEXT,
   last_date TEXT, start TEXT, rows INTEGER);
