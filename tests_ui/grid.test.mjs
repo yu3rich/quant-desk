@@ -5,7 +5,8 @@
  * 落到 CSS 上只有三条能静态检查的硬约束：
  *   1. 列数必须是 12 的因数（2 / 3 / 4 / 6 / 12）—— 12 除不尽 5，5 等分的
  *      边界永远压不上列线；auto-fit 更糟，列数交给浏览器决定。
- *   2. 内容区必须有上限（--grid-max），否则窗口越宽每行列线越飘。
+ *   2. 外边距与槽宽必须走 8pt 令牌。规范里的「内容区上限」只加在长文页上：
+ *      数据页填满窗口（2560 屏上限 1200 会左右各空 500+px）。
  *   3. 窄屏降成单列时，子元素的 grid-column:span N 必须归零 —— 否则在 1 列
  *      网格里会撑出 N 条隐式列，宽度塌成 1/N。这一条是实际踩过的：改完栅格
  *      后 390 档整页横溢 133px，根因就是 .main 的 margin:auto 在 column 方向
@@ -104,14 +105,20 @@ test("禁止 auto-fit / auto-fill：列数不能交给浏览器决定", () => {
     "auto-fit/auto-fill 会让列数随窗口漂，等于放弃列线（要豁免请写进 AUTO_OK 并说明理由）");
 });
 
-test("内容区有上限，槽宽走 8pt 令牌", () => {
-  assert.match(css, /--grid-max:\s*1200px/, "内容区上限要作为令牌存在");
+test("槽宽 / 外边距走 8pt 令牌，数据页填满窗口、长文页收窄", () => {
   assert.match(css, /--grid-g:\s*24px/, "桌面槽宽 24（8pt 基准）");
   assert.match(css, /--grid-g-sm:\s*16px/, "手机槽宽 16");
   assert.match(css, /--grid-m:\s*32px/, "桌面外边距 32");
   assert.match(css, /--grid-m-sm:\s*16px/, "手机外边距 16");
-  assert.match(css, /\.main\{[^}]*max-width:calc\(var\(--grid-max\)/,
-    ".main 要用 --grid-max 限制内容区宽度，否则宽屏上表格一路拉到 2000px");
+  assert.match(css, /\.main\{[^}]*padding:16px var\(--grid-m\)/,
+    ".main 的左右外边距要走 --grid-m 令牌");
+  // 数据页必须填满：2560 屏上全局 max-width:1200 会左右各空 526 / 535px。
+  // 规范里那条上限是给阅读型页面定的，不是给表格的。
+  assert.doesNotMatch(css, /\.main\{[^}]*max-width/,
+    "数据页不能有内容区上限 —— 表格、候选榜靠横向铺开才看得清");
+  assert.match(css, /--read-max:\s*1200px/, "长文页的阅读宽度要作为令牌存在");
+  assert.match(css, /\.panel\[data-panel="about"\]\.on[^{]*\{[^}]*max-width:var\(--read-max\)/,
+    "关于 / 术语是成段说明，必须有阅读宽度上限，否则一行一百多字");
 });
 
 test("手机断点存在，且块内不出现 3 等分 / 6 等分", () => {

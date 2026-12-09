@@ -19,8 +19,11 @@
   --side:236px;
 
   /* ---------- 栅格（12 / 4 Grid Spec）----------
-     桌面 ≥768：12 列、槽 24、外边距 32、内容区上限 1200 居中。
+     桌面 ≥768：12 列、槽 24、外边距 32；内容区**不设上限**（数据页填满）。
      手机 <768：4 列、槽 16、外边距 16。
+     规范原文还写了「内容区上限 1200 居中」，这一条只对阅读型页面成立，照搬到
+     数据页上会白扔半块屏（2560 屏实测左右各空 526 / 535px）—— 所以上限改成
+     --read-max，只加在「关于 / 术语」两页，见 .panel[data-panel="about"]。
      只允许 12 的无损拆分（12 / 6+6 / 4+4+4 / 3+3+3+3 / 2×6 / 8+4 / 9+3）
      与 4 的拆分（4 / 2+2）。5 等分、auto-fit 都违规 —— 12 除不尽 5，列数
      由浏览器决定等于放弃列线。
@@ -32,7 +35,10 @@
   --grid-g-sm:16px;       /* 手机槽宽 */
   --grid-m:32px;          /* 桌面外边距 */
   --grid-m-sm:16px;       /* 手机外边距 */
-  --grid-max:1200px;      /* 内容区上限；数据密集页取规范上限 1440 亦可，只改这一处 */
+  /* 长文页的阅读宽度上限。**不是全局内容区上限** —— 数据页要填满窗口，理由见 .main。
+     1200 是「一行约 90 个中文字」的量级；2560 屏上不设上限会拉到 2260px，
+     一行一百多字，读完上一行找不到下一行。 */
+  --read-max:1200px;
 
   /* 字阶只有 6 档：11 / 12 / 13 / 15 / 20 / 34，正文最低 12px。
      例外：≤560 输入框保留 16px（低于 16px 移动端浏览器会自动缩放）。 */
@@ -109,12 +115,15 @@ body.in-tauri .sidebar{top:34px;height:calc(100vh - 34px)}
 .app{display:flex;min-height:100vh}
 .sidebar{width:var(--side);flex:0 0 var(--side);background:var(--card);border-right:1px solid var(--line);
   height:100vh;position:sticky;top:0;display:flex;flex-direction:column;padding:16px 12px 16px}
-/* 内容区上限 1200（规范允许 1200 / 1440）：超过上限后左右留白居中，而不是让
-   表格、图表一路拉到 2000px 宽 —— 那样每行的列线位置随窗口变，眼睛找不到参照。
-   max-width 加的是「内容宽 + 两侧外边距」，保证真正的内容宽度就是 1200。 */
-.main{flex:1;min-width:0;margin:0 auto;
-  max-width:calc(var(--grid-max) + var(--grid-m) * 2);
-  padding:16px var(--grid-m) 68px}
+/* 数据页填满窗口，**不设内容区上限**。
+   原来照规范加了 max-width:1200 + margin:0 auto 居中，2560 屏上实测左右各空
+   526 / 535px —— 表格、候选榜、成交明细本来就是靠横向铺开才看得清的东西，
+   被压成 1264 等于白扔半块屏。规范里那条上限是给**阅读型**页面定的（一行
+   60~90 字），不是给数据表的，所以上限挪到「关于 / 术语」两个长文页上（见
+   .panel[data-panel="about"]）。栅格令牌照旧，列线仍由 repeat(N,1fr) 推导。
+   注意别在这里加 margin:0 auto —— flex-direction 变 column 后 auto 外边距会
+   取消 align-items:stretch，整页按 min-content 收缩（踩过，横溢 133px）。 */
+.main{flex:1;min-width:0;padding:16px var(--grid-m) 68px}
 
 /* ---------- 品牌 ---------- */
 .brand{display:flex;align-items:center;gap:8px;padding:0 4px 16px;border-bottom:1px solid var(--line2)}
@@ -1125,6 +1134,13 @@ button.codelink::after{content:" ⓘ";font-size:var(--fs-1);color:var(--ink3);fo
 }
 .tm-formula{margin-top:4px;font-size:var(--fs-1);color:var(--blue-dark);font-family:ui-monospace,Consolas,monospace}
 
+/* 长文页（关于 / 术语）反过来需要上限：这两页是成段的说明，2560 屏上正文会拉到
+   2260px，一行一百多字，读完上一行找不到下一行。1200 是「一行约 90 字」的量级，
+   居中显示 —— 文档页居中是通行做法。数据页填满、文档页收窄，两者不该共用一个
+   全局 max-width（原来共用，结果数据页被压掉半块屏）。 */
+.panel[data-panel="about"].on,
+.panel[data-panel="terms"].on{max-width:var(--read-max);margin:0 auto}
+
 /* 关于页 = 整站使用说明：左侧粘性目录 + 右侧章节卡。2 + 10（180 / 1020）。 */
 .ab-wrap{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));
   gap:var(--grid-g);align-items:start}
@@ -1323,11 +1339,10 @@ summary:focus-visible,a:focus-visible{outline:2px solid var(--blue);outline-offs
 }
 @media(max-width:860px){
   .app{flex-direction:column}
-  /* 关键：.main 靠 margin:0 auto 在桌面（row 方向）居中。一旦变成 column 方向，
-     margin-left/right:auto 会**取消 align-items:stretch**，.main 改为按 min-content
-     收缩 —— 实测 390 视口被一张成交表撑到 523，整页横溢 133px。
-     这里归零，宽度回到 100%。 */
-  .main{margin-left:0;margin-right:0}
+  /* 这里原来有一句 .main{margin-left:0;margin-right:0}，是为了修「.main 的
+     margin:0 auto 在 column 方向取消 align-items:stretch、被成交表撑到 523、
+     整页横溢 133px」。现在 .main 根本没有 auto 外边距（不再居中），这条成了空转，
+     删掉。真要让内容区居中，改的是 .panel[data-panel="about"] 那一处。 */
   /* 顶栏：品牌 + 汉堡，固定在顶部；刘海屏留安全区 */
   .sidebar{width:100%;flex:none;height:54px;box-sizing:border-box;
     display:flex;flex-direction:row;align-items:center;gap:8px;
