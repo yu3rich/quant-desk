@@ -217,9 +217,15 @@ async function main() {
     return {
       panel: on ? on.dataset.panel : "",
       body: (document.body.innerText || "").length,
-      // 三段标题用子代选择器：折叠区 summary 的 <span> 里也嵌了 <b>（「当前标的」）
-      vfyHeads: ov ? [...ov.querySelectorAll(".vfy-sec > b, .vfy-fold > summary > b")]
+      // 两段分页标签 + 折叠区标题。用子代选择器：折叠区 summary 的 <span> 里
+      // 也嵌了 <b>（「当前标的」），后代选择器会把那个小标签当成第四段
+      vfyHeads: ov ? [...ov.querySelectorAll(".vfy-tab > b, .vfy-fold > summary > b")]
         .map((e) => e.textContent.trim()) : [],
+      vfyTabs: [...document.querySelectorAll("[data-vfytab]")].map((b) => b.dataset.vfytab),
+      paneInHidden: (() => { const p = document.querySelector('[data-vfypane="in"]');
+        return p ? p.hidden : null; })(),
+      paneOutHidden: (() => { const p = document.querySelector('[data-vfypane="out"]');
+        return p ? p.hidden : null; })(),
       foldOpen: fold ? fold.open : null,
       btBarH: box("btBar"),
       gtVerdict: pick("#gtVerdict"),
@@ -241,10 +247,16 @@ async function main() {
   if (!text.body || text.body < 200) { console.log("  页面几乎是空的 FAIL"); fail++; }
 
   if (text.panel === "overview") {
-    console.log("  三段标题:", JSON.stringify(text.vfyHeads),
+    console.log("  标题:", JSON.stringify(text.vfyHeads), "| 标签:", JSON.stringify(text.vfyTabs),
       "| 折叠区:", text.foldOpen === false ? "默认收起 OK" : "应默认收起 FAIL",
       "| 参数条高度:", text.btBarH);
-    if (text.vfyHeads.length !== 3) { console.log("  应有 3 段标题 FAIL"); fail++; }
+    if (text.vfyHeads.length !== 3) { console.log("  应有 3 个标题（2 标签 + 1 折叠区）FAIL"); fail++; }
+    if (JSON.stringify(text.vfyTabs) !== '["in","out"]') {
+      console.log("  标签应只有样本内 / 样本外两个 FAIL"); fail++;
+    }
+    if (text.paneInHidden !== false || text.paneOutHidden !== true) {
+      console.log("  默认应只显示样本内 FAIL"); fail++;
+    }
     if (text.foldOpen !== false) fail++;
     // 参数条（#btBar）是单例节点，靠 mountBtBar 挂到 #ovSide；挂丢了整段都动不了
     if (!text.btBarH) { console.log("  回测参数条没挂上 FAIL"); fail++; }
@@ -272,6 +284,37 @@ async function main() {
     // 实例宽和容器宽差太多说明 toggle 里那次 resize 没生效（图会窄一半）
     if (after.instW && Math.abs(after.instW - after.after) > 8) {
       console.log("  ECharts 实例宽度与容器不一致，resize 没补上 FAIL"); fail++;
+    }
+
+    // 切到「② 样本外」：这一段现在藏在隐藏面板里，而隐藏容器里初始化的 ECharts
+    // 宽度是 0 —— 切过来不补 resize 就会画成贴左边的一条竖线。这种错在 DOM 上
+    // 完全正常（容器有高度、有 canvas），只能量实例宽度。
+    const tabOut = await cdp.ev(`(async () => {
+      const btn = document.querySelector('[data-vfytab="out"]');
+      if (btn) btn.click();
+      await new Promise((r) => setTimeout(r, 1000));
+      const pane = document.querySelector('[data-vfypane="out"]');
+      const paneIn = document.querySelector('[data-vfypane="in"]');
+      const c = document.getElementById("gtChart");
+      let instW = null;
+      try { if (S.charts && S.charts.gtChart) instW = Math.round(S.charts.gtChart.getWidth()); } catch (e) {}
+      const de = document.documentElement;
+      return { inHidden: paneIn ? paneIn.hidden : null,
+               outHidden: pane ? pane.hidden : null,
+               chartW: c ? Math.round(c.clientWidth) : null, instW,
+               hOver: de.scrollWidth - de.clientWidth, hash: location.hash };
+    })()`);
+    console.log("  切到样本外:", JSON.stringify(tabOut));
+    if (tabOut.inHidden !== true || tabOut.outHidden !== false) {
+      console.log("  切标签后面板没对调 FAIL"); fail++;
+    }
+    if (tabOut.hash !== "#gate") { console.log("  切到样本外应写 #gate FAIL"); fail++; }
+    if (tabOut.hOver > 1) { console.log("  样本外横溢 " + tabOut.hOver + "px FAIL"); fail++; }
+    if (!tabOut.chartW || tabOut.chartW < 200) {
+      console.log("  样本外净值图容器没有宽度 FAIL"); fail++;
+    }
+    if (tabOut.instW && tabOut.chartW && Math.abs(tabOut.instW - tabOut.chartW) > 8) {
+      console.log("  样本外图实例宽 " + tabOut.instW + " ≠ 容器宽 " + tabOut.chartW + " FAIL"); fail++;
     }
   }
 

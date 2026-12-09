@@ -535,14 +535,27 @@ details.mini[open] > summary::before{content:"▾ "}
 .ptab-panel.on{display:block}
 
 /* ---------- 图表 / KPI / 表格 ---------- */
-/* 策略验证页的三段分隔（样本内 / 样本外 / 参数敏感度）。
-   原来这是三页，合并后靠这三条分隔把「固定参数跑一遍」和「逐年重训」分开 ——
-   不分段的话，读者会把两段数当成同一套口径的数混着看。 */
-.vfy-sec{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;
-  margin:24px 0 8px;padding-top:16px;border-top:1px solid var(--stroke)}
-.vfy-sec:first-child{margin-top:0;padding-top:0;border-top:0}
-.vfy-sec b{font-size:var(--fs-4);color:var(--ink)}
-.vfy-sec span{font-size:var(--fs-2);color:var(--ink3)}
+/* 策略验证页的分段：① 样本内 / ② 样本外 做成顶部两个分页标签，③ 参数敏感度仍是折叠区。
+   原来这是三页，合并成一页后先是竖排三段，但竖排要滚过整段样本内（七八张卡）
+   才看得到样本外 —— 而这两段最容易连着读：都叫「超额」，口径完全不同。
+   切成标签后一次只显示一段，左侧导航仍然只有一个「策略验证」。 */
+.vfy-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px;
+  border-bottom:1px solid var(--stroke)}
+.vfy-tab{display:flex;flex-direction:column;align-items:flex-start;gap:2px;
+  border:0;background:none;padding:8px 12px 12px;margin-bottom:-1px;cursor:pointer;
+  text-align:left;color:var(--ink3);border-bottom:2px solid transparent;
+  font-family:inherit;transition:color .16s,border-color .16s}
+.vfy-tab:hover{color:var(--ink)}
+.vfy-tab b{font-size:var(--fs-4);font-weight:650;color:inherit}
+.vfy-tab span{font-size:var(--fs-2);font-weight:400;color:var(--ink3)}
+.vfy-tab.on{color:var(--blue);border-bottom-color:var(--blue)}
+.vfy-tab.on b{color:var(--blue)}
+.vfy-tab:focus-visible{outline:none;box-shadow:var(--ctl-ring);border-radius:var(--ctl-r)}
+/* 面板用 .on 控制显示，hidden 属性管无障碍语义（[hidden] 已全局 !important） */
+.vfy-pane{display:none}
+.vfy-pane.on{display:block}
+/* 标签切换后要补一次 resize：隐藏容器里初始化的 ECharts 宽度是 0，
+   样本外净值曲线会画成贴左边的一条竖线。 */
 .vfy-fold{margin:24px 0 0;padding-top:16px;border-top:1px solid var(--stroke)}
 .vfy-fold>summary{list-style:none;cursor:pointer;display:flex;align-items:baseline;
   gap:8px;flex-wrap:wrap;margin-bottom:8px}
@@ -2597,6 +2610,13 @@ th.num,td.num,.num{text-align:right}
 .gt-verdict.wait{background:var(--amber-soft);border-left-color:var(--amber);color:var(--ink)}
 #gtKpis{margin:12px 0 0}
 #gtKpis:empty{display:none}
+/* 证据强度：t 值 / 自相关调整后的 t / bootstrap 区间 / 通过项数。
+   不是 KPI（不是「赚了多少」），是「这个数有多可信」，所以单独一行小字，
+   不占指标卡的位置 —— 放进指标卡会被当成又一个业绩数字读。 */
+.gt-evidence{display:flex;flex-wrap:wrap;gap:4px 16px;margin:8px 0 0;
+  font-size:var(--fs-2);color:var(--ink3);font-variant-numeric:tabular-nums}
+.gt-evidence:empty{display:none}
+.gt-evidence b{color:var(--ink2);font-weight:650}
 .gt-checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));
   gap:8px;margin:12px 0 0}
 .gt-checks:empty{display:none}

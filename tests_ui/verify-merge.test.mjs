@@ -12,7 +12,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { makePage, close, readSrc } from "./helpers.mjs";
+import { makePage, close, boot, readSrc } from "./helpers.mjs";
 
 const html = readSrc("web/index.html");
 const js = readSrc("web/app.js");
@@ -33,7 +33,7 @@ test("只剩一个 overview 面板，gate 与 scan 已合并进来", () => {
   }
 });
 
-test("三段标题齐、顺序对：① 样本内 → ② 样本外 → ③ 参数敏感度", () => {
+test("两段做成顶部标签 + ③ 仍是折叠区：标题齐、顺序对", () => {
   const ctx = makePage();
   try {
     const { doc } = ctx;
@@ -41,12 +41,37 @@ test("三段标题齐、顺序对：① 样本内 → ② 样本外 → ③ 参�
     assert.ok(panel, "应有策略验证面板");
     // 子代选择器，别用后代：summary 里的 <span>对<b>当前标的</b>扫快慢线…</span>
     // 也含 <b>，用后代选择器会把那个小标签当成第四段标题
-    const heads = [...panel.querySelectorAll(".vfy-sec > b, .vfy-fold > summary > b")]
+    const heads = [...panel.querySelectorAll(".vfy-tab > b, .vfy-fold > summary > b")]
       .map((e) => e.textContent.trim());
     assert.equal(heads.length, 3, "应有三段标题（实际：%s）", heads.join(" / "));
     assert.match(heads[0], /样本内/);
     assert.match(heads[1], /样本外/);
     assert.match(heads[2], /参数敏感度/);
+    // 前两个是分页标签，第三个不是 —— ③ 是折叠区，不该被做成第三个标签
+    const tabs = [...panel.querySelectorAll("[data-vfytab]")].map((b) => b.dataset.vfytab);
+    assert.deepEqual(tabs, ["in", "out"], "标签只有样本内 / 样本外两个");
+    assert.equal(panel.querySelectorAll(".vfy-pane").length, 2, "两个面板容器");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("两个标签对应两个面板，默认只显示样本内", () => {
+  const ctx = makePage();
+  try {
+    const { doc } = ctx;
+    const paneIn = doc.querySelector('[data-vfypane="in"]');
+    const paneOut = doc.querySelector('[data-vfypane="out"]');
+    assert.ok(paneIn && paneOut, "两个面板容器都要在");
+    assert.ok(paneIn.classList.contains("on"), "默认显示样本内");
+    assert.equal(paneOut.hidden, true, "样本外默认收起（hidden 管无障碍语义）");
+    // 标签与面板要真的对得上（aria-controls 指错就是屏幕阅读器读到另一个面板）
+    for (const b of doc.querySelectorAll("[data-vfytab]")) {
+      const id = b.getAttribute("aria-controls");
+      const pane = doc.getElementById(id);
+      assert.ok(pane, "aria-controls 指向不存在的 " + id);
+      assert.equal(pane.dataset.vfypane, b.dataset.vfytab, "标签与面板要一一对应");
+    }
   } finally {
     close(ctx);
   }
@@ -61,7 +86,7 @@ test("三段的关键容器都在同一个面板里（搬家时掉了会在这�
       "① 样本内": ["ovSide", "kpis", "chartSpark", "chartDD", "chartMonthly",
                    "chartK", "tradesBody"],
       "② 样本外": ["gtPill", "gtParams", "gtVerdict", "gtKpis", "gtChecks",
-                   "gtWarns", "gtChart", "gtWin", "gtSurf", "gtSeg", "gtExp"],
+                   "gtWarns", "gtEvid", "gtChart", "gtWin", "gtSurf", "gtSeg", "gtExp"],
       "③ 参数敏感度": ["scanCtx", "scanFast", "scanSlow", "btnScan", "chartScan"],
     };
     for (const [seg, ids] of Object.entries(need)) {
@@ -70,10 +95,92 @@ test("三段的关键容器都在同一个面板里（搬家时掉了会在这�
         assert.ok(el, seg + " 缺容器 #" + id + "（搬家时掉了？）");
       }
     }
+    // 两段的容器不能串门：样本内的容器跑到样本外标签里，切标签就会露出来
+    const paneIn = panel.querySelector('[data-vfypane="in"]');
+    const paneOut = panel.querySelector('[data-vfypane="out"]');
+    for (const id of need["① 样本内"]) {
+      assert.ok(paneIn.querySelector("#" + id), "#" + id + " 应在样本内面板里");
+    }
+    for (const id of need["② 样本外"]) {
+      assert.ok(paneOut.querySelector("#" + id), "#" + id + " 应在样本外面板里");
+    }
+    // 折叠区在两个标签之外：切标签不该把它带走，也不该被复制两份
+    const fold = panel.querySelector("#vfySens");
+    assert.ok(!paneIn.contains(fold) && !paneOut.contains(fold), "折叠区在标签之外");
     // 全页不能有重复 id（上次多加了一份 #scanCtx 就是这种错）
     const all = [...doc.querySelectorAll("[id]")].map((e) => e.id);
     const dup = all.filter((x, i) => all.indexOf(x) !== i);
     assert.deepEqual([...new Set(dup)], [], "不能有重复 id");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("切标签：显示对调、地址栏跟着走、样本外图表补 resize", async () => {
+  const ctx = makePage();
+  try {
+    const { window, doc } = ctx;
+    const paneIn = doc.querySelector('[data-vfypane="in"]');
+    const paneOut = doc.querySelector('[data-vfypane="out"]');
+    window.vfyTab("out");
+    assert.equal(paneIn.hidden, true, "切到样本外后样本内要收起");
+    assert.equal(paneOut.hidden, false, "样本外要显示出来");
+    assert.equal(window.eval("VFY.tab"), "out");
+    assert.equal(doc.getElementById("vfyTabOut").getAttribute("aria-selected"), "true");
+    // 地址栏写成 #gate：分享出去的链接要能落在样本外那一段
+    assert.equal(window.location.hash, "#gate");
+    window.vfyTab("in");
+    assert.equal(paneIn.hidden, false);
+    assert.equal(paneOut.hidden, true);
+    assert.equal(window.location.hash, "#overview");
+    // 隐藏容器里初始化的 ECharts 宽度是 0 —— 切回来必须补 resize
+    assert.match(readSrc("web/app.js"),
+      /resizeIn\('\[data-vfypane="' \+ w \+ '"\]'\)/,
+      "切标签后要给新显示的面板补 resize");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("回测参数条挂在样本内的左列，切走再回来还在原位", async () => {
+  // 这里必须真的跑一遍 init：参数条的挂载发生在 switchTab 里，
+  // 不 init 它就还在页顶的 #btSlot，测不出「挂错地方」。
+  // 桩件给最小可用响应：股票池没兜底会在 renderPool 里用 undefined.map 崩掉。
+  const ctx = makePage({
+    api: (url) => {
+      if (url.includes("/api/watchlist")) {
+        return { ok: true, items: [], count: 0, default: "", updated: "—" };
+      }
+      if (url.includes("/api/screen/freshness")) {
+        return { ok: true, snapshot: {}, dataset: { label_mode: "rank" }, model: {},
+          actions: [], run: { running: false, steps: [] } };
+      }
+      if (url.includes("/api/screen/status")) {
+        return { ok: true, data: { snapshot: { loaded: true, rows: 0 },
+          dataset: { loaded: true, rows: 0 }, cached_total: 0, universe_total: 0,
+          modules: [] }, model: { trained: false, meta: {} }, llm: { enabled: false },
+          planned: [] };
+      }
+      return { ok: true, items: [], rows: [], count: 0 };
+    },
+  });
+  try {
+    const { window, doc } = ctx;
+    await boot(ctx);
+    // 首页默认是选股工作台，参数条还在页顶的 #btSlot；进策略验证才挂到左列。
+    // 先把「上一次回测结果」塞成与当前参数同指纹，免得 switchTab 顺手发起一次
+    // 真回测 —— 那个 promise 会在用例结束后才 reject，变成 flaky 的假失败。
+    window.eval("S.last = {}; S.fp = btFingerprint();");
+    window.switchTab("overview");
+    const bar = doc.getElementById("btBar");
+    assert.ok(bar, "参数条节点必须只有一个");
+    assert.ok(doc.getElementById("ovSide").contains(bar), "参数条挂在样本内的左列");
+    assert.equal(doc.querySelectorAll("#btBar").length, 1, "不能复制出第二份参数条");
+    // 切到样本外再切回来：节点跟着面板一起隐藏/显示，不能被甩回页顶的 #btSlot
+    window.vfyTab("out");
+    assert.ok(doc.getElementById("ovSide").contains(bar), "切标签不该搬动参数条");
+    window.vfyTab("in");
+    assert.ok(doc.getElementById("ovSide").contains(bar), "切回来仍在原位");
   } finally {
     close(ctx);
   }
@@ -120,6 +227,10 @@ test("页签表里没有 gate / scan；overview 叫「策略验证」", () => {
 test("老书签 #gate / #scan 接到策略验证页，不让链接失效", () => {
   assert.match(js, /hashTab === "gate" \|\| hashTab === "scan"/,
     "老书签必须显式接过来");
+  // #gate 原来是「验收门槛」那一页，现在必须落到「② 样本外」标签上，
+  // 而不是落到页首让人自己找 —— 那和链接失效没区别
+  assert.match(js, /hashTab === "gate"\) vfyTab\("out"/,
+    "#gate 要切到样本外标签");
   assert.match(js, /hashTab === "scan"[\s\S]{0,200}fold\.open = true/,
     "#scan 要顺手展开参数敏感度，否则跳到页首不知道看哪");
 });

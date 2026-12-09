@@ -594,10 +594,22 @@
 
     <!-- ===================== 策略验证（样本内 + 样本外 + 参数敏感度） ===================== -->
     <section class="panel" data-panel="overview">
-      <div class="vfy-sec">
-        <b>① 样本内</b>
-        <span>固定参数在历史上跑一遍 · 只能当乐观上限，不是样本外证据</span>
+      <!-- 两段做成顶部分页标签：同一页内切换，左侧导航仍然只有一个「策略验证」。
+           原来竖排时，要滚过整段样本内（七八张卡）才看得到样本外，而这两段恰恰
+           最容易连着读 —— 都叫「超额」，口径完全不同（一个是固定参数在历史上的
+           回放，一个是逐年重训的样本外）。切成标签后一次只显示一段。 -->
+      <div class="vfy-tabs" role="tablist" aria-label="策略验证分段">
+        <button class="vfy-tab on" id="vfyTabIn" role="tab" aria-selected="true"
+          aria-controls="vfyPaneIn" data-vfytab="in">
+          <b>① 样本内</b><span>固定参数在历史上跑一遍 · 只能当乐观上限，不是样本外证据</span>
+        </button>
+        <button class="vfy-tab" id="vfyTabOut" role="tab" aria-selected="false"
+          aria-controls="vfyPaneOut" data-vfytab="out">
+          <b>② 样本外</b><span>逐年滚动重训 · 看扣完成本超额还在不在（用自己的训练/测试窗口）</span>
+        </button>
       </div>
+      <div class="vfy-pane on" id="vfyPaneIn" role="tabpanel" aria-labelledby="vfyTabIn"
+        data-vfypane="in">
       <!-- 左：运行设置（参数条从这里挂载）；右：紧凑指标卡 + 净值曲线 -->
       <div class="ov-top">
         <div class="ov-side" id="ovSide"></div>
@@ -643,10 +655,10 @@
         <div class="empty" id="tradesEmpty">暂无成交记录</div>
       </div>
     
-      <div class="vfy-sec">
-        <b>② 样本外</b>
-        <span>逐年滚动重训 · 训练标签兑现日早于测试期起点 · 看扣完成本超额还在不在</span>
-      </div>
+      </div><!-- /① 样本内 -->
+
+      <div class="vfy-pane" id="vfyPaneOut" role="tabpanel" aria-labelledby="vfyTabOut"
+        data-vfypane="out" hidden>
       <div class="card">
         <div class="scr-table-head">
           <div>
@@ -668,6 +680,7 @@
         </div>
         <div class="gt-verdict hint" id="gtVerdict">还没有跑过样本外验收。点右上角「运行样本外验收」，约 15～60 秒。</div>
         <div class="kpis" id="gtKpis"></div>
+        <div class="gt-evidence" id="gtEvid"></div>
         <div class="gt-checks" id="gtChecks"></div>
         <div class="gt-warn" id="gtWarns"></div>
       </div>
@@ -712,7 +725,9 @@
         <div class="scr-table-wrap"><table id="gtExp"><tbody><tr><td class="hint">正在读取…</td></tr></tbody></table></div>
       </div>
     
-      <details class="vfy-fold" id="vfySens">
+        </div><!-- /② 样本外 -->
+
+    <details class="vfy-fold" id="vfySens">
         <summary><b>③ 参数敏感度：双均线网格</b><span>对<b>当前标的</b>扫快慢线组合，与上面的模型打分无关</span></summary>
       <div class="card">
         <p class="cap">对<b>当前标的</b>遍历快 / 慢线组合，按<span class="term" data-term="sharpe">夏普</span>找稳健区间，单次最多 120 组。</p>

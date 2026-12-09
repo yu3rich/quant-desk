@@ -1940,7 +1940,7 @@ function scanCtxPaint() {
     "</b> · 区间 " + esc(start) + " ~ " + esc(end) +
     " · 固定用双均线（快 / 慢线），与上面的模型打分无关" +
     (st === "ma_cross" ? "，参数条的策略正好也是双均线。"
-      : "；参数条现在选的是别的策略，它不参与扫描 —— 要改标的或区间，改上面的参数条。");
+      : "；参数条现在选的是别的策略，它不参与扫描 —— 要改标的或区间，去「① 样本内」改参数条。");
 }
 
 async function runScan() {
@@ -5392,6 +5392,9 @@ async function screenDataset(btn) {
       : r.label_mode === "industry" ? "行业内超额标签" : "全市场超额标签";
     toast("训练集：" + r.rows + " 行 / " + r.cross_sections + " 期 / " + r.symbols + " 只 · " +
       "PIT 剔除 " + (r.pit_dropped || 0) + " 行 · " +
+      // 「查不到上市日的代码」必须报数：它们按未知放行，方向不可知。
+      // 只写「PIT 剔除 N 行」会让人以为当时在市这件事全都核对过了。
+      (r.pit_unknown ? "上市日未知 " + r.pit_unknown + " 只（按未知放行） · " : "") +
       (NEUTRAL_LABEL[r.neutral] || "—") + " · " + lm +
       (r.neutral_note ? "（" + r.neutral_note + "）" : ""), "ok");
     await screenStatus();
@@ -6671,7 +6674,7 @@ const ABOUT_DOC = [
       ] },
       { h: "验证" },
       { kv: [
-        ["策略验证", "一页三段：① 样本内（固定参数在历史上跑一遍，只能当乐观上限）② 样本外（逐年滚动重训，看扣完成本超额还在不在）③ 参数敏感度（双均线网格，默认折叠）。原来的「回测总览」「验收门槛」「参数扫描」三页已合并到这里 —— 分开时样本内的漂亮净值与样本外的坏消息分居两地，好数字和坏数字看不到一起。"],
+        ["策略验证", "一页两段 + 一个折叠区：① 样本内（固定参数在历史上跑一遍，只能当乐观上限）与 ② 样本外（逐年滚动重训，看扣完成本超额还在不在）做成顶部的两个分页标签，一次只显示一段 —— 两段都叫「超额」但口径完全不同，竖排时会被连着读成一个数；③ 参数敏感度（双均线网格，与模型打分无关，默认折叠）留在标签之外，切标签不会把它带走。原来的「回测总览」「验收门槛」「参数扫描」三页已合并到这里。"],
         ["因子体检", "单因子 IC/RankIC、分层收益、换手与相关性；判断某个因子是不是已经被榨干，再决定要不要加维度。"]
       ] },
       { h: "行情与数据" },
@@ -6931,6 +6934,22 @@ const ABOUT_DOC = [
         "K 线上的 ▲ 买入 / ▼ 卖出 标注的是**实际成交价**（T+1 开盘 + 滑点），不是信号日收盘价。",
         "模拟成交是策略推算的虚拟成交，含佣金 / 印花税 / 过户费，按 100 股整手，涨跌停无法成交时跳过。",
         "所有图表支持滚轮缩放与拖动。"
+      ] },
+      { h: "样本外验收（Gate A）怎么判" },
+      { p: "逐年滚动重训：每个窗口只用窗口之前的数据训练，训练标签的兑现日必须早于测试期起点（隔离带 = 持有期 + 2 个交易日），窗口之间不复用任何未来信息。六项条件同时成立才算过，**前端没有手动放行开关**。" },
+      { ul: [
+        "样本外 ≥ 250 个交易日；扣成本净超额 > 0（相对同池等权，不是相对指数）；IR ≥ 0.5。",
+        "窗口不翻转：≥ 60% 的窗口净超额为正（默认 5 个窗口，即至少 3 个）。",
+        "盈亏平衡滑点 ≥ 2 × 假设滑点（假设 5bp 时要求能扛 10bp）。",
+        "参数邻域不翻转：TopN × 持有期的 5 组邻域参数里 ≥ 75% 净超额为正。**曲面没算出来时这一项判不过，不是跳过** —— 少一项条件没人会去数，结论却看着完全正常。"
+      ] },
+      { h: "压线通过 vs 稳稳通过" },
+      { p: "六项都过但关键项贴着线（净超额 < 0.15%/期、IR < 0.6、正窗口 < 80%、盈亏平衡 < 2.5× 滑点、样本外 < 300 日、邻域 < 90%），结论写「边界通过」并列出贴的是哪几项，胶囊从绿色换成琥珀色。**条件一个字不放宽，但结论必须标出来** —— 否则「Gate A 通过」会被读成「模型很好」，而它可能只是刚好越过 0.5。" },
+      { h: "证据强度：两条 t 与 bootstrap 区间" },
+      { ul: [
+        "朴素 t 把每一期当独立观测，但持仓期重叠、窗口相邻，超额序列有正自相关，朴素 t 因此被高估。所以并列报一个 Newey-West（Bartlett 核）调整后的 t。注意只有自相关为正时 NW-t 才更小，白噪声下两者接近、偶尔 NW 更大 —— 判读看的是「两者差得多」，不是「NW 一定更小」。",
+        "净超额的 95% 区间用 bootstrap 百分位法（重采样 2000 次，种子写死，所以同一份数据每次跑出的区间一模一样）。每期超额分布右偏，正态近似的下界偏乐观。区间跨过 0 时，点估计为正也说明样本还分不清它和 0。",
+        "逐窗口明细把「3/5 个窗口为正」摊成每一窗的起止日期、期数、净超额与 IR，能直接看出是哪几窗翻的、翻了多少。"
       ] },
       { note: "参数扫描里最好看的那组，往往只是拟合了这段历史。样本外与滚动验证才是有效性的证据。" }
     ]
@@ -9057,14 +9076,16 @@ function gtIdle(st) {
     "）。点右上角「运行样本外验收」，约 15～60 秒。";
   const pill = $("#gtPill");
   if (pill) { pill.textContent = "未运行"; pill.className = "pill no"; }
-  ["#gtKpis", "#gtChecks", "#gtWarns"].forEach((s) => { const el = $(s); if (el) el.innerHTML = ""; });
+  ["#gtKpis", "#gtChecks", "#gtWarns", "#gtEvid"].forEach((s) => { const el = $(s); if (el) el.innerHTML = ""; });
 }
 function gtRender(res) {
   const g = res.gate || {}, m = (res.main && res.main.metrics) || {};
   const pill = $("#gtPill");
   if (pill) {
-    pill.textContent = g.pass ? "Gate A 通过" : "Gate A 未过";
-    pill.className = "pill " + (g.pass ? "yes" : "up");
+    // 压线通过必须和稳稳通过长得不一样：两者结论文字已经分开了，胶囊还写「通过」
+    // 的话，扫一眼只看到绿色胶囊的人会当成「模型很好」。
+    pill.textContent = g.pass ? (g.borderline ? "Gate A 压线通过" : "Gate A 通过") : "Gate A 未过";
+    pill.className = "pill " + (g.pass ? (g.borderline ? "todo" : "yes") : "up");
   }
   const v = $("#gtVerdict");
   if (v) {
@@ -9103,10 +9124,31 @@ function gtRender(res) {
   if (wn) {
     wn.innerHTML = (g.warns || []).map((w) => "<div>" + esc(w) + "</div>").join("");
   }
+  gtEvid(res, g, m);
   gtChart(res);
   gtWin(res);
   gtSurf(res);
   gtSeg(res);
+}
+/* 证据强度一行：t 值（含自相关调整后的）/ bootstrap 区间 / 通过项数 / 贴线项数。
+   这些不是业绩指标，是「这个业绩数字有多可信」，所以不进 KPI 卡 ——
+   进了卡就会被当成又一个「赚了多少」的数字读。 */
+function gtEvid(res, g, m) {
+  const el = $("#gtEvid");
+  if (!el) return;
+  const bits = [];
+  if (m.t != null) {
+    bits.push("t " + gtN(m.t, 2) +
+      (m.t_nw != null ? "（自相关调整后 " + gtN(m.t_nw, 2) + "）" : ""));
+  }
+  if (m.ci_lo != null && m.ci_hi != null) {
+    bits.push("95% bootstrap 区间 " + gtS(m.ci_lo, 3) + " ~ " + gtS(m.ci_hi, 3) + "%/期");
+  }
+  const ck = g.checks || [];
+  if (ck.length) bits.push("条件通过 " + ck.filter((c) => c.ok).length + "/" + ck.length);
+  const edges = g.border_edges || [];
+  if (edges.length) bits.push("贴线 " + edges.length + " 项");
+  el.innerHTML = bits.map((b) => "<span>" + esc(b) + "</span>").join("");
 }
 function gtChart(res) {
   const el = $("#gtChart");
@@ -9203,7 +9245,8 @@ function gtExpKey(r) {
   }
   if (r.kind === "dataset") {
     return gtN(m.rows, 0) + " 行 · " + gtN(m.cross_sections, 0) + " 期 · PIT 剔除 " +
-      gtN(m.pit_dropped, 0) + " 行";
+      gtN(m.pit_dropped, 0) + " 行" +
+      (m.pit_unknown ? " · 上市日未知 " + gtN(m.pit_unknown, 0) + " 只" : "");
   }
   return "RankIC " + gtN(m.rank_ic, 4) + " · Top20 超额 " + gtN(m.top20_excess, 3) + "%";
 }
@@ -9679,12 +9722,47 @@ function switchTab(name) {
   if (g) g.textContent = TAB_GROUPS[name] || "";
   closeDrawer();
   mountBtBar(name);
+  // 从导航进「策略验证」一律先落在「① 样本内」：导航点「策略验证」时地址栏会被
+  // 写成 #overview（见导航点击处），如果面板还停在上次的「② 样本外」，DOM 和地址栏
+  // 就对不上了 —— 刷新一下回到样本内，不刷新却停在样本外。想让链接直接落在样本外
+  // 就用标签切换时写出的 #gate。
+  if (name === "overview") vfyTab("in", { silent: true });
   // 回测参数条只在验证组出现，隐藏时把图表尺寸补回来
   setTimeout(() => resizeIn('[data-panel="' + name + '"]'), 30);
   ensureTabData(name);
   // 切页时顺手对一次待办（限频 60 秒）：数据链面板是每次进来重拉的，
   // 待办若一直吃页面加载时那份旧状态，就会出现「面板说需更新、待办里没有」。
   if (Date.now() - (SIDE_TODO.at || 0) > 60000) sideTodoLoad();
+}
+
+/* 策略验证的两段分页：① 样本内 / ② 样本外。
+   都在同一页里，左侧导航仍然只有一个「策略验证」—— 这两段不是两个功能，
+   是同一个问题的两个证据等级（固定参数回放 vs 逐年重训），所以不该各占一个页签，
+   但也不能竖排：竖排时读者要滚过七八张卡才看到样本外，很容易把两段的「超额」
+   当成同一套口径的数。 */
+const VFY = { tab: "in" };
+function vfyTab(which, opt) {
+  const w = which === "out" ? "out" : "in";
+  VFY.tab = w;
+  $$("[data-vfytab]").forEach((b) => {
+    const on = b.dataset.vfytab === w;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  $$("[data-vfypane]").forEach((p) => {
+    const on = p.dataset.vfypane === w;
+    p.classList.toggle("on", on);
+    p.hidden = !on;
+  });
+  // 隐藏容器里初始化的 ECharts 宽度是 0，切回来必须补一次 resize，
+  // 否则样本外净值曲线是一条贴左边的竖线（和折叠区那次是同一个坑）。
+  requestAnimationFrame(() => resizeIn('[data-vfypane="' + w + '"]'));
+  // 地址栏跟着走：切到样本外写 #gate（老书签就是这个），切回样本内写 #overview。
+  // 这样分享出去的链接能落在对的那一段，而不是永远落在样本内。
+  if (!(opt && opt.silent)) {
+    try { history.replaceState(null, "", "#" + (w === "out" ? "gate" : "overview")); }
+    catch (e) { /* file:// 下忽略 */ }
+  }
 }
 
 /* 回测参数条只有一个（输入框、参数、状态都在里面），总览页挂进左列当「运行设置」，
@@ -10631,6 +10709,10 @@ function bind() {
     twoStep(e.currentTarget, "确认清空缓存", clearCache);
   });
   $("#btnScan").addEventListener("click", runScan);
+  // 策略验证的两段分页（样本内 / 样本外）：切换只动显示，不重跑任何计算
+  $$("[data-vfytab]").forEach((b) => {
+    b.addEventListener("click", () => vfyTab(b.dataset.vfytab));
+  });
   // 参数敏感度是折叠区：收起时 #chartScan 的宽度是 0，ECharts 会画成一条线。
   // 展开后必须补一次 resize，并重画标的说明（参数条可能已经换过）。
   const sens = $("#vfySens");
@@ -10912,18 +10994,17 @@ async function init() {
   // #hub-sources 这种直链：进中枢并直接切到对应标签（数据源页要能单独分享/截图）
   // 老书签 #pool 指向已合并的页面：接到中枢的股票池标签，不让链接失效
   if (hashTab === "pool") { switchTab("hub"); hubTab("pool"); }
-  // 老书签 #gate / #scan 指向已合并进「策略验证」的两页：接到同一页，
-  // #gate 直接滚到样本外那一段、#scan 展开参数敏感度，不让链接「跳到页首却不知道看哪」。
+  // 老书签 #gate / #scan 指向已合并进「策略验证」的两页：#gate 落到「② 样本外」
+  // 那个分页标签上、#scan 展开参数敏感度，不让链接「跳到页首却不知道看哪」。
+  // silent：地址栏里已经是这个值了，别再写一遍（会多一次 replaceState）。
   if (hashTab === "gate" || hashTab === "scan") {
     switchTab("overview");
+    if (hashTab === "gate") vfyTab("out", { silent: true });
     setTimeout(() => {
       const fold = $("#vfySens");
-      if (hashTab === "scan") {
-        if (fold) fold.open = true;
-        if (fold) fold.scrollIntoView({ block: "start" });
-      } else {
-        const sec = $$(".vfy-sec")[1];
-        if (sec) sec.scrollIntoView({ block: "start" });
+      if (hashTab === "scan" && fold) {
+        fold.open = true;
+        fold.scrollIntoView({ block: "start" });
       }
     }, 120);
   }

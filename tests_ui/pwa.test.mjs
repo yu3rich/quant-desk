@@ -55,6 +55,8 @@ test("后端：默认只监听本机，--lan 才放开", () => {
   assert.match(py, /cfg\(\)\.get\("host"\) or "127\.0\.0\.1"/, "默认回落本机");
   assert.match(py, /add_type\("application\/manifest\+json", "\.webmanifest"\)/,
     ".webmanifest 要显式登记 MIME，否则 Chrome 忽略 manifest");
-  // 打包已下线（exe 不再维护），入口只剩 app.py，--lan 由它自己解析
-  assert.match(py, /bind_host\("--lan" in sys\.argv\)/, "启动参数 --lan 要能放开监听");
+  // 打包已下线（exe 不再维护），入口只剩 app.py。--lan 现在经 parse_argv 解析成
+  // args["lan"] 再交给 bind_host —— 不再直接读 sys.argv，因为同一个解析器还要
+  // 取 --token（局域网模式没有口令就等于整个网段随便看）。
+  assert.match(py, /bind_host\(args\["lan"\]\)/, "启动参数 --lan 要能放开监听");
 });
