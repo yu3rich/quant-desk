@@ -943,11 +943,19 @@ def pit_pool(limit: int = 0, include_delisted: bool = True) -> list[str]:
 
     退市股必须优先保留而不是跟着抽样：limit=300 时等间隔抽样几乎必然把几十只退市票
     全部漏掉，as-of 过滤就白做了。所以先给退市票占位，剩余名额再给在市股票抽样。
+
+    被剔除的代码分两类，都要写进 LAST_POOL 让界面能说清：市别无法识别的
+    （B 股 200/900 开头等，模型不覆盖 A 股以外），以及名单读取失败时无法
+    判断退市的那一批 —— 后者以前被 `except Exception: dead = []` 吞掉，
+    表现是「退市股不再优先保留、抽样时被挤掉」，页面完全正常。
     """
     import store
     import universe
     cached = sorted(store.cached_codes())
+    other = [c for c in cached if universe.market_of(c) == "其他"]
     codes = [c for c in cached if universe.market_of(c) != "其他"]
+    LAST_POOL.update({"cached": len(cached), "excluded_market": other,
+                      "delisted": 0, "error": ""})
     if not include_delisted:
         return _sample_even(codes, int(limit) if limit else 0)
     try:
@@ -955,8 +963,10 @@ def pit_pool(limit: int = 0, include_delisted: bool = True) -> list[str]:
         # 只认明确标注 status=0 的退市股。名单里查不到（北交所等 baostock 不覆盖）
         # 的代码必须按「在市」处理，否则会被当成退市票优先塞进池子。
         dead = [c for c in codes if str(listing.info(c).get("status") or "") == "0"]
-    except Exception:
+    except Exception as e:                            # noqa: BLE001
+        LAST_POOL["error"] = "退市名单读取失败：%s" % str(e)[:160]
         dead = []
+    LAST_POOL["delisted"] = len(dead)
     if not dead:
         return _sample_even(codes, int(limit) if limit else 0)
     live = [c for c in codes if c not in set(dead)]
@@ -966,27 +976,81 @@ def pit_pool(limit: int = 0, include_delisted: bool = True) -> list[str]:
     return sorted(picked)
 
 
-def pit_filter(ds: pd.DataFrame) -> pd.DataFrame:
+# 上一次 PIT 过滤的自证信息。为什么要有这个：过滤函数原来对「名单里查不到的代码」
+# 一律放行，而且查名单本身失败时整个过滤变成空操作 —— 两种情况下页面上的数字
+# 完全正常，只是「当时在市」这条防线悄悄没了。D1 要求「缺失即拒绝 + 告警」，
+# 但直接拒绝会整段抹掉 354 只北交所（baostock 不覆盖 920xxx，实测 5653 只缓存里
+# 有 354 只查不到上市日），训练集反而更差。折中是：默认仍放行，但**必须把
+# 「放行了多少、是哪几只、名单是不是根本没读到」写进 LAST_PIT 并带到界面**，
+# 严格调用方（训练集构造的 strict 模式、测试）可以要求直接抛错。
+LAST_PIT: dict = {"codes": 0, "unknown": [], "unknown_rows": 0,
+                  "dropped_rows": 0, "error": "", "mode": "keep"}
+# pit_pool 的自证：缓存了多少只、因为市别无法识别剔掉哪些、认出多少只退市股、
+# 名单读取有没有失败。三者任一异常都会让「PIT 池」悄悄退化成「当前池」。
+LAST_POOL: dict = {"cached": 0, "excluded_market": [], "delisted": 0, "error": ""}
+
+
+def pit_filter(ds: pd.DataFrame, on_unknown: str = "keep") -> pd.DataFrame:
     """按上市/退市区间剔除「当时还不在市 / 已经退市」的行。
 
-    日期用 ISO 字符串比较（与 listing 口径一致）。名单里查不到 ipo/out 的代码
-    一律放行 —— 未知不误杀，否则北交所与新股会被整段抹掉。
+    日期用 ISO 字符串比较（与 listing 口径一致）。
+
+    on_unknown 决定「名单里查不到上市/退市日」的代码怎么处理：
+      keep  —— 放行（默认）。北交所 920xxx、部分新股 baostock 不给上市日，
+               一律拒绝会把它们整段抹掉，训练集更差且偏差方向不可知。
+      drop  —— 剔除这些代码的行（保守：宁可少样本，不留「当时是否在市未知」的样本）。
+      raise —— 直接抛 ValueError（测试与严格调用方用）。
+
+    无论哪种模式，结果都写进 LAST_PIT，界面必须能说清「放行了多少只」。
     """
+    mode = str(on_unknown or "keep").lower()
+    if mode not in ("keep", "drop", "raise"):
+        raise ValueError("on_unknown 只能是 keep / drop / raise，收到 %r" % on_unknown)
+    LAST_PIT.update({"codes": 0, "unknown": [], "unknown_rows": 0,
+                     "dropped_rows": 0, "error": "", "mode": mode})
     if ds is None or ds.empty:
         return ds
     try:
         import listing
         w = listing.windows(list(ds["code"].astype(str).unique()))
-    except Exception:
+    except Exception as e:                            # noqa: BLE001
+        # 名单读不到 = 「当时在市」这条防线整个失效。以前这里是 `return ds`，
+        # 于是回放照跑、数字照出，只是幸存者偏差回来了 —— 看不出任何异常。
+        LAST_PIT["error"] = "上市名单读取失败：%s" % str(e)[:160]
+        if mode == "raise":
+            raise
         return ds
+    codes = list(ds["code"].astype(str).unique())
+    known = {c for c in codes if (w.get(c) or ("", ""))[0] or (w.get(c) or ("", ""))[1]}
+    unknown = sorted(c for c in codes if c not in known)
+    LAST_PIT["codes"] = len(codes)
+    LAST_PIT["unknown"] = unknown
+    dropped = 0
+    if unknown:
+        hit = ds["code"].astype(str).isin(set(unknown))
+        LAST_PIT["unknown_rows"] = int(hit.sum())
+        if mode == "raise":
+            raise ValueError(
+                "PIT 过滤：%d 只代码在上市名单里查不到上市/退市日（%s%s），"
+                "无法判断样本当日是否在市。拒绝放行。" %
+                (len(unknown), "、".join(unknown[:8]), " 等" if len(unknown) > 8 else ""))
+        if mode == "drop":
+            dropped = int(hit.sum())
+            ds = ds[~hit]
+            if ds.empty:
+                LAST_PIT["dropped_rows"] = dropped
+                return ds
     if not w:
+        LAST_PIT["error"] = "上市名单为空（listing.csv 没同步过？）"
         return ds
     ipo = ds["code"].astype(str).map({c: (v or ("", ""))[0] for c, v in w.items()})
     out = ds["code"].astype(str).map({c: (v or ("", ""))[1] for c, v in w.items()})
     day = ds["date"].astype(str).str.slice(0, 10)
     ok = (ipo.isna() | (ipo == "") | (day >= ipo)) & \
          (out.isna() | (out == "") | (day < out))
-    return ds[ok.fillna(True)]
+    kept = ds[ok.fillna(True)]
+    LAST_PIT["dropped_rows"] = dropped + int(len(ds) - len(kept))
+    return kept
 
 
 def resolve_scope(scope: str, limit: int = 0) -> list[str]:
@@ -1400,10 +1464,14 @@ def build_dataset(start: str = "20220101", end: str | None = None,
     # 「活到今天的股票长什么样」。退市股行情由 listing.prewarm_delisted() 补，
     # 没补到的代码按「未知放行」处理，不误杀。
     pit_dropped = 0
+    pit_unknown: list[str] = []
+    pit_error = ""
     if scope == "pit":
         before = len(ds)
         ds = pit_filter(ds).reset_index(drop=True)
         pit_dropped = int(before - len(ds))
+        pit_unknown = list(LAST_PIT.get("unknown") or [])
+        pit_error = str(LAST_PIT.get("error") or "")
 
     # 行业归属（当前映射回填历史，属近似；分类变动本身是低频事件）
     try:
@@ -1495,6 +1563,8 @@ def build_dataset(start: str = "20220101", end: str | None = None,
     meta = {"ok": True, "generated": _now_iso(), "start": start, "end": end,
             "horizon": horizon, "step": step, "scope": scope,
             "pit": scope == "pit", "pit_dropped": pit_dropped,
+            "pit_unknown": len(pit_unknown), "pit_unknown_codes": pit_unknown[:20],
+            "pit_error": pit_error,
             "max_symbols": int(max_symbols or 0),
             "symbols": len(records), "rows": int(len(ds)),
             "cross_sections": int(len(cross)),
@@ -1516,6 +1586,10 @@ def build_dataset(start: str = "20220101", end: str | None = None,
             "note": ("训练池按上市/退市区间做过 PIT 过滤（scope=pit，剔除 %d 行不在市样本）。"
                      % pit_dropped if scope == "pit" else
                      "训练池用当前名单（scope=%s），含幸存者偏差，仅用于对照。" % scope)
+                    + ("其中 %d 只代码在上市名单里查不到上市/退市日，按「未知放行」处理 ——"
+                       "这些样本「当时是否在市」无法核对，方向不可知。" % len(pit_unknown)
+                       if pit_unknown else "")
+                    + (pit_error + "。" if pit_error else "")
                     + "标签使用未来数据仅用于训练；推理快照不含任何未来信息。"
                     + "行业归属用当前映射回填，属近似（P1-2 未修）。"
                     + (neutral_note + "。" if neutral_note else "")}

@@ -314,12 +314,18 @@ SYSTEM = ("你是 A 股量化研究助手。只依据用户给出的横截面因
           "\"reason\":\"【一句话】…【凭什么】…【看错】…\"}]}")
 
 
+# 出参白名单：发给模型的候选字段**只能是**这些。
+# 白名单而不是黑名单 —— 漏一项白名单的后果是「少发一个因子」（重排依据变少，
+# 看得出来）；漏一项黑名单的后果是「持仓数量 / 资金账号被发出去」（没人会发现）。
+# 测试 tests_ai_payload.py 会往候选里塞 qty/cost/account 等字段，断言它们不出门。
+SLIM_KEYS = ("code", "name", "score", "base_score", "pct", "pe_ttm", "pb",
+             "mom5", "mom20", "mom60", "vol20", "vol_ratio", "rsi14",
+             "ma_dev", "macd_hist", "dd20", "industry")
+
+
 def _slim(r: dict) -> dict:
-    keys = ("code", "name", "score", "base_score", "pct", "pe_ttm", "pb",
-            "mom5", "mom20", "mom60", "vol20", "vol_ratio", "rsi14",
-            "ma_dev", "macd_hist", "dd20", "industry")
     return {k: (round(float(r[k]), 3) if isinstance(r.get(k), (int, float)) else r.get(k))
-            for k in keys if r.get(k) is not None}
+            for k in SLIM_KEYS if r.get(k) is not None}
 
 
 def _parse_items(text: str) -> tuple[list[dict], str]:
