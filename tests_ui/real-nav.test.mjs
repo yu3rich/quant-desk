@@ -48,8 +48,12 @@ test("导航分组：选股 / 验证 / 行情与数据 / 实盘 / 关于系统",
     assert.deepEqual(groups.map((g) => g.label),
       ["选股", "验证", "行情与数据", "实盘", "关于系统"]);
     assert.deepEqual(groups[0].tabs, ["screen", "stock", "picks"]);
-    assert.deepEqual(groups[1].tabs, ["gate", "overview", "scan", "factors"],
-      "验收门槛属于验证组，且排在最前：它是后面所有验证的前置开关");
+    // 验证组从 4 页收敛到 2 页：回测总览 + 验收门槛 + 参数扫描三页回答的是同一个
+    // 问题「这套打分能不能用」，只是一个 in-sample、一个 out-of-sample、
+    // 一个换参数看敏感度，合成「策略验证」分三段。因子体检不并 ——
+    // 它评的是单个因子「还能不能用」，与「策略能不能用」是两个决策。
+    assert.deepEqual(groups[1].tabs, ["overview", "factors"],
+      "策略验证（原总览 + 验收门槛 + 参数扫描）在前，因子体检在后");
     assert.deepEqual(groups[2].tabs, ["kline", "etf", "fut", "zt", "ind"],
       "看盘/ETF/期货/涨停/行业归一组；股票池与数据中枢已合并并移出本组");
     // 合并后的「数据与系统」是系统自身的数据与运行状态，不是选股工具，
@@ -62,6 +66,35 @@ test("导航分组：选股 / 验证 / 行情与数据 / 实盘 / 关于系统",
           "TAB_GROUPS[" + t + "] 应与 DOM 分组一致");
       }
     }
+  } finally {
+    close(ctx);
+  }
+});
+
+test("页面地图的页数、页名与实际导航一致", () => {
+  const ctx = makePage();
+  try {
+    const { doc, window } = ctx;
+    const tabs = [...new Set([...doc.querySelectorAll("[data-tab]")]
+      .map((e) => e.dataset.tab))];
+    const titles = window.eval("TAB_TITLES");
+    for (const t of tabs) assert.ok(titles[t], "TAB_TITLES 缺 " + t);
+    for (const t of tabs) {
+      assert.ok(doc.querySelector('.panel[data-panel="' + t + '"]'),
+        "页签 " + t + " 没有对应面板");
+    }
+
+    // 关于页是「唯一完整说明」，它说几页就得是几页。
+    // 这行数字以前靠人肉核对：合并掉 gate/scan 之后正文改了、地图还写着 18 页，
+    // 页面照样能跑，只是说明在撒谎。
+    const about = window.eval("ABOUT_DOC");
+    const map = about.find((x) => x.id === "map");
+    assert.ok(map, "关于里应有页面地图");
+    assert.equal(map.tag, tabs.length + " 页", "地图标题的页数应与导航一致");
+    let listed = 0;
+    for (const b of map.blocks) if (b.kv) listed += b.kv.length;
+    assert.equal(listed, tabs.length,
+      "地图列出的页数应与导航一致（多列一页等于告诉用户有不存在的页面）");
   } finally {
     close(ctx);
   }

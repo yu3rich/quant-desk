@@ -1923,9 +1923,10 @@ function mkDrawCandle(r, c) {
   }, true);
 }
 
-/* ---------------- scan ---------------- */
-/* 扫描页本身没有标的/区间输入：它们来自「回测总览」的参数条。
-   不写清楚，用户会以为两页重复；这里把当前口径显式摊开。 */
+/* ---------------- 参数敏感度（原「参数扫描」页，已并入策略验证的折叠区） ---------------- */
+/* 这块本身没有标的/区间输入：它们来自同页上方的回测参数条。
+   它是「单只标的 + 双均线」的网格，与上面的模型打分无关 —— 这一点必须显式写出来，
+   否则读者会把它和「参数曲面」（模型 TopN × 持有期）当成同一件事。 */
 function scanCtxPaint() {
   const el = $("#scanCtx");
   if (!el) return;
@@ -1937,9 +1938,9 @@ function scanCtxPaint() {
   const name = (POOL.items || []).filter((x) => x.code === code).map((x) => x.name)[0] || "";
   el.innerHTML = "当前标的 <b>" + esc(code) + (name ? " " + esc(name) : "") +
     "</b> · 区间 " + esc(start) + " ~ " + esc(end) +
-    " · 扫描固定用双均线（快 / 慢线）" +
-    (st === "ma_cross" ? "，与总览一致。"
-      : "；总览选的策略不参与扫描，改标的与区间请到「回测总览」。");
+    " · 固定用双均线（快 / 慢线），与上面的模型打分无关" +
+    (st === "ma_cross" ? "，参数条的策略正好也是双均线。"
+      : "；参数条现在选的是别的策略，它不参与扫描 —— 要改标的或区间，改上面的参数条。");
 }
 
 async function runScan() {
@@ -1997,10 +1998,12 @@ function renderScan(r) {
     $("#strategy").value = "ma_cross"; renderParams();
     const fi = $('#paramBox input[data-k="fast"]'), si = $('#paramBox input[data-k="slow"]');
     if (fi) fi.value = f; if (si) si.value = s;
-    switchTab("overview");
+    // 合并成同一页后不再切页：参数已回填，把视线带回样本内那一段的参数条
+    const top = $("#ovSide");
+    if (top) top.scrollIntoView({ behavior: "smooth", block: "start" });
     toast("已回填 快线 " + f + " / 慢线 " + s + "，点「运行回测」查看结果");
   });
-  resizeIn('[data-panel="scan"]');
+  resizeIn('[data-panel="overview"]');
 }
 
 /* 旧的「股票池因子打分」页已移除：与选股工作台的 16 因子基准分重复，
@@ -6657,10 +6660,10 @@ const ABOUT_DOC = [
     ]
   },
   {
-    id: "map", title: "页面地图", tag: "18 页",
+    id: "map", title: "页面地图", tag: "15 页",
     blocks: [
       { p: "左侧导航按用途分五组，每页只做一件事。下面的顺序就是推荐的使用顺序。" },
-      { h: "研究" },
+      { h: "选股" },
       { kv: [
         ["选股工作台", "候选范围 + 参数 → 24 因子 → 模型打分 → 漏斗 → 行业上限 → 候选榜。上方三栏是本期候选与参数、行业分布、T+N 后验；下方左侧候选榜、右侧空头辩护。"],
         ["选股记录", "每期候选按 as_of 存档，可回看当时的分、因子与 LLM 理由；附 60 期归因，看历史上选出来的票后来怎么走。"],
@@ -6668,17 +6671,15 @@ const ABOUT_DOC = [
       ] },
       { h: "验证" },
       { kv: [
-        ["回测总览", "T 日收盘信号、T+1 开盘成交，含佣金/印花税/过户费/滑点/涨跌停/整手；给净值、回撤、胜率、盈亏比与分年度表现。"],
+        ["策略验证", "一页三段：① 样本内（固定参数在历史上跑一遍，只能当乐观上限）② 样本外（逐年滚动重训，看扣完成本超额还在不在）③ 参数敏感度（双均线网格，默认折叠）。原来的「回测总览」「验收门槛」「参数扫描」三页已合并到这里 —— 分开时样本内的漂亮净值与样本外的坏消息分居两地，好数字和坏数字看不到一起。"],
+        ["因子体检", "单因子 IC/RankIC、分层收益、换手与相关性；判断某个因子是不是已经被榨干，再决定要不要加维度。"]
+      ] },
+      { h: "行情与数据" },
+      { kv: [
         ["行情走势", "单只标的的 K 线与指标叠加，用来核对信号位置，不做预测；下半是当天的资金面与资讯。"],
         ["ETF 资金流向", "30 只 ETF 的规模、成交、换手、主动买卖差、折溢价与申赎净流入，分宽基/行业/跨境/商品四组；回答「钱在申购还是赎回」。"],
         ["期货主力", "35 个品种的沉淀资金、持仓变化、资金净流入与近 5 日，分七个板块；回答「钱在哪个品种里加仓」。"],
         ["涨停板", "当日涨停池、连板梯队、封板率与晋级率、板块效应与炸板；按情绪四阶段判断「今天该不该出手」。1~3 日视角，不进选股打分。"],
-        ["因子体检", "单因子 IC/RankIC、分层收益、换手与相关性；判断某个因子是不是已经被榨干，再决定要不要加维度。"],
-        ["参数扫描", "对 TopN、持有期、行业上限等做网格，输出参数敏感度，避免只看一组「最好看」的参数。"]
-      ] },
-      { h: "数据" },
-      { kv: [
-        ["数据与系统", "10 个标签：数据链、股票池与行情、我的股票池、选股与训练、回测默认、数据源、实盘账户、AI 服务、更新记录、运行日志。所有刷新、训练、同步、查名单、补行情的入口都在这里 —— 原来的「数据与系统」与「股票池与行情」两页已合并，它们本来就有一半在说同一件事（名单、覆盖率、补全进度）。"],
         ["行业与强度", "申万一级 / 证监会行业归属，行业成员与强度排名；行业缺失的票在选股里会被单独统计。"]
       ] },
       { h: "实盘" },
@@ -6688,6 +6689,7 @@ const ABOUT_DOC = [
       ] },
       { h: "关于系统" },
       { kv: [
+        ["数据与系统", "10 个标签：数据链、股票池与行情、我的股票池、选股与训练、回测默认、数据源、实盘账户、AI 服务、更新记录、运行日志。所有刷新、训练、同步、查名单、补行情的入口都在这里 —— 原来的「数据中枢」与「股票池与行情」两页已合并，它们本来就有一半在说同一件事（名单、覆盖率、补全进度）。"],
         ["术语表", "全部术语与口径，按分类分组、可搜索；正文里带虚下划线的词也能悬停直接看。"],
         ["关于", "就是当前这一页：完整使用说明、常见问题与边界。"]
       ] }
@@ -9588,8 +9590,7 @@ async function pkArchiveLoad(batch) {
 
 const TAB_TITLES = {
   screen: "选股工作台", stock: "单股分析", picks: "选股记录",
-  gate: "验收门槛",
-  overview: "回测总览", kline: "行情走势", factors: "因子体检", scan: "参数扫描",
+  overview: "策略验证", kline: "行情走势", factors: "因子体检",
   hub: "数据与系统", ind: "行业与强度",
   etf: "ETF 资金流向", fut: "期货主力", zt: "涨停板",
   real: "实盘复盘", journal: "复盘日记",
@@ -9597,7 +9598,7 @@ const TAB_TITLES = {
 };
 const TAB_GROUPS = {
   screen: "选股", stock: "选股", picks: "选股",
-  gate: "验证", overview: "验证", factors: "验证", scan: "验证",
+  overview: "验证", factors: "验证",
   kline: "行情与数据", ind: "行情与数据",
   etf: "行情与数据", fut: "行情与数据", zt: "行情与数据",
   real: "实盘", journal: "实盘",
@@ -9606,11 +9607,13 @@ const TAB_GROUPS = {
 /* 分组键：决定顶栏状态标签与回测参数条是否出现。
    行情走势归在「行情与数据」组（原来挂在「验证」下，但它只是看盘，不依赖回测参数），
    所以单独给 market 键，不弹参数条。
-   验收门槛给独立的 gate 键：它在「验证」组里，但用的是自己的训练/测试窗口参数，
-   不该弹回测参数条（代码/策略/区间那一条与它无关）。 */
+   「策略验证」用 verify 键：样本内那一段就要那条参数条（代码/策略/区间）。
+   它原来是两个键 —— 回测总览 verify、验收门槛 gate（gate 不弹参数条）。
+   两页合并后同属一页，只能留一个键；取 verify，因为样本内那段离了参数条就动不了，
+   而样本外那几张卡用的是自己的训练/测试窗口参数，参数条对它无害（只是用不上）。 */
 const TAB_GROUP_KEY = {
   screen: "screen", stock: "screen", picks: "picks",
-  gate: "gate", overview: "verify", kline: "market", factors: "data", scan: "verify",
+  overview: "verify", kline: "market", factors: "data",
   hub: "data", ind: "data", real: "real", journal: "real",
   etf: "market", fut: "market", zt: "market",
   terms: "other", about: "other"
@@ -9629,8 +9632,8 @@ function ensureTabData(name) {
     setTimeout(pkAttrAuto, 600);
   }
   if (name === "factors" && !FC.data) fcLoad();
-  // 验收门槛：进页面读「上一次结果 + 是否正在跑」，不自动重跑（一次要重训 5 个窗口）
-  if (name === "gate") gtLoad();
+  // 样本外那一段：进页面读「上一次结果 + 是否正在跑」，不自动重跑（一次要重训 5 个窗口）
+  if (name === "overview") gtLoad();
   if (name === "kline") {
     // 行情页独立取数：默认跟随回测标的，用户手动输入过就尊重用户的选择
     if (!MK.code || !MK.manual) MK.code = mkCode(($("#code").value || "")) || MK.code || "600000";
@@ -9647,11 +9650,12 @@ function ensureTabData(name) {
   if (name === "zt") ztLoad(false);
   if (name === "overview") {
     // 参数一字未改就直接复用上一次结果，不再每次切页都重跑。
-    // 扫描页只要热力图，不需要完整回测（K 线/月度/成交明细都在总览），
-    // 所以这里不再把 scan 一起算进来 —— 少跑一次全量回测。
+    // 参数敏感度（原参数扫描页）只是热力图，不需要完整回测，所以不在这里一起算。
     if (!S.last || S.fp !== btFingerprint()) runBacktest();
+    // 折叠区的标的/区间说明跟着参数条走：不开折叠也要先画一次，
+    // 否则用户展开时看到的是上一次的标的，而参数条可能已经换了。
+    scanCtxPaint();
   }
-  if (name === "scan") scanCtxPaint();
   // 实盘账本会随每次同步/历史拉取变化，进页面就重读；单次 30~80ms，不值得做失效判断
   if (name === "real") rtLoad();
   if (name === "journal") jnLoad();
@@ -10627,6 +10631,16 @@ function bind() {
     twoStep(e.currentTarget, "确认清空缓存", clearCache);
   });
   $("#btnScan").addEventListener("click", runScan);
+  // 参数敏感度是折叠区：收起时 #chartScan 的宽度是 0，ECharts 会画成一条线。
+  // 展开后必须补一次 resize，并重画标的说明（参数条可能已经换过）。
+  const sens = $("#vfySens");
+  if (sens) sens.addEventListener("toggle", () => {
+    if (!sens.open) return;
+    scanCtxPaint();
+    requestAnimationFrame(() => {
+      if (S.charts.chartScan) { try { S.charts.chartScan.resize(); } catch (e) {} }
+    });
+  });
   $("#btnExport").addEventListener("click", exportTrades);
   $("#linkPool").addEventListener("click", (e) => { e.preventDefault(); goHub("mine"); });
   $("#btnPoolAdd").addEventListener("click", poolAdd);
@@ -10898,6 +10912,21 @@ async function init() {
   // #hub-sources 这种直链：进中枢并直接切到对应标签（数据源页要能单独分享/截图）
   // 老书签 #pool 指向已合并的页面：接到中枢的股票池标签，不让链接失效
   if (hashTab === "pool") { switchTab("hub"); hubTab("pool"); }
+  // 老书签 #gate / #scan 指向已合并进「策略验证」的两页：接到同一页，
+  // #gate 直接滚到样本外那一段、#scan 展开参数敏感度，不让链接「跳到页首却不知道看哪」。
+  if (hashTab === "gate" || hashTab === "scan") {
+    switchTab("overview");
+    setTimeout(() => {
+      const fold = $("#vfySens");
+      if (hashTab === "scan") {
+        if (fold) fold.open = true;
+        if (fold) fold.scrollIntoView({ block: "start" });
+      } else {
+        const sec = $$(".vfy-sec")[1];
+        if (sec) sec.scrollIntoView({ block: "start" });
+      }
+    }, 120);
+  }
   const hubDeep = /^hub-(chain|pool|mine|screen|backtest|sources|real|ai|logs)$/.exec(hashTab);
   if (hubDeep) { switchTab("hub"); hubTab(hubDeep[1]); }
 

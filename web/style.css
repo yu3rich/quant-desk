@@ -535,6 +535,23 @@ details.mini[open] > summary::before{content:"▾ "}
 .ptab-panel.on{display:block}
 
 /* ---------- 图表 / KPI / 表格 ---------- */
+/* 策略验证页的三段分隔（样本内 / 样本外 / 参数敏感度）。
+   原来这是三页，合并后靠这三条分隔把「固定参数跑一遍」和「逐年重训」分开 ——
+   不分段的话，读者会把两段数当成同一套口径的数混着看。 */
+.vfy-sec{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;
+  margin:24px 0 8px;padding-top:16px;border-top:1px solid var(--stroke)}
+.vfy-sec:first-child{margin-top:0;padding-top:0;border-top:0}
+.vfy-sec b{font-size:var(--fs-4);color:var(--ink)}
+.vfy-sec span{font-size:var(--fs-2);color:var(--ink3)}
+.vfy-fold{margin:24px 0 0;padding-top:16px;border-top:1px solid var(--stroke)}
+.vfy-fold>summary{list-style:none;cursor:pointer;display:flex;align-items:baseline;
+  gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.vfy-fold>summary::-webkit-details-marker{display:none}
+.vfy-fold>summary::before{content:"▸";color:var(--blue);font-size:var(--fs-2)}
+.vfy-fold[open]>summary::before{content:"▾"}
+.vfy-fold>summary b{font-size:var(--fs-4);color:var(--ink)}
+.vfy-fold>summary span{font-size:var(--fs-2);color:var(--ink3)}
+
 /* 回测总览顶部：左边一列「运行设置」，右边紧凑指标卡 + 净值曲线 */
 .ov-top{display:grid;grid-template-columns:minmax(274px,322px) minmax(0,1fr);
   gap:12px;align-items:stretch;margin-bottom:12px}
