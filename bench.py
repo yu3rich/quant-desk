@@ -31,6 +31,21 @@ RF = 0.02
 # 往返固定成本：佣金双边 0.05% + 卖出印花税 0.05%
 FIXED_COST = 0.001
 
+# 全收益指数：价格指数不含分红，而组合用的是后复权（含分红再投资）。
+# 两者直接相减，超额会被系统性高估，偏差量级就是股息率 —— 而且**看不出来**，
+# 因为两边都是一条平滑向上的净值线。
+#
+# 实测（2025-01-02 ~ 2026-11-27，1.9 年，本地 index_bars 与中证官网同日对比）：
+#   沪深300 价格指数 +6.35%，全收益 H00300 +11.72%，差 5.37pp ≈ 2.82pp/年。
+# 每 10 日一期、一年 25 期，摊到每期约 0.11pp —— 与 README 里「相对沪深300
+# 只有 +0.113%/期、IR 0.14」是同一个量级。换句话说，这个数在换口径后大概率
+# 归零甚至转负，所以在修好之前不该再对外引用。
+#
+# baostock 没有全收益代码，数据走中证官网（akshare 的 csindex 接口）。
+TR_INDEXES = [("csi.H00300", "沪深300全收益", "sh.000300"),
+              ("csi.H00905", "中证500全收益", "sh.000905"),
+              ("csi.H00852", "中证1000全收益", "sh.000852")]
+
 
 def sync(days: int = 1500) -> dict:
     """补齐三只宽基指数日线（只补尾部，重复日期覆盖）。
@@ -97,6 +112,79 @@ def daily_returns(code: str = "sh.000300", start: str = "", end: str = "") -> di
     s = series(code, start, end)
     return {s[i][0]: (s[i][1] / s[i - 1][1] - 1.0)
             for i in range(1, len(s)) if s[i - 1][1] > 0}
+
+
+# ---------------- 全收益基准（含分红再投资） ----------------
+def sync_tr(days: int = 1500) -> dict:
+    """补齐三只宽基的**全收益**指数。
+
+    为什么必须单独存一条：`sync()` 走 baostock、`adjustflag="3"`（指数不复权），
+    拿到的就是价格指数。价格指数不含分红，而组合收益来自后复权价（含分红），
+    两者相减得到的「超额」把股息算成了选股能力。
+
+    失败不抛异常：调用方拿到 ok=False 就退回价格指数口径，并在界面上写明
+    「价格指数口径，超额偏乐观」，而不是静默按老口径出数。
+    """
+    try:
+        import akshare as ak
+    except Exception as e:                     # noqa: BLE001 - 缺依赖要能降级
+        return {"ok": False, "error": "akshare 不可用：%s" % str(e)[:60]}
+    end = dt.date.today().strftime("%Y%m%d")
+    out: dict[str, dict] = {}
+    for tr_code, name, _px in TR_INDEXES:
+        last = store.index_last(tr_code)
+        start = (last.replace("-", "") if last
+                 else (dt.date.today() - dt.timedelta(days=int(days))).strftime("%Y%m%d"))
+        try:
+            d = ak.stock_zh_index_hist_csindex(
+                symbol=tr_code.split(".")[-1], start_date=start, end_date=end)
+        except Exception as e:                 # noqa: BLE001 - 单只失败不拖垮其余
+            out[tr_code] = {"ok": False, "name": name, "error": str(e)[:80]}
+            continue
+        rows: list[tuple[str, float]] = []
+        try:
+            for _, r in d.iterrows():
+                day = str(r["日期"])[:10]
+                c = float(r["收盘"])
+                if c > 0:
+                    rows.append((day, c))
+        except Exception as e:                 # noqa: BLE001 - 列名变了要明说
+            out[tr_code] = {"ok": False, "name": name,
+                            "error": "返回结构不符预期：%s" % str(e)[:60]}
+            continue
+        n = store.index_write(tr_code, rows) if rows else 0
+        out[tr_code] = {"ok": True, "name": name, "rows": n,
+                        "last": rows[-1][0] if rows else last}
+    return {"ok": True, "indexes": out}
+
+
+def tr_code_of(px_code: str) -> str:
+    """价格指数代码 → 对应的全收益代码；没有映射返回空串。"""
+    for tr, _name, px in TR_INDEXES:
+        if px == px_code:
+            return tr
+    return ""
+
+
+def tr_daily_returns(px_code: str = "sh.000300") -> dict:
+    """全收益指数的日收益。没同步过就返回空 dict —— 调用方据此整块跳过，
+    绝不允许拿价格指数顶替（那正是要修的问题本身）。"""
+    tr = tr_code_of(px_code)
+    return daily_returns(tr) if tr else {}
+
+
+def tr_ensure(days: int = 1500, max_age: int = 7) -> dict:
+    """全收益序列缺失或太旧才同步，避免每次评估都联网打中证官网。"""
+    last = store.index_last(TR_INDEXES[0][0])
+    if not last:
+        return sync_tr(days)
+    try:
+        age = (dt.date.today() - dt.date.fromisoformat(last[:10])).days
+    except Exception:                          # noqa: BLE001 - 脏数据当作过期
+        age = 9999
+    if age > max_age:
+        return sync_tr(days)
+    return {"ok": True, "skipped": True, "last": last}
 
 
 def _ann(rets, periods: int = TRADING_DAYS):

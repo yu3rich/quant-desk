@@ -6916,6 +6916,14 @@ const ABOUT_DOC = [
         "同时给三个对照：全市场等权、同行业中位数、以及「只买不选」的基准。",
         "看的是**超额**是否稳定，而不是某一期涨了多少。"
       ] },
+      { h: "基准口径：价格指数 vs 全收益" },
+      { ul: [
+        "组合收益来自**后复权**价，含分红再投资；而沪深300 默认取的是**价格指数**（`adjustflag=3`，指数不复权），不含分红。两者直接相减，股息会被算成选股能力 —— 而且看不出来，因为两边都是一条平滑向上的净值线。",
+        "实测 2025-01-02 ~ 2026-11-27（1.90 年）：沪深300 价格指数 +6.35%，全收益指数 H00300 +11.72%，差 5.37pp ≈ **2.82pp/年**。每 10 日一期、一年 25 期，摊到每期约 0.11pp —— 与「相对沪深300 +0.113%/期、IR 0.14」正好同量级，换句话说换口径后那个数大概率归零甚至转负。",
+        "所以「基准体检」与「样本外验收」都并列两个口径：价格指数（不含分红）与全收益指数（含分红再投资）。表里**标蓝的全收益那一行才是同口径**，图里两条基准线从有全收益数据那天起分叉，间距就是股息累积量。",
+        "盈亏平衡滑点也跟着缩水：同一策略在价格指数口径下能扛 44bp，换成全收益可能只扛 36bp。判断「成本能不能扛」要用后者。"
+      ] },
+      { note: "全收益序列走中证官网（akshare 的 csindex 接口，代码 H00300 / H00905 / H00852），**只回溯到 2023-08-27**。早于这一天的期次在图上留空、不填 0 —— 填 0 会让基准年化凭空变低，看起来像「换口径后基准自己走弱了」，那是数据缺口造的假象。" },
       { h: "买卖点与模拟成交" },
       { ul: [
         "K 线上的 ▲ 买入 / ▼ 卖出 标注的是**实际成交价**（T+1 开盘 + 滑点），不是信号日收盘价。",
@@ -7062,6 +7070,7 @@ const ABOUT_DOC = [
         ["板块角标", "名称前的单字：沪＝沪市主板、深＝深市主板、科＝科创板、创＝创业板、北＝北交所。口径与股票池的 `market_of()` 一致，悬停角标看全称。"],
         ["打分口径", "分数是横截面相对排序，不是买卖信号。基准分用因子方向加权 z-score；模型分是预测的未来 N 日超额收益（%）。"],
         ["后验口径", "历史每期重放，TopN 等权持有到第 N 个交易日，与全市场均值、同行业中位数比较；样本少时只报数。"],
+        ["基准口径", "组合含分红（后复权），所以对指数也必须用**全收益指数**才是同口径。价格指数不含分红，直接相减把股息算成选股能力，实测差 2~3pp/年。两个口径在基准体检与样本外验收里并列显示，标蓝那一行才是同口径。"],
         ["实盘口径", "已实现盈亏按 FIFO 配对；总收益与净入金分开（TWR），避免把转账当成收益。"]
       ] },
       { p: "**界面通用操作**：所有图表支持滚轮缩放与拖动；标题旁的 `?` 是这一块的完整说明；正文里带虚下划线的术语可悬停查看，术语表可搜索全部口径。" },
@@ -8817,6 +8826,37 @@ function pkBenchRender(r) {
     (cls || "") + '">' + v + '</div><div class="s">' + s + "</div></div>";
   const be = c.breakeven_bp == null ? "&gt;200bp"
     : (Number(c.breakeven_bp) <= 0 ? "已无超额" : N(c.breakeven_bp, 1) + "bp");
+  // 基准双口径对照。组合收益来自后复权价（含分红再投资），而 bench.sync 拉的
+  // 沪深300 是价格指数（adjustflag=3，不含分红）。两者相减，股息会被算成选股能力。
+  // 实测这一项约 2~3pp/年，而 README 里的「+0.113%/期」正好同量级 —— 也就是说
+  // 只给一个数、不管给哪个，都会被当成 alpha 引用。所以两个并排放。
+  const tr = (r.bench || {}).tr || {};
+  const mtr = r.metrics_tr;
+  const beI = (v) => (v == null ? "&gt;200bp"
+    : (Number(v) <= 0 ? "已无超额" : N(v, 1) + "bp"));
+  const calRow = (label, ann, exc, ir, bei, on) =>
+    "<tr" + (on ? ' class="is-actual"' : "") + "><td>" + label + '</td><td class="ta-r">' +
+    P(ann) + '</td><td class="ta-r ' + signCls(exc) + '">' + P(exc) +
+    '</td><td class="ta-r">' + N(ir) + '</td><td class="ta-r">' + bei + "</td></tr>";
+  const calTable = '<div class="scroll"><table class="pool-table fc-table"><thead><tr>' +
+    '<th>基准口径</th><th class="ta-r">沪深300 年化</th><th class="ta-r">净超额</th>' +
+    '<th class="ta-r">IR</th><th class="ta-r">盈亏平衡滑点</th></tr></thead><tbody>' +
+    calRow("价格指数（不含分红）", mi.bench_ann, mi.excess_ann, mi.ir,
+      beI(c.breakeven_bp_index), false) +
+    (mtr ? calRow("全收益指数（含分红）", mtr.bench_ann, mtr.excess_ann, mtr.ir,
+      beI(c.breakeven_bp_index_tr), true) : "") +
+    "</tbody></table></div>";
+  const calNote = mtr
+    ? '<p class="note" style="margin:8px 0 0">标蓝那一行是<b>同口径</b>：组合用后复权价、' +
+      "基准也用含分红再投资的指数。价格指数那一行不含分红，净超额会高估 " +
+      N(Math.abs(tr.diff_pp_ann || 0), 2) + "pp/年（这一段的实测股息），" +
+      "盈亏平衡滑点也跟着虚高 " +
+      N(Math.abs(Number(c.breakeven_bp_index || 0) - Number(c.breakeven_bp_index_tr || 0)), 1) +
+      "bp。" + (tr.from ? "全收益序列自 " + esc(tr.from) + " 起有数据。" : "") + "</p>"
+    : '<p class="note" style="margin:8px 0 0">全收益基准未同步（中证官网 ' +
+      esc(tr.code || "H00300") + " 没拉到），上面只有价格指数口径 —— " +
+      "它不含分红，净超额偏乐观约 0.11pp/期（≈2.8pp/年股息）。" +
+      "再点一次「计算体检」会自动重试同步（需要能访问中证官网）。</p>";
   box.className = "";
   box.innerHTML =
     '<div class="kpis">' +
@@ -8824,7 +8864,7 @@ function pkBenchRender(r) {
       kpi("信息比率", N(m.ir), "超额 / 跟踪误差", signCls(m.ir)) +
       kpi("超额回撤", N(m.excess_dd) + "%", "超额净值峰值回撤") +
       kpi("盈亏平衡滑点", be, "再高就没超额") +
-    "</div>" +
+    "</div>" + calTable + calNote +
     '<div id="pkBenchChart" class="chart mid"></div>' +
     '<div class="scroll"><table class="pool-table fc-table"><thead><tr><th>每期换手</th>' +
       [0, 5, 10, 20, 30].map((s) => '<th class="ta-r">滑点 ' + s + "bp</th>").join("") +
@@ -8848,9 +8888,27 @@ function pkBenchRender(r) {
 function pkBenchChart(r) {
   const el = $("#pkBenchChart");
   if (!el || !r.curve || !r.curve.length) return;
+  // 全收益基准线与价格指数**从同一天分叉**：分叉前留 null，不画。
+  // 两条线越拉越开的距离就是股息累积量，比任何文字都直观。
+  const hasTr = r.curve.some((x) => x.bench_tr != null);
+  const names = ["组合（扣成本）", "同池等权", "沪深300"];
+  const series = [
+    { name: "组合（扣成本）", type: "line", data: r.curve.map((x) => x.nav), showSymbol: false,
+      lineStyle: { width: 2, color: "#1c5fd8" } },
+    { name: "同池等权", type: "line", data: r.curve.map((x) => x.ew), showSymbol: false,
+      lineStyle: { width: 1.4, color: "#9aa5b4", type: "dashed" } },
+    { name: "沪深300", type: "line", data: r.curve.map((x) => x.bench), showSymbol: false,
+      lineStyle: { width: 1.2, color: "#c6cfdd" } }
+  ];
+  if (hasTr) {
+    names.push("沪深300（全收益）");
+    series.push({ name: "沪深300（全收益）", type: "line",
+      data: r.curve.map((x) => x.bench_tr), showSymbol: false,
+      lineStyle: { width: 1.2, color: "#b8790c" } });
+  }
   chart("pkBenchChart").setOption({
     tooltip: { trigger: "axis" },
-    legend: { data: ["组合（扣成本）", "同池等权", "沪深300"], top: 0, itemWidth: 14, itemHeight: 8,
+    legend: { data: names, top: 0, itemWidth: 14, itemHeight: 8,
       textStyle: { color: "#525c6b", fontSize: 11 } },
     grid: { left: 46, right: 16, top: 30, bottom: 24 },
     xAxis: { type: "category", data: r.curve.map((x) => x.date), boundaryGap: false,
@@ -8858,14 +8916,7 @@ function pkBenchChart(r) {
     yAxis: { type: "value", scale: true, name: "净值", nameTextStyle: { color: "#8a939f", fontSize: 10 },
       axisLabel: { color: "#8a939f", fontSize: 10 }, splitLine: { lineStyle: { color: "#eef1f5" } } },
     dataZoom: [{ type: "inside" }],
-    series: [
-      { name: "组合（扣成本）", type: "line", data: r.curve.map((x) => x.nav), showSymbol: false,
-        lineStyle: { width: 2, color: "#1c5fd8" } },
-      { name: "同池等权", type: "line", data: r.curve.map((x) => x.ew), showSymbol: false,
-        lineStyle: { width: 1.4, color: "#9aa5b4", type: "dashed" } },
-      { name: "沪深300", type: "line", data: r.curve.map((x) => x.bench), showSymbol: false,
-        lineStyle: { width: 1.2, color: "#c6cfdd" } }
-    ]
+    series: series
   }, true);
 }
 
@@ -9016,9 +9067,17 @@ function gtRender(res) {
   const v = $("#gtVerdict");
   if (v) {
     v.className = "gt-verdict " + (g.pass ? "ok" : "bad");
+    // 相对指数的净超额必须双口径并列：组合用后复权价（含分红），价格指数不含分红。
+    // 只写价格指数那个数，会被读成 alpha；而两个数的差正是股息被算成能力的部分。
+    const neI = m.net_excess_index, neT = m.net_excess_index_tr;
+    const calTxt = neI == null ? "" :
+      "　<span class=\"note\">相对沪深300 净超额：价格指数 " + gtS(neI, 3) + "%/期" +
+      (neT != null
+        ? "、全收益 " + gtS(neT, 3) + "%/期（同口径，含分红）"
+        : "（全收益基准未同步，此数偏乐观约 0.11pp/期）") + "</span>";
     v.innerHTML = "<b>" + esc(g.verdict || "") + "</b>　<span class=\"note\">跑于 " +
       esc(res.created || "—") + " · 耗时 " + gtN(res.elapsed, 1) + " 秒 · " +
-      esc((res.bench || {}).name || "") + "</span>";
+      esc((res.bench || {}).name || "") + "</span>" + calTxt;
   }
   gtParams(res);
   const kpi = (k, n, s, cls) => '<div class="kpi"><div class="k">' + k + '</div><div class="n ' +
@@ -9050,9 +9109,28 @@ function gtRender(res) {
 function gtChart(res) {
   const el = $("#gtChart");
   if (!el || !res.curve || !res.curve.length) return;
+  // 全收益基准与价格指数从同一天分叉（分叉前留 null 不画）。
+  // Gate A 判的是「同池选股能力」，但读者最容易把这图读成「跑赢指数」，
+  // 所以同口径那条线必须画出来 —— 两条线的间距就是股息。
+  const hasTr = res.curve.some((x) => x.bench_tr != null);
+  const names = ["组合（扣成本）", "同池等权", "沪深300"];
+  const series = [
+    { name: "组合（扣成本）", type: "line", data: res.curve.map((x) => x.nav), showSymbol: false,
+      lineStyle: { width: 2, color: "#1c5fd8" } },
+    { name: "同池等权", type: "line", data: res.curve.map((x) => x.ew), showSymbol: false,
+      lineStyle: { width: 1.4, color: "#9aa5b4", type: "dashed" } },
+    { name: "沪深300", type: "line", data: res.curve.map((x) => x.bench), showSymbol: false,
+      lineStyle: { width: 1.2, color: "#c6cfdd" } }
+  ];
+  if (hasTr) {
+    names.push("沪深300（全收益）");
+    series.push({ name: "沪深300（全收益）", type: "line",
+      data: res.curve.map((x) => x.bench_tr), showSymbol: false,
+      lineStyle: { width: 1.2, color: "#b8790c" } });
+  }
   chart("gtChart").setOption({
     tooltip: { trigger: "axis" },
-    legend: { data: ["组合（扣成本）", "同池等权", "沪深300"], top: 0, itemWidth: 14, itemHeight: 8,
+    legend: { data: names, top: 0, itemWidth: 14, itemHeight: 8,
       textStyle: { color: "#525c6b", fontSize: 11 } },
     grid: { left: 46, right: 16, top: 32, bottom: 24 },
     xAxis: { type: "category", data: res.curve.map((x) => x.date), boundaryGap: false,
@@ -9060,14 +9138,7 @@ function gtChart(res) {
     yAxis: { type: "value", scale: true, name: "净值", nameTextStyle: { color: "#8a939f", fontSize: 10 },
       axisLabel: { color: "#8a939f", fontSize: 10 }, splitLine: { lineStyle: { color: "#eef1f5" } } },
     dataZoom: [{ type: "inside" }],
-    series: [
-      { name: "组合（扣成本）", type: "line", data: res.curve.map((x) => x.nav), showSymbol: false,
-        lineStyle: { width: 2, color: "#1c5fd8" } },
-      { name: "同池等权", type: "line", data: res.curve.map((x) => x.ew), showSymbol: false,
-        lineStyle: { width: 1.4, color: "#9aa5b4", type: "dashed" } },
-      { name: "沪深300", type: "line", data: res.curve.map((x) => x.bench), showSymbol: false,
-        lineStyle: { width: 1.2, color: "#c6cfdd" } }
-    ]
+    series: series
   }, true);
 }
 function gtWin(res) {

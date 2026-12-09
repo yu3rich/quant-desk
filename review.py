@@ -578,9 +578,24 @@ def replay_curve(days: int = 120, step: int = 1, topn: int = 20, hold: int = 10,
     if not bret:
         return {"ok": False, "error": "指数基准缺失，且自动同步失败（检查网络或 baostock）"}
 
+    # 全收益基准：与组合的后复权收益同口径（两边都含分红再投资）。
+    # 价格指数不含分红，直接相减会把股息算成选股能力，偏差量级 2~3pp/年。
+    # 没同步过就返回空 dict，下面整块跳过 —— 绝不拿价格指数顶替，那正是要修的问题。
+    bret_tr = bench.tr_daily_returns(bcode)
+    if not bret_tr:
+        try:
+            bench.tr_ensure()
+            bret_tr = bench.tr_daily_returns(bcode)
+        except Exception:                      # noqa: BLE001 - 拉不到就不给，不抛
+            bret_tr = {}
+
     ds: list[str] = []
     rs: list[float] = []
     bs: list[float] = []
+    # 全收益基准按日对齐 bs，**缺日记 None 而不是跳过这一天**：
+    # 两个基准的样本天数一旦不同，两条净值曲线就没法在同一张图上比，
+    # 而「比一比差多少」正是这个字段存在的全部理由。
+    bs_tr: list[float | None] = []
     ts: list[float] = []
     ew: list[float] = []          # 同池等权：把「风格」从「选股」里剥出来
     prev: dict[str, float] = {}
@@ -612,6 +627,7 @@ def replay_curve(days: int = 120, step: int = 1, topn: int = 20, hold: int = 10,
         ds.append(d)
         rs.append(num / den)
         bs.append(float(b))
+        bs_tr.append(bret_tr.get(d))
         ts.append(turn)
         ew.append(float(np.mean(pool_rets)) if pool_rets else 0.0)
         prev = w
@@ -648,9 +664,28 @@ def replay_curve(days: int = 120, step: int = 1, topn: int = 20, hold: int = 10,
     nav = np.cumprod(1.0 + np.asarray(net, dtype=float))
     bnav = np.cumprod(1.0 + np.asarray(bs, dtype=float))
     enav = np.cumprod(1.0 + np.asarray(ew, dtype=float))
+
+    # 全收益基准只在它真正有数据的那段上算，**不在缺数据的日子填 0**。
+    # 中证官网的全收益序列只回溯到 2023-08-27，比本地 index_bars 短；
+    # 若把前面填成平的，年化会被系统性拉低，看起来像「换口径后基准变差了」——
+    # 那是数据缺口造成的假象，不是真实差异。
+    i_tr = next((i for i, x in enumerate(bs_tr) if x is not None), None)
+    tr_from = ds[i_tr] if i_tr is not None else None
+    tr_gap = sum(1 for x in bs_tr[i_tr:] if x is None) if i_tr is not None else 0
+    bnav_tr: list[float | None] = [None] * len(ds)
+    if i_tr is not None:
+        cur = float(bnav[i_tr - 1]) if i_tr > 0 else 1.0
+        for i in range(i_tr, len(ds)):
+            r = bs_tr[i]
+            if r is not None:
+                cur *= (1.0 + float(r))
+            bnav_tr[i] = cur
+
     curve = [{"date": d,
               "nav": round(float(nav[i]) * 100, 2),
               "bench": round(float(bnav[i]) * 100, 2),
+              "bench_tr": (round(bnav_tr[i] * 100, 2)
+                           if bnav_tr[i] is not None else None),
               "ew": round(float(enav[i]) * 100, 2),
               "excess": round(float(nav[i] / enav[i]) * 100, 2)}
              for i, d in enumerate(ds)]
@@ -660,6 +695,30 @@ def replay_curve(days: int = 120, step: int = 1, topn: int = 20, hold: int = 10,
     gross_ann = bench.annual(rs)
     bench_ann = (m.get("bench_ann") or 0.0) / 100.0
     ew_ann = (m_ew.get("bench_ann") or 0.0) / 100.0
+
+    # 同口径的对照：组合净收益（含分红）对全收益指数（含分红）。
+    # 这一段要么给出完整的一份指标，要么整块缺席 —— 不允许「有 bench_tr 字段
+    # 但 metrics_tr 是价格指数算的」这种半拉子状态，那比不显示更误导。
+    m_tr = None
+    be_tr = None
+    if i_tr is not None and len(ds) - i_tr >= 20:
+        seg_tr = [0.0 if x is None else float(x) for x in bs_tr[i_tr:]]
+        m_tr = bench.metrics(net[i_tr:], seg_tr)
+        tr_ann = (m_tr.get("bench_ann") or 0.0) / 100.0
+        be_tr = bench.breakeven_slippage(rs[i_tr:], ts[i_tr:], tr_ann)
+    tr_meta = {
+        "available": bool(m_tr),
+        "code": bench.tr_code_of(bcode),
+        "name": next((n for c, n, _p in bench.TR_INDEXES
+                      if _p == bcode), ""),
+        "from": tr_from,
+        "gap_days": tr_gap,
+        # 两个基准的年化差：这就是「股息被算成选股能力」的量化值。
+        # 界面上不写这段，读者只会看到两条几乎重合的线，以为换口径无所谓。
+        "diff_pp_ann": (round((m_tr.get("bench_ann") or 0.0)
+                              - (m.get("bench_ann") or 0.0), 2)
+                        if m_tr else None),
+    }
     return {
         "ok": True,
         "in_sample": True,
@@ -669,8 +728,9 @@ def replay_curve(days: int = 120, step: int = 1, topn: int = 20, hold: int = 10,
         "days": len(ds),
         "pool": len(panel),
         "relaxed": relaxed,
-        "bench": {"code": bcode, "name": bname, "source": "index"},
+        "bench": {"code": bcode, "name": bname, "source": "index", "tr": tr_meta},
         "metrics": m,
+        "metrics_tr": m_tr,
         "metrics_ew": m_ew,
         "curve": curve,
         "cost": {
@@ -684,6 +744,9 @@ def replay_curve(days: int = 120, step: int = 1, topn: int = 20, hold: int = 10,
                                     actual_slip=slip),
             "breakeven_bp": bench.breakeven_slippage(rs, ts, ew_ann),
             "breakeven_bp_index": bench.breakeven_slippage(rs, ts, bench_ann),
+            # 换到全收益口径后，超额变小、盈亏平衡滑点跟着变小：
+            # 同一个策略在「价格指数」下能扛 30bp，在全收益下可能只扛 18bp。
+            "breakeven_bp_index_tr": be_tr,
             "hold": hold,
         },
         "events": events[-30:],
@@ -1330,7 +1393,10 @@ def _wf_metrics(periods: list[dict], hold: int) -> dict:
         return {"n": n, "net_excess": None, "gross_excess": None, "ir": None,
                 "t": None, "win_rate": None, "net_ann": None, "ew_ann": None,
                 "top_ann": None, "bench_ann": None, "breakeven_bp": None,
-                "net_excess_index": None, "ir_index": None, "n_index": 0}
+                "net_excess_index": None, "ir_index": None, "n_index": 0,
+                "bench_tr_ann": None, "net_excess_index_tr": None,
+                "ir_index_tr": None, "n_index_tr": 0,
+                "breakeven_bp_index": None, "breakeven_bp_index_tr": None}
     ex = np.array([p["net_excess"] for p in periods], dtype=float)
     gex = np.array([p["gross_excess"] for p in periods], dtype=float)
     net = np.array([p["net"] for p in periods], dtype=float) / 100.0
@@ -1353,14 +1419,31 @@ def _wf_metrics(periods: list[dict], hold: int) -> dict:
     be = (float(gex.mean()) - bench.FIXED_COST * 100.0) / 2.0 * 100.0
     # 相对指数的净超额：剥离风格后跑赢同池，不等于「值得替代指数」——
     # 2026 年是普跌年，同池等权 −17%，组合 −4%，但指数只跌 14%，机会成本仍在。
-    idx_pairs = [(p["net"] / 100.0, (p.get("bench") or 0.0) / 100.0)
-                 for p in periods if p.get("bench") is not None]
-    ne_idx = ir_idx = None
-    if len(idx_pairs) >= 3:
-        bx = np.array([a - b for a, b in idx_pairs], dtype=float)
-        ne_idx = float(bx.mean()) * 100.0
+    # 这里算两遍：价格指数与全收益指数。两个数的差就是股息被算成选股能力的量，
+    # 只给价格指数口径等于让读者把股息当成 alpha。
+    def _rel(key: str):
+        pairs = [(p["net"] / 100.0, (p.get(key) or 0.0) / 100.0)
+                 for p in periods if p.get(key) is not None]
+        if len(pairs) < 3:
+            return None, None, len(pairs)
+        bx = np.array([a - b for a, b in pairs], dtype=float)
+        ne = float(bx.mean()) * 100.0
         sb = float(bx.std(ddof=1))
-        ir_idx = (ne_idx / 100.0) / sb * np.sqrt(ppy) if sb > 0 else None
+        return ne, ((ne / 100.0) / sb * np.sqrt(ppy) if sb > 0 else None), len(pairs)
+
+    ne_idx, ir_idx, n_idx = _rel("bench")
+    ne_tr, ir_tr, n_tr = _rel("bench_tr")
+    # 相对指数的盈亏平衡滑点：净超额归零时的单边滑点（bp）。
+    # 换到全收益口径后这个数会明显变小 —— 同一策略能扛的成本比原来以为的低。
+    def _be_index(key: str):
+        vals = [p.get(key) for p in periods if p.get(key) is not None]
+        if len(vals) < 3:
+            return None
+        top_avg = float(np.mean([p["top"] for p in periods
+                                 if p.get(key) is not None]))
+        return round((top_avg - bench.FIXED_COST * 100.0
+                      - float(np.mean(vals))) / 2.0 * 100.0, 1)
+
     return {"n": n,
             "net_excess": round(mean, 3),
             "gross_excess": round(float(gex.mean()), 3),
@@ -1371,7 +1454,17 @@ def _wf_metrics(periods: list[dict], hold: int) -> dict:
             "bench_ann": ann(bn),
             "net_excess_index": round(ne_idx, 3) if ne_idx is not None else None,
             "ir_index": round(float(ir_idx), 2) if ir_idx is not None else None,
-            "n_index": len(idx_pairs),
+            "n_index": n_idx,
+            # 同口径对照：全收益基准（含分红再投资）
+            "bench_tr_ann": (ann(np.array([p["bench_tr"] for p in periods
+                                           if p.get("bench_tr") is not None],
+                                          dtype=float) / 100.0)
+                             if n_tr >= 3 else None),
+            "net_excess_index_tr": round(ne_tr, 3) if ne_tr is not None else None,
+            "ir_index_tr": round(float(ir_tr), 2) if ir_tr is not None else None,
+            "n_index_tr": n_tr,
+            "breakeven_bp_index": _be_index("bench"),
+            "breakeven_bp_index_tr": _be_index("bench_tr"),
             "breakeven_bp": round(be, 1),
             "avg_top": round(float(np.mean([p["top"] for p in periods])), 3),
             "avg_ew": round(float(np.mean([p["ew"] for p in periods])), 3)}
@@ -1438,6 +1531,24 @@ def _gate_a(res: dict, slip_bp: float) -> dict:
         warns.append("相对沪深300的净超额为 %+.3f%%/期（IR %s）：Gate A 证明的是"
                      "「同池选股能力」，不等于「值得用这个组合替代指数」。" %
                      (nei, m.get("ir_index")))
+    # 口径自证：价格指数不含分红、组合含分红，两者相减把股息算成选股能力。
+    # 实测股息摊到每期约 0.11pp（≈2.8pp/年），与「+0.113%/期、IR 0.14」同量级 ——
+    # 也就是说这个数不写明口径，结论会整体偏乐观一档。
+    nei_tr = m.get("net_excess_index_tr")
+    if nei is not None and nei_tr is not None:
+        drop = nei - nei_tr
+        if nei > 0 >= nei_tr:
+            warns.append("口径翻转：相对沪深300的净超额用价格指数是 %+.3f%%/期，"
+                         "换成全收益指数（含分红再投资）后是 %+.3f%%/期。"
+                         "组合用后复权价（含分红），只有全收益口径才是同口径比较。"
+                         % (nei, nei_tr))
+        elif abs(drop) >= 0.05:
+            warns.append("口径差异：相对沪深300的净超额价格指数 %+.3f%%/期、"
+                         "全收益指数 %+.3f%%/期，差 %.3fpp/期。全收益才是同口径。"
+                         % (nei, nei_tr, drop))
+    elif nei is not None:
+        warns.append("全收益基准未同步（中证官网 H00300 拉不到），相对指数的净超额"
+                     "仍是价格指数口径，偏乐观约 0.11pp/期（≈2.8pp/年股息）。")
     tval = m.get("t")
     if tval is not None and abs(tval) < 2:
         warns.append("t 值 %.2f（< 2）：%d 个非重叠持仓期的样本还不足以下统计显著结论，"
@@ -1508,6 +1619,19 @@ def walk_forward(train_days: int = 250, test_days: int = 60, step: int = 0,
         return {"ok": False, "error": "指数基准缺失（index_bars 为空），先同步沪深300"}
     cal = [d for d, _ in bser]
     bpx = {d: c for d, c in bser if c and c > 0}
+    # 全收益基准：组合用后复权价（含分红再投资），价格指数不含分红，
+    # 直接相减会把股息算成选股能力。拿不到就整块缺席 —— 绝不拿价格指数顶替。
+    tr_code = bench.tr_code_of(bcode)
+    bpx_tr: dict[str, float] = {}
+    if tr_code:
+        tser = bench.series(tr_code)
+        if not tser:
+            try:
+                bench.tr_ensure()
+                tser = bench.series(tr_code)
+            except Exception:                  # noqa: BLE001 - 拉不到就不给
+                tser = []
+        bpx_tr = {d: c for d, c in tser if c and c > 0}
     if len(cal) < train_days + test_days + horizon + 30:
         return {"ok": False, "error": "交易日历太短（%d 天），无法做 %d 训练 + %d 测试的滚动"
                                       % (len(cal), train_days, test_days)}
@@ -1717,6 +1841,8 @@ def walk_forward(train_days: int = 250, test_days: int = 60, step: int = 0,
                 ew = float(np.mean(pool_vals)) * 100.0
                 b0, b1 = bpx.get(d0), bpx.get(d1)
                 bret = ((b1 / b0 - 1.0) * 100.0) if (b0 and b1) else None
+                t0, t1 = bpx_tr.get(d0), bpx_tr.get(d1)
+                bret_tr = ((t1 / t0 - 1.0) * 100.0) if (t0 and t1) else None
                 cost = bench.FIXED_COST * 100.0 + 2.0 * slip / 100.0
                 # 成交额分组：用当日横截面三分位，看超额是不是只来自小票
                 amt = pd.to_numeric(g["_amount"], errors="coerce")
@@ -1733,6 +1859,7 @@ def walk_forward(train_days: int = 250, test_days: int = 60, step: int = 0,
                 ind = str(pick["industry"].mode().iloc[0]) if len(pick["industry"].mode()) else ""
                 ps.append({"date": d, "top": round(top, 3), "ew": round(ew, 3),
                            "bench": round(bret, 3) if bret is not None else None,
+                           "bench_tr": round(bret_tr, 3) if bret_tr is not None else None,
                            "gross_excess": round(top - ew, 3),
                            "net": round(top - cost, 3),
                            "net_excess": round(top - cost - ew, 3),
@@ -1775,12 +1902,21 @@ def walk_forward(train_days: int = 250, test_days: int = 60, step: int = 0,
     oos_days = sum(lay["te_end"] - lay["te_start"] + 1 for lay in layout)
     main = variants_out[main_key]
     curve, nav, ew_nav, b_nav = [], 1.0, 1.0, 1.0
+    # 全收益净值与价格指数净值**锚在同一天分叉**：起点取第一个有全收益数据的期，
+    # 之前留 None。这样图上两条基准线从分叉点开始越拉越开，读者一眼能看到
+    # 「股息攒了多少」；若把前面填成平的，看起来像基准自己走弱，是假的。
+    tr_nav = None
     for p in main["periods"]:
         nav *= (1.0 + p["net"] / 100.0)
         ew_nav *= (1.0 + p["ew"] / 100.0)
         b_nav *= (1.0 + (p.get("bench") or 0.0) / 100.0)
+        if tr_nav is None and p.get("bench_tr") is not None:
+            tr_nav = b_nav / (1.0 + (p.get("bench") or 0.0) / 100.0)
+        if tr_nav is not None:
+            tr_nav *= (1.0 + (p.get("bench_tr") or 0.0) / 100.0)
         curve.append({"date": p["date"], "nav": round(nav * 100, 2),
-                      "ew": round(ew_nav * 100, 2), "bench": round(b_nav * 100, 2)})
+                      "ew": round(ew_nav * 100, 2), "bench": round(b_nav * 100, 2),
+                      "bench_tr": round(tr_nav * 100, 2) if tr_nav is not None else None})
     surface = [{"key": k, "label": v["label"], "topn": v["topn"], "hold": v["hold"],
                 "metrics": v["metrics"]} for k, v in variants_out.items()]
 
@@ -1796,7 +1932,14 @@ def walk_forward(train_days: int = 250, test_days: int = 60, step: int = 0,
         "pool": len(panel), "rows": int(len(df)),
         "oos_days": int(oos_days),
         "embargo_days": embargo,
-        "bench": {"code": bcode, "name": bname},
+        "bench": {"code": bcode, "name": bname,
+                  "tr": {"available": bool(bpx_tr),
+                         "code": tr_code,
+                         "name": next((nm for c, nm, _p in bench.TR_INDEXES
+                                       if _p == bcode), ""),
+                         "from": min(bpx_tr) if bpx_tr else None,
+                         "to": max(bpx_tr) if bpx_tr else None,
+                         "periods": main["metrics"].get("n_index_tr", 0)}},
         "windows": win_out,
         "main_key": main_key,
         "main": {"key": main_key, "label": main["label"], "metrics": main["metrics"],

@@ -135,6 +135,74 @@ def test_wf_metrics_index():
     check(m["n_index"] == 10, "有 bench 的期数计入 n_index（%s）" % m["n_index"])
 
 
+def test_wf_metrics_tr():
+    """基准双口径：价格指数 vs 全收益。
+
+    组合收益来自后复权价（含分红再投资），价格指数不含分红。两者相减得到的
+    「净超额」把股息算成了选股能力，量级 2~3pp/年。这里锁住三件事：
+      1. 两个口径必须各算各的，不能拿价格指数顶替全收益；
+      2. 全收益口径下净超额必须更小（股息不会让组合更差）；
+      3. 拿不到全收益数据时，相关字段是 None/0，而不是偷偷退回价格指数。
+    """
+    print("\n[指标：全收益口径必须与价格指数并列，缺数据就缺席而不是顶替]")
+    ps = [{"net": -1.5, "ew": -2.0, "top": 1.0, "net_excess": 0.5,
+           "gross_excess": 0.6, "bench": -0.5, "bench_tr": -0.3} for _ in range(10)]
+    m = review._wf_metrics(ps, 10)
+    check(abs(m["net_excess_index"] + 1.0) < 0.01,
+          "价格指数口径 −1%%（实际 %s）" % m["net_excess_index"])
+    check(abs(m["net_excess_index_tr"] + 1.2) < 0.01,
+          "全收益口径应为 −1.2%%（实际 %s）" % m["net_excess_index_tr"])
+    check(m["net_excess_index_tr"] < m["net_excess_index"],
+          "全收益口径的净超额必须更小（股息不该算成能力）")
+    check(m["n_index_tr"] == 10, "全收益期数计入 n_index_tr（%s）" % m["n_index_tr"])
+    check(m["bench_tr_ann"] is not None and m["bench_tr_ann"] > m["bench_ann"],
+          "全收益基准年化应高于价格指数（%s vs %s）"
+          % (m["bench_tr_ann"], m["bench_ann"]))
+    check(m["breakeven_bp_index_tr"] is not None
+          and m["breakeven_bp_index_tr"] < m["breakeven_bp_index"],
+          "全收益口径下盈亏平衡滑点应更小（%s vs %s）"
+          % (m["breakeven_bp_index_tr"], m["breakeven_bp_index"]))
+    # 缺数据：整块缺席，绝不退回价格指数
+    ps2 = [{k: v for k, v in p.items() if k != "bench_tr"} for p in ps]
+    m2 = review._wf_metrics(ps2, 10)
+    check(m2["net_excess_index_tr"] is None and m2["ir_index_tr"] is None
+          and m2["n_index_tr"] == 0 and m2["breakeven_bp_index_tr"] is None,
+          "没有全收益序列时相关字段一律为空，不拿价格指数顶替")
+    check(m2["net_excess_index"] == m["net_excess_index"],
+          "价格指数口径不受全收益缺失影响")
+
+
+def test_tr_code_map():
+    print("\n[全收益代码映射：价格指数 → 全收益，没有映射就返回空串]")
+    import bench
+    check(bench.tr_code_of("sh.000300") == "csi.H00300", "沪深300 → H00300")
+    check(bench.tr_code_of("sh.000905") == "csi.H00905", "中证500 → H00905")
+    check(bench.tr_code_of("sh.000852") == "csi.H00852", "中证1000 → H00852")
+    check(bench.tr_code_of("sh.000016") == "", "没有映射的指数返回空串（不能瞎猜）")
+    check(bench.tr_daily_returns("sh.000016") == {},
+          "无映射时返回空 dict，调用方据此整块跳过")
+
+
+def test_gate_caliber_warn():
+    """口径差异必须变成告警，否则「相对沪深300 +X%」会被当 alpha 引用。"""
+    print("\n[Gate A：基准口径差异要明说，翻转结论时更要明说]")
+    r = _res(ne_idx=0.113)
+    r["main"]["metrics"]["net_excess_index_tr"] = 0.02
+    g = _gate(r, 5.0)
+    joined = " ".join(g["warns"])
+    check("口径差异" in joined, "两个口径差 0.09pp 时给出「口径差异」告警")
+    # 价格指数正、全收益负 → 必须明说翻转
+    r2 = _res(ne_idx=0.05)
+    r2["main"]["metrics"]["net_excess_index_tr"] = -0.06
+    g2 = _gate(r2, 5.0)
+    check("口径翻转" in " ".join(g2["warns"]), "换口径后由正转负 → 明确写「口径翻转」")
+    # 缺全收益 → 提示当前是偏乐观的价格指数口径
+    r3 = _res(ne_idx=0.113)
+    g3 = _gate(r3, 5.0)
+    check("全收益基准未同步" in " ".join(g3["warns"]),
+          "缺全收益数据时提示偏乐观，而不是当作同口径")
+
+
 # ------------------------------------------------------------ Gate A
 
 def _res(net_ex=0.66, ir=1.28, t=1.41, wins=(0.6, 0.9, 1.2, -0.3, 0.8),
@@ -271,12 +339,15 @@ def main():
     test_wf_metrics_ir_scales_with_hold()
     test_wf_metrics_short()
     test_wf_metrics_index()
+    test_wf_metrics_tr()
+    test_tr_code_map()
     test_gate_pass()
     test_gate_index_warn()
     test_gate_fail_each()
     test_gate_boundary()
     test_gate_no_surface()
     test_gate_empty()
+    test_gate_caliber_warn()
     test_recorder_stale()
     test_recorder_hash_stable()
     print("\n" + ("=" * 60))

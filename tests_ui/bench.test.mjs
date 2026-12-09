@@ -70,3 +70,62 @@ test("正常结果：年化超额、IR、盈亏平衡滑点与成本表都在", 
     close(ctx);
   }
 });
+
+/**
+ * 基准双口径：组合用后复权价（含分红），价格指数不含分红。
+ * 只显示一个口径，无论哪个，都会被当成 alpha 引用 —— 所以两个必须并排。
+ */
+test("双口径：价格指数与全收益并排，标蓝的是同口径那一行", () => {
+  const ctx = makePage();
+  try {
+    const { doc, window } = ctx;
+    const box = doc.getElementById("pkBench");
+    window.pkBenchRender({
+      days: 254, periods: 250, pool: 300, engine: "lightgbm", note: "",
+      bench: { code: "sh.000300", name: "沪深300", source: "index",
+               tr: { available: true, code: "csi.H00300", name: "沪深300全收益",
+                     from: "2025-11-12", gap_days: 0, diff_pp_ann: 2.09 } },
+      metrics_ew: { excess_ann: -9.25, ir: -0.83, excess_dd: -29.88, bench_ann: -31.02 },
+      metrics: { bench_ann: -12.57, excess_ann: 9.23, ir: 0.5 },
+      metrics_tr: { bench_ann: -10.48, excess_ann: 7.15, ir: 0.38 },
+      cost: { avg_turnover: 6.8, breakeven_bp: 0, hold: 10,
+              breakeven_bp_index: 43.9, breakeven_bp_index_tr: 35.9, grid: [] },
+      curve: [{ date: "2025-11-12", nav: 100, bench: 99.87, bench_tr: 99.87, ew: 100 }]
+    });
+    const out = box.innerHTML;
+    assert.match(out, /价格指数（不含分红）/, "价格指数口径必须标明不含分红");
+    assert.match(out, /全收益指数（含分红）/, "全收益口径必须出现");
+    assert.match(out, /is-actual/, "同口径那一行要标蓝，不能两行一样重");
+    assert.match(out, /2\.09pp\/年/, "要写出两个口径差多少（股息量级）");
+    assert.match(out, /8\.0bp/, "盈亏平衡滑点的虚高量也要写出来");
+    assert.match(out, /2025-11-12/, "要交代全收益序列从哪天起有数据");
+    assert.ok(!/NaN|undefined/.test(out), "双口径渲染不能出 NaN/undefined");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("双口径：全收益缺失时退回单口径，但必须明说偏乐观而不是静默", () => {
+  const ctx = makePage();
+  try {
+    const { doc, window } = ctx;
+    const box = doc.getElementById("pkBench");
+    window.pkBenchRender({
+      days: 254, periods: 250, pool: 300, engine: "lightgbm", note: "",
+      bench: { code: "sh.000300", name: "沪深300", source: "index",
+               tr: { available: false, code: "csi.H00300", name: "" } },
+      metrics_ew: { excess_ann: -9.25, ir: -0.83, excess_dd: -29.88, bench_ann: -31.02 },
+      metrics: { bench_ann: -12.57, excess_ann: 9.23, ir: 0.5 },
+      metrics_tr: null,
+      cost: { avg_turnover: 6.8, breakeven_bp: 0, hold: 10, grid: [] },
+      curve: [{ date: "2025-11-12", nav: 100, bench: 99.87, ew: 100 }]
+    });
+    const out = box.innerHTML;
+    assert.match(out, /全收益基准未同步/, "缺数据要说缺，不能装作同口径");
+    assert.match(out, /0\.11pp\/期/, "要给出偏乐观的量级");
+    assert.doesNotMatch(out, /全收益指数（含分红）<\/td>/, "缺数据时不应渲染全收益那一行");
+    assert.match(out, /价格指数（不含分红）/, "价格指数口径仍要显示，但标明不含分红");
+  } finally {
+    close(ctx);
+  }
+});

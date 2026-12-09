@@ -197,6 +197,8 @@ def _asset_stamp():  # 取 style.css / app.js / index.html / icon.svg 的 mtime+
 | 脚本 | 用途 |
 |---|---|
 | `npm test` | jsdom 行为测试（`tests_ui/*.test.mjs`） |
+| `npm run test:py` | **27 个 Python 回归全跑**（`run_tests.py`），任一失败即非零退出 |
+| `npm run test:all` | 上面两条串起来，提交前跑这一条 |
 | `node --check web/app.js` | JS 语法 |
 | Edge 无头截图 | 真实渲染 |
 | `node tests_ui/probe.mjs <hash> [宽度…]` | **常驻**：CDP 量布局。见下 |
@@ -210,6 +212,18 @@ Git Bash 会把开头的 `/` 转成 Windows 路径再传进去）。
 **参考等待时间 4.5s**：ECharts 自己设 width，量早了会报出一个不存在的横溢。
 
 新脚本用完就删，不要留在 `tests_ui/` 里当正式测试。正式测试文件名必须 `*.test.mjs`。
+
+### 为什么要有 `run_tests.py`
+
+27 个 `tests_*.py` 各自的退出码本来都是对的（`SystemExit` / `sys.exit(main())` /
+`unittest.main()` / 未捕获的 AssertionError —— 2026-12-09 逐个核实过，包括
+`tests_valsrc_sources.py` 的 `check()` 也是 `raise AssertionError`）。
+缺的不是退出码，是**没有一条命令把它们串起来**：于是「我跑了相关的那两个」变成常态，
+改了共享层（`store` / `bench` / `listing`）之后漏跑的那几个没人知道，
+而它们恰恰是「看着正常但算错了」的那一类。
+
+`python run_tests.py --offline` 跳过会打外部接口的用例（`tests_quote_reuse.py`、
+`tests_valsrc_sources.py`），断网时用。全量约 31 秒。
 
 ---
 
