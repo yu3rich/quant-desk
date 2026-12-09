@@ -1812,6 +1812,11 @@
          打板视角：1~3 日。跟候选榜（20~60 日截面选股）是两个物种，
          共用日线数据但不共用打分 —— 这里的涨停数、连板、晋级率都不进 24 因子。 -->
     <section class="panel" data-panel="zt">
+      <!-- ① 今日情绪 + 情绪周期：6 + 6
+           「今天什么温度」和「温度在周期的哪一段」是同一个问题的两层，并排才能对读：
+           左边给当日的六个绝对值，右边给 120 天的形状。上下叠着放时，看完下面
+           已经忘了上面的数字。 -->
+      <div class="zt-top">
       <div class="card">
         <div class="scr-table-head">
           <div>
@@ -1845,47 +1850,24 @@
         <div class="zt-hist" id="ztHist"></div>
         <p class="cap" id="ztHistNote"></p>
       </div>
-
-      <div class="card">
-        <div class="scr-table-head">
-          <div>
-            <h3>连板梯队</h3>
-            <p class="cap" id="ztLadderMeta">按连续涨停天数分档</p>
-          </div>
-        </div>
-        <div class="zt-ladder" id="ztLadder"></div>
       </div>
 
-      <div class="zt-cols">
-        <div class="card zt-main">
+      <!-- ② 连板梯队 / 板块效应 / 炸板：4 + 4 + 4
+           原来梯队独占一行、板块效应与炸板在右侧栏上下叠 —— 三块读的是同一件事的
+           三个切面（身位、行业、分歧），横排才能一眼横向比较：梯队看高度，板块看
+           宽度，炸板看这批票里有多少没守住。 -->
+      <div class="zt-three">
+        <div class="card">
           <div class="scr-table-head">
             <div>
-              <h3>涨停池 <span class="hint" id="ztListHint"></span></h3>
-              <p class="cap" id="ztListCap">按连板高度排序，同高度看成交额</p>
+              <h3>连板梯队</h3>
+              <p class="cap" id="ztLadderMeta">按连续涨停天数分档</p>
             </div>
-            <span class="scr-head-tags">
-              <button class="btn sec sm" id="btnZtAll" hidden>全部行业</button>
-            </span>
           </div>
-          <div class="scroll zt-scroll"><table class="pool-table t-left" id="ztTable">
-            <thead><tr>
-              <th>#</th><th>代码</th>
-              <th data-tip="板块角标：沪/深/科/创，悬停看全称">名称</th>
-              <th>行业</th>
-              <th data-tip="含当日在内连续涨停的天数。首板是昨天没涨停、今天第一次涨停">连板</th>
-              <th data-tip="当日收盘涨幅。按板块限幅判定涨停（主板 10%、创业/科创 20%、ST 5%）">涨幅</th>
-              <th data-tip="昨天收盘处在这只票近 20 日收盘区间的哪个位置：0 是区间最低、100 是最高。低位首板上方套牢盘少；90 以上是高位加速，接力一失败就是连续跌停">位置</th>
-              <th data-tip="收盘时买一档的挂单金额，以及占流通市值的比例。只有「快照日期＝数据日」才有；看历史日这一列为空">封单</th>
-              <th data-tip="当日成交额。连板高度相同时排在前面的是资金更认可的">成交额</th>
-              <th data-tip="当日换手率。换手过高说明分歧大、接力盘多，不一定更好">换手</th>
-              <th data-tip="这个行业今天有几只涨停。大于 1 说明是板块行为，不是个股独立行情">板块涨停</th>
-            </tr></thead>
-            <tbody id="ztBody"></tbody>
-          </table></div>
-          <div class="empty" id="ztEmpty" style="display:none">今天没有涨停的票（或日线还没更新）。</div>
+          <div class="zt-ladder" id="ztLadder"></div>
         </div>
 
-        <div class="card zt-side">
+        <div class="card">
           <h3>板块效应</h3>
           <p class="cap">今天涨停最集中的行业。点一行只看该行业。</p>
           <div class="scroll zt-scroll"><table class="pool-table t-left" id="ztSecTable">
@@ -1898,8 +1880,10 @@
             <tbody id="ztSecBody"></tbody>
           </table></div>
           <div class="empty" id="ztSecEmpty" style="display:none">今天没有成板块的涨停。</div>
+        </div>
 
-          <h3 style="margin-top:16px">炸板 <span class="hint" id="ztBrokenHint"></span></h3>
+        <div class="card">
+          <h3>炸板 <span class="hint" id="ztBrokenHint"></span></h3>
           <p class="cap">盘中摸到涨停价、收盘没封住。这批票最能说明分歧有多大。</p>
           <div class="scroll zt-broken"><table class="pool-table t-left" id="ztBrokenTable">
             <thead><tr><th>代码</th><th>名称</th><th>最高涨幅</th><th>收盘涨幅</th></tr></thead>
@@ -1907,6 +1891,43 @@
           </table></div>
           <div class="empty" id="ztBrokenEmpty" style="display:none">今天没有炸板。</div>
         </div>
+      </div>
+
+      <!-- ③ 涨停池：整宽
+           侧栏拆走之后，11 列表终于有整幅宽度可用 —— 这张表要横着读（身位 → 位置 →
+           封单 → 成交 → 换手 → 板块），挤在 8 列里每一列都在换行。 -->
+      <div class="card">
+        <div class="scr-table-head">
+          <div>
+            <h3>涨停池 <span class="hint" id="ztListHint"></span></h3>
+            <p class="cap" id="ztListCap">按连板高度排序，同高度看成交额</p>
+          </div>
+          <span class="scr-head-tags">
+            <button class="btn sec sm" id="btnZtAll" hidden>全部行业</button>
+          </span>
+        </div>
+        <div class="scroll zt-pool-scroll"><table class="pool-table t-left" id="ztTable">
+          <thead><tr>
+            <th>#</th><th>代码</th>
+            <th data-tip="板块角标：沪/深/科/创，悬停看全称">名称</th>
+            <th>行业</th>
+            <th><button type="button" class="zt-sort" data-sort="board"
+              data-tip="含当日在内连续涨停的天数。首板是昨天没涨停、今天第一次涨停。点击切换升序/降序">连板</button></th>
+            <th data-tip="当日收盘涨幅。按板块限幅判定涨停（主板 10%、创业/科创 20%、ST 5%）">涨幅</th>
+            <th><button type="button" class="zt-sort" data-sort="pos20"
+              data-tip="昨天收盘处在这只票近 20 日收盘区间的哪个位置：0 是区间最低、100 是最高。低位首板上方套牢盘少；90 以上是高位加速，接力一失败就是连续跌停">位置</button></th>
+            <th data-tip="收盘时买一档的挂单金额，以及占流通市值的比例。只有「快照日期＝数据日」才有；看历史日这一列为空">封单</th>
+            <th><button type="button" class="zt-sort" data-sort="amount"
+              data-tip="当日成交额。连板高度相同时排在前面的是资金更认可的">成交额</button></th>
+            <th><button type="button" class="zt-sort" data-sort="turnover"
+              data-tip="当日换手率。换手过高说明分歧大、接力盘多，不一定更好">换手</button></th>
+            <th><button type="button" class="zt-sort" data-sort="sector_zt"
+              data-tip="这个行业今天有几只涨停。大于 1 说明是板块行为，不是个股独立行情">板块涨停</button></th>
+          </tr></thead>
+          <tbody id="ztBody"></tbody>
+        </table></div>
+        <div class="empty" id="ztEmpty" style="display:none">今天没有涨停的票（或日线还没更新）。</div>
+        <div class="zt-page" id="ztPage"></div>
       </div>
 
       <div class="card">
@@ -1967,26 +1988,41 @@
         </div>
       </div>
 
-      <!-- ④ 持仓 -->
-      <div class="card">
-        <div class="scr-table-head">
-          <h3>持仓明细</h3>
-          <span class="hint" id="rtPosHint"></span>
+      <!-- ④ 持仓明细（4 列 = 1/3）+ 持仓浮盈曲线（8 列）
+           明细是 10 列表，1/3 宽必然横向滚动 —— 滚动发生在卡片内部，
+           不撑破页面。右侧曲线才是「持仓这段时间到底赚没赚」的那一眼。 -->
+      <div class="rt-pos-cols">
+        <div class="card">
+          <div class="scr-table-head">
+            <h3>持仓明细</h3>
+            <span class="hint" id="rtPosHint"></span>
+          </div>
+          <div class="scroll rt-pos-wrap">
+            <table class="rt-pos">
+              <thead><tr>
+                <th>代码</th><th>名称</th>
+                <th class="num">数量</th><th class="num">成本</th><th class="num">现价</th>
+                <th class="num">市值</th><th class="num">占总资产</th>
+                <th class="num">当日盈亏</th><th class="num">累计盈亏</th><th>行业</th>
+              </tr></thead>
+              <tbody id="rtPosBody"></tbody>
+            </table>
+          </div>
+          <div class="rt-sub">
+            <h4>行业分布</h4>
+            <div id="rtInd" class="rt-ind"></div>
+          </div>
         </div>
-        <div class="scroll rt-pos-wrap">
-          <table class="rt-pos">
-            <thead><tr>
-              <th>代码</th><th>名称</th>
-              <th class="num">数量</th><th class="num">成本</th><th class="num">现价</th>
-              <th class="num">市值</th><th class="num">占总资产</th>
-              <th class="num">当日盈亏</th><th class="num">累计盈亏</th><th>行业</th>
-            </tr></thead>
-            <tbody id="rtPosBody"></tbody>
-          </table>
-        </div>
-        <div class="rt-sub">
-          <h4>行业分布</h4>
-          <div id="rtInd" class="rt-ind"></div>
+        <div class="card">
+          <div class="scr-table-head">
+            <div>
+              <h3>持仓浮盈曲线</h3>
+              <p class="cap">按账本日快照汇总 Σ(现价−成本)×数量 · 仓位变了会跳变，不是价格变了</p>
+            </div>
+            <span class="hint" id="rtPosPnlHint"></span>
+          </div>
+          <div id="rtPosPnl" class="chart rt-chart"></div>
+          <div class="rt-curve-foot" id="rtPosPnlFoot"></div>
         </div>
       </div>
 

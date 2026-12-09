@@ -131,8 +131,10 @@ test("分时图容器与报价位 id 保留（scrChartLoad 依赖），操作按
     assert.ok(t.querySelector("#scrCh_600016.chart.scr-mini"), "分时图容器 id 不变");
     assert.ok(t.querySelector("#scrChQ_600016"), "报价位 id 不变");
     const acts = Array.from(t.querySelectorAll(".scr-detail-foot button")).map((b) => b.dataset.act);
-    assert.deepEqual(acts, ["chart", "backtest", "pooladd"]);
+    // analyze = 后台单股分析：不跳页、挂在状态灯上跑，跑完弹可点提示
+    assert.deepEqual(acts, ["chart", "backtest", "pooladd", "analyze"]);
     assert.equal(t.querySelector('[data-act="pooladd"]').dataset.name, "民生银行");
+    assert.equal(t.querySelector('[data-act="analyze"]').dataset.code, "600016");
   } finally {
     close(ctx);
   }

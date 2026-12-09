@@ -11,7 +11,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { makePage, close, readSrc } from "./helpers.mjs";
+import { makePage, close, readSrc, boot } from "./helpers.mjs";
 
 const css = readSrc("web/style.css");
 const appjs = readSrc("web/app.js");
@@ -68,6 +68,18 @@ function paint(ctx, data) {
   ctx.window.eval("ZT.data = " + JSON.stringify(data || DATA) + "; ZT.sec = '';");
   ctx.window.ztPaint();
 }
+
+/** 点击类用例要真跑 init，init 里会顺手拉股票池等几个接口。
+    桩返回空数组而不是裸 {ok:true} —— 少一个 items 字段就会在 renderPool 里
+    崩成 unhandledRejection，把整条用例判失败，看起来像被测功能坏了。 */
+const EMPTY_API = () => ({
+  ok: true,
+  items: [], list: [], rows: [], days: [], reports: [], points: [],
+  sectors: [], tasks: [], lamps: [], broken: [], ladder: [], batches: [],
+  runs: [], steps: [],
+  snapshot: {}, freshness: {}, scheduler: {}, sources: {}, llm: {}, mood: {},
+  total: 0, count: 0,
+});
 
 test("情绪六指标：每个都有数，阶段徽章四档配色不串", () => {
   const ctx = makePage();
@@ -246,7 +258,7 @@ test("空数据与炸板列表：不炸版面，空态有话说", () => {
   }
 });
 
-test("样式锁：阶段徽章四档、连板徽章三档、两栏 8+4 栅格", () => {
+test("样式锁：阶段徽章四档、连板徽章三档、两列情绪 + 三列板块栅格", () => {
   ["hot", "cool", "mid", "cold"].forEach((k) => {
     assert.match(css, new RegExp("\\.pill\\." + k + "\\{"),
       "要有 .pill." + k + "（情绪阶段四档）");
@@ -254,11 +266,15 @@ test("样式锁：阶段徽章四档、连板徽章三档、两栏 8+4 栅格", 
   ["l1", "l2", "l4"].forEach((k) => {
     assert.match(css, new RegExp("\\.zt-bd\\." + k + "\\{"), "连板徽章 " + k + " 档");
   });
-  // 两栏 = 12 列栅格的 8 + 4。原来是 flex 1.6/1 的近似（注释里就写着「8 列才放得下」），
-  // 但 flex 的下限 420px/300px 加起来会超过内容区，边界压不上列线。
-  assert.match(css, /\.zt-cols\{[^}]*grid-template-columns:repeat\(12/, "两栏走 12 列栅格");
-  assert.match(css, /\.zt-cols>\.zt-main\{[^}]*grid-column:span 8/, "主表占 8 列");
-  assert.match(css, /\.zt-cols>\.zt-side\{[^}]*grid-column:span 4/, "侧栏占 4 列");
+  // 今日情绪 + 情绪周期 = 6 + 6。同一问题的两层并排才方便对读。
+  assert.match(css, /\.zt-top\{[^}]*grid-template-columns:repeat\(12/, "情绪两栏走 12 列栅格");
+  assert.match(css, /\.zt-top>\*:first-child\{[^}]*grid-column:span 6/, "今日情绪占 6 列");
+  assert.match(css, /\.zt-top>\*:last-child\{[^}]*grid-column:span 6/, "情绪周期占 6 列");
+  // 连板梯队 / 板块效应 / 炸板 = 4 + 4 + 4
+  assert.match(css, /\.zt-three\{[^}]*grid-template-columns:repeat\(12/, "板块三栏走 12 列栅格");
+  assert.match(css, /\.zt-three>\*\{[^}]*grid-column:span 4/, "三块各占 4 列");
+  // 侧栏拆走后涨停池是整宽：11 列的表挤在 8 列里每列都在换行
+  assert.doesNotMatch(css, /\.zt-cols/, "旧的 8+4 侧栏栅格要清掉，否则是死代码");
   // 数字统一等宽
   assert.match(css, /\.zt-stat b\{[^}]*tabular-nums/, "情绪数字等宽");
   assert.match(css, /\.zt-cl\{[^}]*tabular-nums/, "代码列等宽");
@@ -384,3 +400,149 @@ test("为什么涨停：点行就地展开，三段式齐全，证据可核对",
     close(ctx);
   }
 });
+
+test("点代码去行情走势，不是去单股分析", async () => {
+  const ctx = makePage({ api: EMPTY_API });
+  try {
+    // 点击类断言必须真跑一次绑定：事件委托是在 bind() 里挂的，不绑的话
+    // click() 什么都不会发生，测试会「通过」一个根本没接上的功能。
+    // 只调 bind() 而不 boot()：init 会顺手拉十来个接口，桩件缺字段就崩成
+    // unhandledRejection，把用例判失败 —— 那是测试环境的问题，不是功能坏了。
+    ctx.window.bind();
+    paint(ctx);
+    const btn = ctx.doc.querySelector("#ztBody .zt-cl");
+    assert.ok(btn, "代码是可点的");
+    btn.click();
+    // 在涨停池里点代码，问的是「它现在在什么位置、这段怎么拉上来的」——
+    // K 线直接回答；单股分析要等十几秒，还可能答别的。
+    assert.equal(ctx.doc.querySelector(".panel.on").dataset.panel, "kline",
+      "点代码要进行情走势");
+    assert.equal(ctx.window.eval("MK.code"), "002268", "并且把标的带过去");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("情绪曲线：每个交易日都能悬停，给的不只是三个原始数字", () => {
+  const ctx = makePage();
+  try {
+    paint(ctx);
+    const hits = [...ctx.doc.querySelectorAll("#ztHist svg .hit")];
+    assert.equal(hits.length, 120, "一天一条命中区 —— polyline 逐点命中做不到，按 x 分段");
+    // 命中区要盖在折线上方才接得住鼠标：DOM 顺序上在 polyline 之后
+    const kids = [...ctx.doc.querySelector("#ztHist svg").children];
+    assert.ok(kids.indexOf(hits[0]) > kids.findIndex((n) => n.tagName === "polyline"),
+      "命中区必须在折线之后，否则被折线挡住");
+
+    const tip = hits[60].dataset.tip;
+    assert.match(tip, /涨停 \d+ 家、跌停 \d+ 家/, "原始数字");
+    assert.match(tip, /晋级率/, "晋级率");
+    assert.match(tip, /较前一交易日/, "环比 —— 单看绝对值没有判断依据");
+    assert.match(tip, /排 \d+ 分位/, "在这段窗口里的分位");
+    assert.match(tip, /净情绪（涨停 − 跌停）/, "净情绪");
+
+    // 序列第一天没有前一天可比，不能硬编一个「较前一交易日 +0 家」
+    assert.doesNotMatch(hits[0].dataset.tip, /较前一交易日/);
+    assert.match(hits[0].dataset.tip, /序列第一天没有前一天可比/);
+  } finally {
+    close(ctx);
+  }
+});
+
+test("涨停池排序：五列都能点，缺值永远垫底", async () => {
+  const list = [
+    { code: "000001", name: "甲", industry: "x", board: 2, pct: 10, pos20: 50,
+      amount: 5e8, turnover: 3, sector_zt: 2, seal_amt: null, seal_ratio: null },
+    { code: "000002", name: "乙", industry: "x", board: 5, pct: 10, pos20: null,
+      amount: 1e9, turnover: null, sector_zt: 9, seal_amt: null, seal_ratio: null },
+    { code: "000003", name: "丙", industry: "x", board: 1, pct: 10, pos20: 95,
+      amount: null, turnover: 12, sector_zt: null, seal_amt: null, seal_ratio: null },
+  ];
+  const ctx = makePage({ api: EMPTY_API });
+  try {
+    ctx.window.bind();
+    paint(ctx, Object.assign({}, DATA, { list: list }));
+    const order = () => [...ctx.doc.querySelectorAll("#ztBody > tr")].map((tr) => tr.dataset.code);
+    const head = (k) => ctx.doc.querySelector('#ztTable .zt-sort[data-sort="' + k + '"]');
+
+    const sorts = [...ctx.doc.querySelectorAll("#ztTable .zt-sort")].map((b) => b.dataset.sort);
+    assert.deepEqual(sorts, ["board", "pos20", "amount", "turnover", "sector_zt"],
+      "用户点名的五列：连板 / 位置 / 成交额 / 换手 / 板块涨停");
+    assert.equal(head("board").dataset.dir, "desc", "默认连板降序，表头要有方向");
+    assert.equal(head("board").classList.contains("on"), true);
+
+    // 默认：连板高度
+    assert.deepEqual(order(), ["000002", "000001", "000003"]);
+
+    // 位置降序：null 垫底，不能顶到第一行（升序也一样，见下面）
+    head("pos20").click();
+    assert.deepEqual(order(), ["000003", "000001", "000002"]);
+    assert.equal(head("pos20").dataset.dir, "desc");
+    assert.equal(head("board").classList.contains("on"), false, "同一时间只有一列是当前排序列");
+
+    // 再点一次换升序：null 仍然在最后 —— 否则等于说「没有位置数据的票最值得看」
+    head("pos20").click();
+    assert.equal(head("pos20").dataset.dir, "asc");
+    assert.deepEqual(order(), ["000001", "000003", "000002"]);
+
+    // 成交额 / 换手 / 板块涨停都能排
+    head("amount").click();
+    assert.deepEqual(order(), ["000002", "000001", "000003"]);
+    head("turnover").click();
+    assert.deepEqual(order(), ["000003", "000001", "000002"]);
+    head("sector_zt").click();
+    assert.deepEqual(order(), ["000002", "000001", "000003"]);
+
+    // 换排序要回第一页，否则会停在「第 4 页的第 3 名」这种位置
+    ctx.window.eval("ZT.page = 3;");
+    head("board").click();
+    assert.equal(ctx.window.eval("ZT.page"), 1, "换列排序回到第一页");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("涨停池翻页：默认一页 20 条，翻页后序号接着走", async () => {
+  const many = Array.from({ length: 45 }, (_, i) => ({
+    code: String(600000 + i), name: "票" + i, industry: "x", pct: 10,
+    board: 4 - (i % 4), pos20: 50, amount: 1e8 * (45 - i), turnover: 5,
+    sector_zt: 3, seal_amt: null, seal_ratio: null,
+  }));
+  const ctx = makePage({ api: EMPTY_API });
+  try {
+    ctx.window.bind();
+    paint(ctx, Object.assign({}, DATA, { list: many }));
+    const rows = () => [...ctx.doc.querySelectorAll("#ztBody > tr")];
+    assert.equal(rows().length, 20, "一页 20 条");
+    assert.equal(rows()[0].querySelector("td").textContent, "1");
+
+    const pg = ctx.doc.getElementById("ztPage");
+    assert.equal(pg.hidden, false, "超过一页才出翻页条");
+    assert.match(pg.textContent, /第 1 \/ 3 页/);
+    assert.match(pg.textContent, /共 45 只，每页 20 只/);
+
+    // 真点一次「下一页」，验证事件委托真的绑上了（页码按钮每次重绘都重建）
+    const next = [...pg.querySelectorAll("button[data-pg]")].find((b) => b.textContent === "下一页");
+    next.click();
+    assert.equal(rows().length, 20);
+    assert.equal(rows()[0].querySelector("td").textContent, "21",
+      "第 2 页第一行序号是 21，不是 1 —— 否则看不出自己在哪");
+    assert.match(ctx.doc.getElementById("ztPage").textContent, /第 2 \/ 3 页/);
+
+    // 末页只剩 5 条
+    ctx.window.ztGoPage(3);
+    assert.equal(rows().length, 5);
+    assert.equal(rows()[0].querySelector("td").textContent, "41");
+    const btns = [...ctx.doc.querySelectorAll("#ztPage button[data-pg]")];
+    assert.equal(btns[btns.length - 1].disabled, true, "末页「下一页」要禁用");
+
+    // 换行业筛选后总条数变少，页码必须夹回来 —— 否则停在空白的第 3 页
+    ctx.window.eval("ZT.sec = '不存在'; ZT.page = 3;");
+    ctx.window.ztPaint();
+    assert.equal(ctx.window.eval("ZT.page"), 1, "页数变少时页码夹回 1");
+    assert.equal(ctx.doc.getElementById("ztPage").hidden, true, "一页装得下就不显示翻页条");
+  } finally {
+    close(ctx);
+  }
+});
+

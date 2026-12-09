@@ -260,7 +260,7 @@ function toastLogFlush() {
   } catch (e) { /* 静默：记日志失败不能再弹提示 */ }
 }
 
-function toast(msg, type) {
+function toast(msg, type, onClick) {
   const host = $("#toast");
   if (!host) return;
   const kind = TOAST_KIND[type] || TOAST_KIND.info;
@@ -283,6 +283,16 @@ function toast(msg, type) {
   el.querySelector(".msg-txt").textContent = body;
   // 回流到运行日志（用户可见的提示本身就是一条排查线索）
   toastLogPush(type, title && title !== kind.title ? (title + "：" + body) : body);
+
+  // 可点提示：后台任务跑完时给一条「点这里看结果」，比让人自己回列表里找快。
+  // 悬停本来就会暂停计时（见下面 arm/mouseenter），不会出现「刚要伸手就没了」。
+  if (typeof onClick === "function") {
+    el.classList.add("msg-act");
+    el.addEventListener("click", () => {
+      try { onClick(); } catch (e) { /* 点击回调失败不能连累提示关闭 */ }
+      _toastClose(el);
+    });
+  }
 
   // 先记下旧卡片位置，插入后按位移反向播放，堆叠是滑动而不是跳变
   const before = new Map();
@@ -1001,6 +1011,17 @@ const ZT = {
   data: null, at: 0, busy: false, sec: "",
   retail: null, retailAt: 0,     // 三盏灯：独立接口，慢一步不影响主表
   why: {},                       // code → 解读（按日缓存，展开过的再点不重复请求）
+  // 排序与翻页。默认口径还是「按连板高度降序」—— 打板看身位，这是这套体系里
+  // 唯一不能省的排序。page 从 1 开始，换排序/换行业都要回到 1。
+  sort: { key: "board", desc: true },
+  page: 1,
+};
+const ZT_PER = 20;             // 一页 20 条。再多就得滚，翻页的意义就没了
+/* 五个可排序列的中文名。cap 里要说出「现在按什么排」，否则点过表头之后
+   用户看不出顺序变了（数字本身没有方向感）。 */
+const ZT_SORT_NAME = {
+  board: "连板高度", pos20: "位置分位", amount: "成交额",
+  turnover: "换手率", sector_zt: "板块涨停家数",
 };
 const ZT_TTL = 600000;     // 日线一天只变一次，10 分钟缓存足够
 /* 情绪四阶段的徽章配色。红=热、绿=冷，跟涨跌色同一套语义：
@@ -1030,6 +1051,7 @@ function ztLoad(force) {
     ZT.data = d;
     ZT.at = Date.now();
     ZT.sec = "";
+    ZT.page = 1;          // 换了数据日，页码回到第一页
     ZT.why = {};          // 换了数据日，解读要重新取 —— 旧解读配新数据就是错配
     ztPaint();
     ztRetailLoad(false);
@@ -1096,22 +1118,43 @@ function ztPaint() {
   }
   const ld = $("#ztLadder");
   if (ld) ld.innerHTML = ztLadderHtml(d.ladder || [], m);
+  const bAll = $("#btnZtAll");
+  if (bAll) bAll.hidden = !ZT.sec;
+
+  // ---- 涨停池：排序 → 分页 ----
+  const rows = ztSorted();
+  const pages = Math.max(1, Math.ceil(rows.length / ZT_PER));
+  // 换了行业筛选 / 换了数据日之后总条数会变少，页码必须夹回来 ——
+  // 否则停在「第 5 页」而只有 2 页，tbody 空白、看起来像数据没了。
+  if (ZT.page > pages) ZT.page = pages;
+  if (ZT.page < 1) ZT.page = 1;
+  const start = (ZT.page - 1) * ZT_PER;
+  const slice = rows.slice(start, start + ZT_PER);
+
   const hint = $("#ztListHint");
-  if (hint) hint.textContent = ZT.sec ? "只看 " + ZT.sec : "共 " + (d.list || []).length + " 只";
+  if (hint) {
+    hint.textContent = (ZT.sec ? "只看 " + ZT.sec + " · " : "共 ") + rows.length + " 只";
+  }
   // 封单只在「快照日期＝数据日」时才有。空着不加解释，用户会以为「这些票没封住」，
   // 而真实原因是看的那天没有当日快照 —— 这是两种完全不同的结论。
   const lcap = $("#ztListCap");
   if (lcap) {
-    lcap.textContent = "按连板高度排序，同高度看成交额" +
+    lcap.textContent = "按" + (ZT_SORT_NAME[ZT.sort.key] || "连板高度") +
+      (ZT.sort.desc ? "降序" : "升序") +
+      (ZT.sort.key === "board" ? "，同高度看成交额" : "") +
+      " · 点表头换列、再点换方向" +
       (d.seal_ok ? "" : " · 封单需要当日盘后快照，看历史日时为空");
   }
-  const bAll = $("#btnZtAll");
-  if (bAll) bAll.hidden = !ZT.sec;
+  ztPaintSort();
   const body = $("#ztBody");
-  const rows = ztFiltered();
-  if (body) body.innerHTML = ztRowsHtml(rows);
+  if (body) body.innerHTML = ztRowsHtml(slice, start);
   const em = $("#ztEmpty");
   if (em) em.hidden = !!rows.length;
+  const pg = $("#ztPage");
+  if (pg) {
+    pg.hidden = pages <= 1;
+    pg.innerHTML = pages <= 1 ? "" : ztPageHtml(rows.length, pages);
+  }
   const sb = $("#ztSecBody");
   if (sb) sb.innerHTML = ztSecHtml(d.sectors || []);
   const se = $("#ztSecEmpty");
@@ -1124,10 +1167,98 @@ function ztPaint() {
   if (bh) bh.textContent = (d.broken || []).length ? (d.broken || []).length + " 只" : "";
 }
 
-/** 当前选中的行业筛选后的涨停池 */
+/** 当前选中的行业筛选后的涨停池（未排序、未分页） */
 function ztFiltered() {
   const list = (ZT.data && ZT.data.list) || [];
   return ZT.sec ? list.filter((x) => x.industry === ZT.sec) : list;
+}
+
+/** 排序后的涨停池。
+ *
+ * 缺值一律垫底，**不管升序还是降序** —— 封单/位置在某些日子是空的（历史日没有
+ * 快照、次新没有 20 日区间），按升序把它们顶到第一行等于说「这几只是最好的」。
+ *
+ * 同值兜底：主键不是成交额时用成交额（资金认可度是这个池子里最有信息量的
+ * 第二维度），否则用连板高度；最后按代码，保证顺序稳定 —— 不稳定的话
+ * 同一个列表点两次翻页会看到不同的票，像丢数据。
+ */
+function ztSorted() {
+  const list = ztFiltered().slice();
+  const key = ZT.sort.key, desc = ZT.sort.desc;
+  const num = (x, k) => {
+    const v = x[k];
+    if (v == null || v === "") return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const tie2 = key === "amount" ? "board" : "amount";
+  list.sort((a, b) => {
+    const va = num(a, key), vb = num(b, key);
+    if (va == null && vb == null) { /* 落到次级比较 */ }
+    else if (va == null) return 1;
+    else if (vb == null) return -1;
+    else if (va !== vb) return desc ? vb - va : va - vb;
+    const ta = num(a, tie2), tb = num(b, tie2);
+    if (ta != null && tb != null && ta !== tb) return tb - ta;
+    if (ta == null && tb != null) return 1;
+    if (tb == null && ta != null) return -1;
+    return String(a.code || "").localeCompare(String(b.code || ""));
+  });
+  return list;
+}
+
+/** 把当前排序状态画到表头上（箭头 + 加粗）。表头是唯一能说明「现在按什么排」
+    的地方，cap 里的文字只是补充。 */
+function ztPaintSort() {
+  const nodes = document.querySelectorAll("#ztTable .zt-sort");
+  for (let i = 0; i < nodes.length; i++) {
+    const b = nodes[i];
+    const on = b.dataset.sort === ZT.sort.key;
+    b.classList.toggle("on", on);
+    if (on) b.dataset.dir = ZT.sort.desc ? "desc" : "asc";
+    else delete b.dataset.dir;
+  }
+}
+
+/** 翻页条。首末页永远在，中间窗口跟着当前页走 —— 涨停 120 家时把 6 页全列出来
+    会占掉半行，而人真正要的是「首 / 末 / 附近几页」。 */
+function ztPageHtml(total, pages) {
+  const want = { 1: 1, [pages]: 1 };
+  for (let p = ZT.page - 2; p <= ZT.page + 2; p++) {
+    if (p >= 1 && p <= pages) want[p] = 1;
+  }
+  const nums = Object.keys(want).map(Number).sort((a, b) => a - b);
+  let out = '<button type="button" class="pg" data-pg="' + (ZT.page - 1) + '"' +
+    (ZT.page <= 1 ? " disabled" : "") + ">上一页</button>";
+  let prev = 0;
+  nums.forEach((p) => {
+    if (prev && p - prev > 1) out += '<span class="pg-gap">…</span>';
+    out += '<button type="button" class="pg' + (p === ZT.page ? " on" : "") +
+      '" data-pg="' + p + '">' + p + "</button>";
+    prev = p;
+  });
+  out += '<button type="button" class="pg" data-pg="' + (ZT.page + 1) + '"' +
+    (ZT.page >= pages ? " disabled" : "") + ">下一页</button>";
+  out += "<span>第 " + ZT.page + " / " + pages + " 页 · 共 " + total + " 只，每页 " + ZT_PER + " 只</span>";
+  return out;
+}
+
+function ztSortBy(key) {
+  if (ZT.sort.key === key) ZT.sort.desc = !ZT.sort.desc;
+  // 换列时一律从高到低：这五列都是「越大越值得看」（身位、位置、成交、换手、
+  // 板块家数），先给用户最可能想要的那一头，想反着看再点一次。
+  else ZT.sort = { key: key, desc: true };
+  // 换排序必须回第一页 —— 否则会停在「第 4 页的第 3 名」这种毫无意义的位置
+  ZT.page = 1;
+  ztPaint();
+}
+
+function ztGoPage(p) {
+  ZT.page = p;
+  ztPaint();
+  // 翻页后视口可能还停在上一页底部，把表头拉回视野
+  const t = $("#ztTable");
+  if (t && t.getBoundingClientRect().top < 0) t.scrollIntoView({ block: "start" });
 }
 
 /** 六个情绪指标。每个都带「这个数怎么读」，不给孤立数字。 */
@@ -1183,9 +1314,12 @@ function ztLadderHtml(ladder, m) {
       "天花板打不开，后面的票就没有空间</div>" : "");
 }
 
-/** 涨停池。按连板高度排序（同高度看成交额），身位比什么都重要。 */
-function ztRowsHtml(list) {
+/** 涨停池。传进来的是「已经排好序、已经切好页」的那一段，这里只管画。
+    offset 是这一页在整张表里的起始下标 —— 序号必须连着走（第 2 页第一行是 21
+    而不是 1），否则翻页后每一页都从 1 开始，看不出自己在哪。 */
+function ztRowsHtml(list, offset) {
   if (!list.length) return "";
+  const base = offset || 0;
   return list.map((x, i) => {
     const bcls = x.board >= 4 ? "l4" : x.board >= 2 ? "l2" : "l1";
     const btxt = x.board === 1 ? "首板" : x.board + "板";
@@ -1205,7 +1339,7 @@ function ztRowsHtml(list) {
     const sealTip = x.seal_ratio == null ? "" :
       "封单占流通市值 " + numText(Number(x.seal_ratio), 2) + "%";
     return '<tr data-code="' + esc(x.code) + '" data-ind="' + esc(x.industry) + '">' +
-      "<td>" + (i + 1) + "</td>" +
+      "<td>" + (base + i + 1) + "</td>" +
       '<td><button type="button" class="codelink zt-cl" data-code="' + esc(x.code) + '">' +
         esc(x.code) + "</button></td>" +
       "<td>" + boardName(x.code, x.name) + (x.is_lead ? ' <span class="zt-lead" data-tip="' +
@@ -1221,6 +1355,35 @@ function ztRowsHtml(list) {
         (secN > 1 ? "zt-sec-n" : "zt-sec-1") + '">' + secN + "</span>") + "</td>" +
       "</tr>";
   }).join("");
+}
+
+/** 情绪曲线单日说明。只给三个原始数字没用 ——「涨停 87 家」是好是坏，得跟前一天
+    比、跟这 120 天的分布比才有答案。所以每条都带环比、分位与净情绪。
+    分位用「≤ 当日值的天数占比」，跟涨停徽章那套 250 日分位同一个读法。 */
+function ztHistTip(zt, dt, pr, days, i) {
+  const z = zt[i] == null ? 0 : zt[i];
+  const dn = dt[i] == null ? 0 : dt[i];
+  const p = pr[i];
+  const out = [days[i] + "：涨停 " + z + " 家、跌停 " + dn + " 家"];
+  if (p == null) {
+    out.push("晋级率 无（" + (i === 0 ? "序列第一天没有前一天可比" : "昨天没有涨停可比较") + "）");
+  } else {
+    out.push("晋级率 " + numText(p, 1) + "%（昨天涨停那批票今天还封住的占比，" +
+      "掉到 15% 以下时接力的人基本在亏）");
+  }
+  if (i > 0) {
+    const dz = z - (zt[i - 1] == null ? 0 : zt[i - 1]);
+    const dd = dn - (dt[i - 1] == null ? 0 : dt[i - 1]);
+    out.push("较前一交易日：" + (dz === 0 ? "涨停持平" : "涨停 " + (dz > 0 ? "+" : "") + dz + " 家") +
+      "、" + (dd === 0 ? "跌停持平" : "跌停 " + (dd > 0 ? "+" : "") + dd + " 家"));
+  }
+  const n = zt.length;
+  if (n) {
+    out.push("涨停家数在近 " + n + " 个交易日里排 " +
+      Math.round((zt.filter((v) => v <= z).length / n) * 100) + " 分位");
+  }
+  out.push("净情绪（涨停 − 跌停）" + (z - dn) + " 家");
+  return out.join("；");
 }
 
 /** 近 120 日情绪曲线。**纯 SVG，不用 ECharts。**
@@ -1239,12 +1402,24 @@ function ztHistHtml(h) {
   const poly = (arr, yfn) => arr.map((v, i) => (v == null ? null : xAt(i).toFixed(1) + "," + yfn(v).toFixed(1)))
     .filter(Boolean).join(" ");
   const lastZt = zt[zt.length - 1], lastDt = dt[dt.length - 1], lastPr = pr[pr.length - 1];
+  // 命中区：每个交易日一条透明竖条，盖在折线上方接住鼠标。polyline 做不了逐点命中
+  // （鼠标只能落在 1.4px 的描边上），所以按 x 分段。首尾两条向内收，不越出绘图区。
+  const step = (W - PAD * 2) / Math.max(1, days.length - 1);
+  const hits = days.map((d, i) => {
+    const cx = xAt(i);
+    const x0 = Math.max(0, cx - step / 2);
+    const x1 = Math.min(W, cx + step / 2);
+    return '<rect class="hit" x="' + x0.toFixed(1) + '" y="0" width="' +
+      Math.max(0.8, x1 - x0).toFixed(1) + '" height="' + H +
+      '" data-tip="' + esc(ztHistTip(zt, dt, pr, days, i)) + '"/>';
+  }).join("");
   return '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none" class="zt-hist-svg" ' +
       'role="img" aria-label="近 ' + days.length + ' 日涨停、跌停与晋级率">' +
     '<line x1="' + PAD + '" y1="' + (H - PAD) + '" x2="' + (W - PAD) + '" y2="' + (H - PAD) + '" class="ax"/>' +
     '<polyline points="' + poly(zt, yV) + '" class="l-up"/>' +
     '<polyline points="' + poly(dt, yV) + '" class="l-down"/>' +
     '<polyline points="' + poly(pr, yP) + '" class="l-pr"/>' +
+    hits +
     "</svg>" +
     '<div class="zt-hist-ft">' +
       '<span>最新：涨停 <b class="up">' + (lastZt == null ? "—" : lastZt) + "</b> 家、" +
@@ -1310,13 +1485,18 @@ function ztBrokenHtml(broken) {
 
 function ztPickSec(ind) {
   ZT.sec = ZT.sec === ind ? "" : ind;
+  // 换行业必须回第一页：筛完之后总条数变了，停在第 4 页很可能直接空白
+  ZT.page = 1;
   ztPaint();
 }
 
+/** 点代码 = 去「行情走势」看它怎么走的。
+ *
+ * 原来跳的是单股分析，但涨停池里点代码的人想问的是「它现在在什么位置、这段
+ * 时间是怎么拉上来的」—— K 线能直接回答，一段 AI 解读要等十几秒还可能答别的。
+ * 想听解读还有入口：点这一行的其他地方，就地展开「为什么涨停」。 */
 function ztToStock(code) {
-  STK.code = String(code || "");
-  STK.loaded = false;     // 让 ensureTabData 重新画像
-  switchTab("stock");
+  openChart(code);
 }
 
 /** 展开「为什么涨停」。同一时间只留一行 —— 一次读一个理由，比堆一屏好。 */
@@ -2676,6 +2856,7 @@ function rtRender(b) {
   rtChart(b);
   rtAttr(b);
   rtPos(b);
+  rtPosPnl(b);
   rtTrades(b);
   rtFlow(b);
   rtOq(b);
@@ -2806,6 +2987,94 @@ function rtChart(b) {
     rows.push(["日盈亏累加", '<b class="' + signCls(x.pnl_cum) + '">' + rtPnl(x.pnl_cum) + "</b>"]);
     rows.push(["最好 / 最差", (x.best ? x.best.date.slice(5) + " " + rtPnl(x.best.pnl) : "—") +
       " / " + (x.worst ? x.worst.date.slice(5) + " " + rtPnl(x.worst.pnl) : "—")]);
+    foot.innerHTML = rows.map((p) => "<span>" + p[0] + " " + p[1] + "</span>").join("");
+  }
+}
+
+/* ④ 持仓浮盈曲线
+   口径：每个账本日 Σ(现价−成本)×数量，也就是快照里每只持仓 pnl 之和。
+   它**不是**账户历史盈亏 —— 仓位一变（加仓/减仓/清仓）曲线就会跳，跳的是数量
+   不是价格。所以 tooltip 同时给成本基数与持仓只数，让每个跳变都能自己解释。
+   少于两个账本日时不画线：一个点连不成趋势，画出来只会被读成「一直持平」。 */
+function rtPosPnl(b) {
+  const el = document.getElementById("rtPosPnl");
+  if (!el) return;
+  const d = b.pos_pnl || {};
+  const pts = d.points || [];
+  const hint = $("#rtPosPnlHint"), foot = $("#rtPosPnlFoot");
+  if (S.charts.rtPosPnl) { S.charts.rtPosPnl.dispose(); delete S.charts.rtPosPnl; }
+  if (pts.length < 2) {
+    el.innerHTML = '<div class="rt-empty">' +
+      (pts.length === 0
+        ? "还没有持仓快照。同步一次账户，这里就会开始记。"
+        : "只有 1 个账本日（" + pts[0].date + "），画不出曲线 —— 至少两个点才能看出走势。") +
+      "<br>曲线只在同步过账户的那天有点：没同步的日子不插值、不补 0。</div>";
+    if (hint) hint.textContent = pts.length ? "1 个账本日" : "还没有快照";
+    if (foot) foot.innerHTML = "";
+    return;
+  }
+  el.innerHTML = "";
+  if (hint) {
+    hint.textContent = pts[0].date + " ~ " + pts[pts.length - 1].date +
+      " · " + pts.length + " 个账本日";
+  }
+  const blue = mkpCss("--blue", "#1c5fd8");
+  const c = chart("rtPosPnl");
+  c.setOption({
+    animation: pts.length > 60 ? false : true,
+    grid: { left: 62, right: 16, top: 18, bottom: 24 },
+    tooltip: {
+      trigger: "axis",
+      axisPointer: { type: "cross", label: { backgroundColor: "#525c6b" } },
+      formatter: (ps) => {
+        const p = pts[ps[0].dataIndex];
+        return "<b>" + p.date + "</b><br>持仓浮盈 " + rtPnl(p.pnl) +
+          (p.pct === null || p.pct === undefined
+            ? "" : "<br>浮盈比例 " + signed(p.pct)) +
+          "<br>成本基数 " + rtMoney(p.cost, 0) +
+          "<br>持仓市值 " + rtMoney(p.mv, 0) +
+          "<br>持仓只数 " + p.n + " 只";
+      }
+    },
+    xAxis: {
+      type: "category", data: pts.map((p) => p.date.slice(5)), boundaryGap: false,
+      axisLabel: { fontSize: 10, color: "#8a939f" },
+      axisLine: { lineStyle: { color: "#e4e8ee" } }, axisTick: { show: false }
+    },
+    yAxis: {
+      type: "value", scale: true, splitNumber: 4,
+      axisLabel: { fontSize: 10, color: "#8a939f", formatter: (v) => rtWan(v) },
+      splitLine: { lineStyle: { color: "#eef1f5" } }
+    },
+    series: [{
+      name: "持仓浮盈", type: "line", data: pts.map((p) => p.pnl),
+      symbol: "circle", symbolSize: 4, showSymbol: pts.length <= 40,
+      lineStyle: { width: 2, color: blue },
+      // 零轴单独画一条：浮盈/浮亏的分界比任何刻度都重要
+      markLine: {
+        silent: true, symbol: "none",
+        lineStyle: { color: "#b9c1cc", type: "dashed", width: 1 },
+        label: { show: false }, data: [{ yAxis: 0 }]
+      },
+      areaStyle: {
+        color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+          { offset: 0, color: "rgba(28,95,216,.16)" },
+          { offset: 1, color: "rgba(28,95,216,0)" }
+        ])
+      }
+    }]
+  });
+  if (foot) {
+    const first = pts[0], last = pts[pts.length - 1];
+    const chg = last.pnl - first.pnl;
+    const rows = [
+      ["最新", '<b class="' + signCls(last.pnl) + '">' + rtPnl(last.pnl) + "</b>" +
+        (last.pct === null || last.pct === undefined ? "" : " (" + signed(last.pct) + ")")],
+      ["区间变化", '<b class="' + signCls(chg) + '">' + rtPnl(chg) + "</b>"],
+      ["最好", (d.peak ? d.peak.date.slice(5) + " " + rtPnl(d.peak.pnl) : "—")],
+      ["最差", (d.trough ? d.trough.date.slice(5) + " " + rtPnl(d.trough.pnl) : "—")],
+      ["当前持仓", (d.n_pos || 0) + " 只"]
+    ];
     foot.innerHTML = rows.map((p) => "<span>" + p[0] + " " + p[1] + "</span>").join("");
   }
 }
@@ -4944,6 +5213,8 @@ function scrDetailHtml(x) {
         '<button class="opb" data-act="backtest" data-code="' + x.code + '">看这只票的回测</button>' +
         '<button class="opb" data-act="pooladd" data-code="' + x.code + '" data-name="' + esc(x.name) +
         '">加入股票池</button>' +
+        '<button class="opb" data-act="analyze" data-code="' + x.code + '" data-name="' + esc(x.name) +
+        '">单股分析</button>' +
         '<span class="scr-foot-note">收盘为真实价 · 因子按后复权口径</span>' +
       "</div></div></td></tr>";
 }
@@ -5672,6 +5943,50 @@ function screenIndustrySync(btn) {
 async function screenPoolAdd(code, name) {
   const r = await post("/api/watchlist", { action: "add", code: code, name: name || "" });
   toast(r.ok ? ("已加入股票池：" + code) : ("加入失败：" + (r.error || "未知错误")), r.ok ? "ok" : "err");
+}
+
+/* 后台单股分析（候选榜展开行 → 单股分析）
+ *
+ * 为什么是「后台」：/api/stock/analyze 走 LLM，10~30 秒。用户在候选榜上挨只看，
+ * 不该被一次分析锁住页面，也不该被强行跳走 —— 所以任务挂在状态灯上跑，
+ * 跑完弹一条可点的提示。
+ *
+ * 三条边界：
+ *  1. 不碰 STK.* —— 用户此刻可能正在单股分析页看另一只票，后台任务把页面上的
+ *     标的换掉是最烦人的那种「帮我一下」。结果已经存档，点提示再进去看。
+ *  2. 同一只票不重复发起：连点两下会同时跑两次 LLM，白等两倍时间还可能撞上
+ *     同一条存档记录。
+ *  3. 结果落库后刷一次历史列表，用户进页面就能看到这条新记录。 */
+const SCR_BG_ANALYZING = new Set();
+async function scrBgAnalyze(code, name) {
+  const label = name || code;
+  if (SCR_BG_ANALYZING.has(code)) {
+    toast("「" + label + "」正在分析中，等这次跑完再点", "info");
+    return;
+  }
+  SCR_BG_ANALYZING.add(code);
+  const key = "scr-analyze-" + code;
+  sysTaskStart(key, "单股分析 " + label);
+  try {
+    const r = await post("/api/stock/analyze", { code: code }, { timeout: 180000 });
+    if (!r || !r.ok) {
+      toast("「" + label + "」分析失败：" + ((r && r.error) || "未知错误"), "err");
+      return;
+    }
+    const rid = r.id;
+    toast("「" + label + "」单股分析完成（" + (r.mode === "ai" ? "AI" : "本地模板") +
+      "），点这里看结果", "ok", () => {
+        switchTab("stock");
+        if (rid) stkOpen(rid); else { STK.code = r.detail.code; stkDetail(r.detail.code); }
+      });
+    // 历史列表刷新失败不影响主流程（下次进页面还会再拉一次）
+    if (typeof stkLoadReports === "function") stkLoadReports().catch(() => {});
+  } catch (e) {
+    toast("「" + label + "」分析失败：" + (e && e.message || e), "err");
+  } finally {
+    SCR_BG_ANALYZING.delete(code);
+    sysTaskEnd(key);
+  }
 }
 function renderLlmDiag(diag, warning) {
   const box = $("#hubLlmDiag");
@@ -6823,7 +7138,7 @@ const ABOUT_DOC = [
         ["冰点", "涨停 < 62 家，且跌停多或继续在降。没人玩。"],
         ["修复", "其余情况。市场在犹豫，方向还没定。"]
       ] },
-      { note: "**这一页不产出买入建议。** 涨停不是买入信号，连板高度也不是。它给的是「今天市场的状态」，用来决定仓位和该不该出手，而不是买哪只。点代码跳单股分析看横截面位置。" },
+      { note: "**这一页不产出买入建议。** 涨停不是买入信号，连板高度也不是。它给的是「今天市场的状态」，用来决定仓位和该不该出手，而不是买哪只。点代码去行情走势看它怎么走的；点这一行的其他地方就地展开「为什么涨停」。" },
       { h: "已知边界" },
       { ul: [
         "**北交所已覆盖，但复权口径与沪深不同**：沪深走 baostock 后复权（hfq），北交所走腾讯前复权（qfq），代码段是 920xxx。限幅 30%，涨停判定单独按 30% 走。",
@@ -10665,15 +10980,17 @@ function bind() {
         openChart(op.dataset.code);
       } else if (op.dataset.act === "pooladd") {
         screenPoolAdd(op.dataset.code, op.dataset.name);
+      } else if (op.dataset.act === "analyze") {
+        scrBgAnalyze(op.dataset.code, op.dataset.name);
       }
       return;
     }
     const el = e.target.closest(".codelink");
     if (el) toggleScrDetail(el.dataset.code);
   });
-  /* 涨停板：代码 → 单股分析；行的其他位置 → 就地展开「为什么涨停」；
-     行业行 → 只看该行业；刷新按钮 → 强制重算。
-     为什么两套动作并存：点代码是最常见的动作（去单股分析看分时和因子），
+  /* 涨停板：代码 → 行情走势；行的其他位置 → 就地展开「为什么涨停」；
+     行业行 → 只看该行业；表头 → 换排序；翻页条 → 换页；刷新按钮 → 强制重算。
+     为什么两套动作并存：点代码是最常见的动作（去看它怎么走的），
      不该因为加了展开而变慢；而「为什么涨停」要的是四层盘面证据，
      放进展开行比让人再去跳一页快得多。 */
   if ($("#ztBody")) {
@@ -10681,9 +10998,24 @@ function bind() {
       const el = e.target.closest(".zt-cl");
       if (el) { ztToStock(el.dataset.code); return; }
       // 点行的其他位置 = 就地展开「为什么涨停」。
-      // 代码本身仍然跳到单股分析 —— 那是最常见的动作，不该因为加了展开而变慢。
       const tr = e.target.closest("tr[data-code]");
       if (tr) ztToggleWhy(tr.dataset.code);
+    });
+  }
+  // 表头排序：整格是按钮，所以监听挂在 table 上而不是每个 th 上 ——
+  // 表头是 ztPaint 之外的静态 DOM，这里绑一次就够，重绘 tbody 不影响。
+  if ($("#ztTable")) {
+    $("#ztTable").addEventListener("click", (e) => {
+      const b = e.target.closest(".zt-sort");
+      if (b && b.dataset.sort) ztSortBy(b.dataset.sort);
+    });
+  }
+  // 翻页：页码按钮每次重绘都会重建，所以必须事件委托到容器上
+  if ($("#ztPage")) {
+    $("#ztPage").addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-pg]");
+      if (!b || b.disabled) return;
+      ztGoPage(Number(b.dataset.pg));
     });
   }
   if ($("#ztBrokenBody")) {
@@ -10699,7 +11031,9 @@ function bind() {
     });
   }
   if ($("#btnZtReload")) $("#btnZtReload").addEventListener("click", () => ztLoad(true));
-  if ($("#btnZtAll")) $("#btnZtAll").addEventListener("click", () => { ZT.sec = ""; ztPaint(); });
+  if ($("#btnZtAll")) $("#btnZtAll").addEventListener("click", () => {
+    ZT.sec = ""; ZT.page = 1; ztPaint();
+  });
   $("#strategy").addEventListener("change", renderParams);
   $("#stockSel").addEventListener("change", (e) => { $("#code").value = e.target.value; });
   $("#btnRun").addEventListener("click", () => runBacktest());

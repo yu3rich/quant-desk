@@ -150,6 +150,52 @@ def _curve(days: list[dict], flows: list[dict] | None = None) -> dict:
             "worst": {"date": worst["date"], "pnl": worst["day_pnl"]}}
 
 
+def _pos_pnl_series(days: list[dict]) -> dict:
+    """持仓浮盈曲线：按账本日快照汇总「持仓浮盈合计」。
+
+    口径：每天 = Σ(现价 − 成本) × 数量，即快照里每只持仓的 pnl 之和。
+    **这不是账户历史盈亏**，两件事要分清：
+
+    - 仓位会变（加仓、减仓、清仓），曲线上的跳变可能来自数量变了而不是价格变了。
+      所以每个点同时带 `n`（持仓只数）与 `cost`（成本基数），让跳变可解释；
+      `pct` 用 pnl ÷ 成本基数，换股后仍可比。
+    - 只有同步过账户的账本日才有持仓明细。没同步的那天**不插值、不补 0** ——
+      补 0 会让曲线在中间断崖式掉到底，看着像亏光了。
+
+    数据不够时返回空 points，前端显示「至少要两个账本日」而不是画一条直线。
+    """
+    pts = []
+    for d in sorted(days, key=lambda x: x.get("date") or ""):
+        ps = d.get("positions") or []
+        if not ps:
+            continue
+        pnl = cost = mv = 0.0
+        for p in ps:
+            pnl += _r(p.get("pnl")) or 0.0
+            cost += (_r(p.get("cost")) or 0.0) * (_r(p.get("qty")) or 0.0)
+            mv += _r(p.get("mv")) or 0.0
+        pts.append({
+            "date": d.get("date") or "",
+            "pnl": _r(pnl),
+            "pct": _r(pnl / cost * 100, 2) if cost else None,
+            "cost": _r(cost),
+            "mv": _r(mv),
+            "n": len(ps),
+        })
+    if not pts:
+        return {"points": [], "days": 0, "last": 0, "pct": None,
+                "peak": None, "trough": None, "n_pos": 0}
+    peak = max(pts, key=lambda x: x["pnl"])
+    trough = min(pts, key=lambda x: x["pnl"])
+    return {
+        "points": pts, "days": len(pts),
+        "last": pts[-1]["pnl"], "pct": pts[-1]["pct"],
+        "n_pos": pts[-1]["n"],
+        "peak": {"date": peak["date"], "pnl": peak["pnl"]},
+        "trough": {"date": trough["date"], "pnl": trough["pnl"]},
+    }
+
+
 # --------------------------------------------------------------------------
 # 持仓 + 归因
 # --------------------------------------------------------------------------
@@ -1016,6 +1062,7 @@ def board(days: int = 180, rate: dict | None = None) -> dict:
                 "note": "还没有账本。先点「同步账户」拉一次持仓快照；"
                         "若只想看成交与胜率，直接「拉取历史」也能出结果（没有资金曲线）。",
                 "curve": _curve([], fl), "positions": {"items": [], "count": 0, "industry": []},
+                "pos_pnl": _pos_pnl_series([]),
                 "attribution": {"items": [], "day_pnl": 0}, "trades": {}, "diagnose": [],
                 "risk": {}, "risk_trend": [], "plan_dev": {},
                 "cashflow": _cashflow(fl), "order_quality": _order_quality(ords),
@@ -1092,6 +1139,7 @@ def board(days: int = 180, rate: dict | None = None) -> dict:
         "delta": delta,
         "snaps_today": len(latest.get("snaps") or []),
         "curve": curve,
+        "pos_pnl": _pos_pnl_series(led),
         "positions": pos,
         "attribution": attr,
         "trades": trades,

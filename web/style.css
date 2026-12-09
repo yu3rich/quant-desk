@@ -1288,6 +1288,12 @@ textarea{font-family:ui-monospace,Consolas,"Microsoft YaHei",monospace;
 .msg-ic{width:32px;height:32px;flex:none;border-radius:10px;display:grid;place-items:center;
   font-size:var(--fs-4);font-weight:800;line-height:1;font-style:normal;color:var(--surface);
   background:rgba(255,255,255,.18);box-shadow:inset 0 0 0 1px rgba(255,255,255,.16)}
+/* 可点的提示（后台任务跑完 → 点这里看结果）。整卡可点，光标 + 描边给出提示；
+   不加「点击」小字，正文里已经写了「点这里」。 */
+.msg-act{cursor:pointer;transition:box-shadow .15s,border-color .15s}
+.msg-act:hover{border-color:rgba(255,255,255,.55);
+  box-shadow:0 14px 34px rgba(20,30,50,.26),inset 0 1px 0 rgba(255,255,255,.4)}
+.msg-act:focus-visible{outline:2px solid rgba(255,255,255,.7);outline-offset:2px}
 .msg-main{min-width:0;flex:1}
 .msg-top{display:flex;align-items:baseline;gap:8px;justify-content:space-between}
 .msg-title{font-size:var(--fs-2);font-weight:700;letter-spacing:.01em;white-space:nowrap;
@@ -2085,6 +2091,12 @@ tr.rowlink:hover td{background:var(--inset)}
   gap:var(--grid-g);margin-bottom:12px}
 .rt-cols>*:first-child{grid-column:span 8;min-width:0}
 .rt-cols>*:last-child{grid-column:span 4;min-width:0}
+/* 4 + 8：持仓明细占 1/3，右侧给持仓浮盈曲线。明细是 10 列表，1/3 宽必然横向
+   滚动 —— 滚动放在 .rt-pos-wrap（卡片内部）里，不让它撑破页面。 */
+.rt-pos-cols{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));
+  gap:var(--grid-g);margin-bottom:12px;align-items:start}
+.rt-pos-cols>*:first-child{grid-column:span 4;min-width:0}
+.rt-pos-cols>*:last-child{grid-column:span 8;min-width:0}
 .rt-chart{height:284px;width:100%}
 .rt-empty{display:flex;align-items:center;justify-content:center;height:100%;
   font-size:var(--fs-2);color:var(--ink3);text-align:center;line-height:1.7;padding:0 24px;
@@ -2229,14 +2241,20 @@ input[type=date]:focus::-webkit-calendar-picker-indicator{opacity:1}
   .rt-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
 }
 @media(max-width:980px){
-  .rt-cols{grid-template-columns:minmax(0,1fr)}
-  .rt-cols>*:first-child,.rt-cols>*:last-child{grid-column:auto}
+  .rt-cols,.rt-pos-cols{grid-template-columns:minmax(0,1fr)}
+  .rt-cols>*:first-child,.rt-cols>*:last-child,
+  .rt-pos-cols>*:first-child,.rt-pos-cols>*:last-child{grid-column:auto}
   /* 这三组原来用 flex-wrap 自己会折，改成栅格后必须显式收成单列 + 归零 span */
-  .mkp-split,.zt-cols,.mkx-row{grid-template-columns:minmax(0,1fr)}
+  .mkp-split,.mkx-row{grid-template-columns:minmax(0,1fr)}
   .mkp-split>.mkp-card,.mkp-split>.mkp-card:first-child,
-  .zt-cols>.zt-main,.zt-cols>.zt-side,
   .mkx-row>.mkx-card,.mkx-row>.mkx-card:first-child:nth-last-child(2),
   .mkx-row>.mkx-card:last-child:nth-child(2){grid-column:auto}
+  /* 三列在 980 档每格只剩 289px：板块效应的行业名一换行，行高就跟涨停/占比/均涨
+     对不齐，看着像两行数据。收成单列而不是硬塞 2 列 —— 2 列会有一个落单，
+     栅格就变成「上面两个窄的、下面一个宽的」。zt-top 的 6+6 还能用（374px
+     里 6 个情绪指标排 3×2，曲线按 viewBox 缩放），不收。 */
+  .zt-three{grid-template-columns:minmax(0,1fr)}
+  .zt-three>*{grid-column:auto}
   .mkp-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
   .rt-kpis4{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
@@ -2806,14 +2824,53 @@ th.num,td.num,.num{text-align:right}
 .zt-ld.l4 b{color:var(--up)}
 .zt-ld-tip{flex:1 1 100%;font-size:var(--fs-1);color:var(--ink3);margin-top:4px;line-height:1.5}
 
-/* 8 + 4：原来 flex 1.6/1 + 420px/300px 的下限，两个下限加起来超过 1200 时会挤，
-   低于时又各自拉到不等宽 —— 边界全在漂。 */
-.zt-cols{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));
-  gap:var(--grid-g);align-items:flex-start}
-.zt-cols>.zt-main{grid-column:span 8;min-width:0}
-.zt-cols>.zt-side{grid-column:span 4;min-width:0}
+/* 6 + 6：今日情绪（当日六个绝对值）与情绪周期（120 天的形状）并排。
+   同一个问题的两层 —— 「今天什么温度」和「温度在周期哪一段」，上下叠着放时
+   看完下面已经忘了上面。 */
+.zt-top{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));
+  gap:var(--grid-g);margin-bottom:12px;align-items:start}
+.zt-top>*:first-child{grid-column:span 6;min-width:0}
+.zt-top>*:last-child{grid-column:span 6;min-width:0}
+
+/* 4 + 4 + 4：连板梯队（身位高度）/ 板块效应（行业宽度）/ 炸板（分歧大小）
+   是同一件事的三个切面，横排才能一眼横向比较。 */
+.zt-three{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));
+  gap:var(--grid-g);margin-bottom:12px;align-items:start}
+.zt-three>*{grid-column:span 4;min-width:0}
+
+/* 板块效应 / 炸板放三列里，各自限高滚动；涨停池已经分页，不能再套一层
+   纵向滚动 —— 两层滚动条叠在一起，滚轮到底时用户以为到末页了。 */
 .zt-scroll{max-height:520px;overflow:auto}
 .zt-broken{max-height:240px;overflow:auto}
+.zt-pool-scroll{overflow-x:auto;overflow-y:visible}
+
+/* 可排序表头：整格是按钮，点击切升降。箭头用 CSS 画，不占正文宽度，
+   否则「连板 ↑」会比「连板」宽，一列宽度随排序状态跳。 */
+.zt-sort{display:inline-flex;align-items:center;gap:2px;background:none;border:0;
+  padding:0;margin:0;font:inherit;color:inherit;cursor:pointer;white-space:nowrap}
+.zt-sort:hover{color:var(--ink)}
+.zt-sort:focus-visible{outline:2px solid var(--blue);outline-offset:2px;border-radius:4px}
+.zt-sort::after{content:"";width:0;height:0;border-left:3px solid transparent;
+  border-right:3px solid transparent;border-bottom:4px solid currentColor;
+  opacity:0;transition:opacity .12s}
+.zt-sort:hover::after{opacity:.35}
+.zt-sort.on{color:var(--ink);font-weight:600}
+.zt-sort.on::after{opacity:1}
+.zt-sort.on[data-dir="desc"]::after{border-bottom:0;border-top:4px solid currentColor}
+
+/* 翻页条：只在超过一页时出现。省略号两侧永远给首末页，中间窗口跟着当前页走 ——
+   涨停 120 家时把 6 页全列出来会占掉半行。 */
+.zt-page{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;
+  gap:8px;margin-top:12px;font-size:var(--fs-1);color:var(--ink3)}
+.zt-page[hidden]{display:none}
+.zt-page .pg{min-width:32px;height:28px;padding:0 8px;border-radius:8px;
+  border:1px solid var(--line);background:var(--card);color:var(--ink2);
+  font:inherit;cursor:pointer;font-variant-numeric:tabular-nums}
+.zt-page .pg:hover{border-color:var(--blue);color:var(--blue)}
+.zt-page .pg.on{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+.zt-page .pg[disabled]{opacity:.4;cursor:default}
+.zt-page .pg[disabled]:hover{border-color:var(--line);color:var(--ink2)}
+.zt-page .pg-gap{padding:0 2px}
 
 /* 连板徽章：首板中性、2~3 板琥珀、4 板以上红。
    一列一种结构，只有颜色和数字变，不给它加「N 连板」之类的长短文案。 */
@@ -2848,6 +2905,11 @@ th.num,td.num,.num{text-align:right}
   vector-effect:non-scaling-stroke}
 .zt-hist-svg .l-pr{fill:none;stroke:var(--amber);stroke-width:1.2;stroke-dasharray:3 3;
   vector-effect:non-scaling-stroke}
+/* 悬停命中区：每个交易日一条透明竖条，盖在折线上方接住鼠标。
+   折线本身是 polyline，逐点命中做不到（鼠标只能落在描边上），所以按 x 分段。
+   fill 必须是 transparent 而不是 none —— none 不接收事件。 */
+.zt-hist-svg .hit{fill:transparent;cursor:crosshair}
+.zt-hist-svg .hit:hover{fill:rgba(28,95,216,.07)}
 .zt-hist-ft{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin-top:8px;
   font-size:var(--fs-1);color:var(--ink3);font-variant-numeric:tabular-nums}
 .zt-hist-ft b{font-weight:600}
@@ -2933,14 +2995,17 @@ th.num,td.num,.num{text-align:right}
   /* 分段归因是 4 张窄表，2 列时每列只剩 171px，表格全在滚动 —— 直接堆叠 */
   .gt-seg{grid-template-columns:minmax(0,1fr)}
   /* 页面级 8+4 / 7+5 / 3+9 / 2+10 一律整宽堆叠 */
-  .ov-top,.mkp-split,.zt-cols,.mkx-row,.rt-cols,.jn-split,.stk-split,.ab-wrap,.scr-grid{
+  .ov-top,.mkp-split,.mkx-row,.rt-cols,.rt-pos-cols,.jn-split,.stk-split,.ab-wrap,.scr-grid,
+  .zt-top,.zt-three{
     grid-template-columns:minmax(0,1fr);gap:var(--grid-g-sm)}
   .ov-top>.ov-side,.ov-top>.ov-metrics,
   .mkp-split>.mkp-card,.mkp-split>.mkp-card:first-child,
-  .zt-cols>.zt-main,.zt-cols>.zt-side,
   .mkx-row>.mkx-card,.mkx-row>.mkx-card:first-child:nth-last-child(2),
   .mkx-row>.mkx-card:last-child:nth-child(2),
   .rt-cols>*:first-child,.rt-cols>*:last-child,
+  .rt-pos-cols>*:first-child,.rt-pos-cols>*:last-child,
+  .zt-top>*:first-child,.zt-top>*:last-child,
+  .zt-three>*,
   .jn-split>.jn-side,.jn-split>.jn-main,
   .stk-split>.stk-main,.stk-split>.stk-side,
   .ab-wrap>.ab-side,.ab-wrap>.ab-main{grid-column:auto}
