@@ -25,6 +25,12 @@ config.local.json
 .env.*
 secrets.json
 
+# 运行时配置：端口、本金、费率、自选股都在这里，用户会改。
+# 跟踪它会让「改了端口」变成一条 git diff，push 时还会把自己的本金带上去。
+# 首次运行从 config.example.json 复制一份即可（缺文件时 load_config() 返回 {}，
+# 代码里每个键都有默认值，不会崩）。
+config.json
+
 # ---------- 前端测试依赖（jsdom 等，装完即可复现，不入库） ----------
 node_modules/
 .pnpm-store/

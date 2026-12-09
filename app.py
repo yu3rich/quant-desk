@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hmac
 import json
 import mimetypes
 import os
@@ -138,8 +139,159 @@ def _on_unhandled(e):
     return jsonify({"ok": False, "error": str(e)}), 500
 
 
+# ---------------- 局域网模式（--lan）与只读保护 ----------------
+#
+# 默认只监听 127.0.0.1，本机自用谈不上鉴权。一旦 --lan 放开到局域网，
+# 同网段任何人都能打开这个端口 —— 那不是「多一个入口」，而是把账本、持仓、
+# 券商配置、选股参数全挂在一个没有登录的页面上。所以三条硬规矩：
+#   1. --lan 必须显式给口令（--token 或环境变量 QUANTDESK_TOKEN），否则启动失败
+#   2. 口令对了也只能读：非 GET 请求只放行下面白名单里的「查询类 POST」
+#   3. 配置写、账本写、券商账户、数据导入、运行控制一律 403
+#
+# 用白名单而不是黑名单：漏了白名单的后果是「某个功能在 LAN 下不可用」（看得见，
+# 用户会来问），漏了黑名单的后果是「某个写接口被放开」（看不见，也没人会问）。
+LAN = {"on": False, "token": ""}
+ALLOW = {"install": False}
+
+# 只读查询也走 POST 的接口：手机在局域网里看回测 / 参数扫描 / 候选 / 因子要靠它们。
+LAN_READONLY_POST = {
+    "/api/backtest", "/api/scan", "/api/screen/picks", "/api/factors",
+}
+
+
+def _lan_token_ok() -> bool:
+    """口令比对。用 compare_digest：普通 == 会在第一个不同字节就返回，
+    理论上能被计时侧信道逐位猜出来。"""
+    want = str(LAN["token"] or "")
+    if not want:
+        return False
+    got = request.args.get("token") or request.headers.get("X-Token") or ""
+    if not got:
+        auth = request.headers.get("Authorization") or ""
+        if auth.lower().startswith("bearer "):
+            got = auth[7:].strip()
+    if not got:
+        got = request.cookies.get("qd_token") or ""
+    return bool(got) and hmac.compare_digest(str(got), want)
+
+
+@app.before_request
+def _lan_guard():
+    if not LAN["on"]:
+        return None
+    if not _lan_token_ok():
+        return jsonify({"ok": False, "error":
+                        "局域网模式需要访问口令：用 http://<本机IP>:端口/?token=<口令> "
+                        "打开一次，浏览器会记住。"}), 401
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return None
+    if request.path not in LAN_READONLY_POST:
+        return jsonify({"ok": False, "error":
+                        "局域网模式是只读的：%s 会改配置或写账本，已拒绝。"
+                        "要改配置请在本机用 http://127.0.0.1:端口/ 打开。" % request.path}), 403
+    return None
+
+
+@app.after_request
+def _lan_remember(resp):
+    """用 ?token= 打开过一次就种 cookie，之后页面里的 js/css/接口请求不必再带口令。"""
+    if LAN["on"] and request.args.get("token") and _lan_token_ok():
+        resp.set_cookie("qd_token", LAN["token"], max_age=7 * 24 * 3600,
+                        httponly=True, samesite="Lax")
+    return resp
+
+
+def parse_argv(argv: list[str]) -> dict:
+    """解析 --lan / --token / --allow-install。
+
+    不用 argparse：只有三个开关，而 argparse 遇到 -h 会 sys.exit，
+    测试里还得捕 SystemExit，不如自己写十行。
+    """
+    def val(name: str) -> str:
+        for i, a in enumerate(argv):
+            if a == name and i + 1 < len(argv):
+                return argv[i + 1]
+            if a.startswith(name + "="):
+                return a.split("=", 1)[1]
+        return ""
+
+    return {
+        "lan": "--lan" in argv,
+        "token": val("--token") or os.environ.get("QUANTDESK_TOKEN", ""),
+        "allow_install": "--allow-install" in argv,
+    }
+
+
+def lan_boot_check(args: dict) -> str:
+    """--lan 的启动前校验。返回空串表示可以启动，否则是要打印并退出的原因。
+
+    单独抽出来是为了能被测试直接调用 —— 校验写在 __main__ 里就只能靠
+    「起一个进程看它退不退」来验，太笨重。
+    """
+    if not args.get("lan"):
+        return ""
+    tok = str(args.get("token") or "").strip()
+    if not tok:
+        return ("--lan 必须同时给口令：--token <口令>，或设环境变量 QUANTDESK_TOKEN。"
+                "\n       局域网模式没有账号体系，口令是唯一一道门；"
+                + "没有口令就等于整个网段随便看。")
+    if len(tok) < 8:
+        return "口令至少 8 位（当前 %d 位）。" % len(tok)
+    return ""
+
+
 def cfg():
     return quant.load_config()
+
+
+def _num0(v) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def tradable_today(codes: list[str]) -> dict[str, dict]:
+    """当日可成交性：一字涨停买不到、一字跌停卖不掉、停牌两个方向都不行。
+
+    只读本地快照，**不联网**。差额单是给人照着下单的，点开时再拉一次行情会让
+    每次刷新结果都不一样；而「能不能成交」本来就该按收盘那一刻的状态判。
+
+    只拦确定的：一字板（全天最低价就是涨停价）。「涨停但盘中打开过」放行，
+    只在备注里说一句 —— 那取决于排队，替用户砍掉等于替他择时。
+    """
+    snap = spot.load()
+    out: dict[str, dict] = {}
+    for raw in codes:
+        code = str(raw or "").strip()
+        if not code or code in out:
+            continue
+        q = snap.get(code) or snap.get(code.zfill(6)) or {}
+        if not q:
+            out[code] = {"ok_buy": False, "why_buy": "当日无快照（停牌或未收录）",
+                         "ok_sell": False, "why_sell": "当日无快照（停牌或未收录）"}
+            continue
+        px = _num0(q.get("price"))
+        lu, ld = _num0(q.get("limit_up")), _num0(q.get("limit_down"))
+        hi, lo = _num0(q.get("high")), _num0(q.get("low"))
+        if px <= 0:
+            out[code] = {"ok_buy": False, "why_buy": "当日无成交价（停牌）",
+                         "ok_sell": False, "why_sell": "当日无成交价（停牌）"}
+        elif lu > 0 and lo > 0 and lo >= lu - 0.005:
+            out[code] = {"ok_buy": False,
+                         "why_buy": "一字涨停（全天最低价就是涨停价），排到收盘也买不到",
+                         "ok_sell": True, "why_sell": ""}
+        elif ld > 0 and hi > 0 and hi <= ld + 0.005:
+            out[code] = {"ok_buy": True, "why_buy": "一字跌停（买单不拦）",
+                         "ok_sell": False,
+                         "why_sell": "一字跌停（全天最高价就是跌停价），卖不掉"}
+        elif lu > 0 and px >= lu - 0.005:
+            out[code] = {"ok_buy": True, "why_buy": "涨停但盘中打开过，能否买到看排队",
+                         "ok_sell": True, "why_sell": ""}
+        else:
+            out[code] = {"ok_buy": True, "why_buy": "", "ok_sell": True, "why_sell": ""}
+    return out
+
 
 
 def bind_host(force_lan: bool = False) -> str:
@@ -815,7 +967,16 @@ def acct_sources():
 
 @app.route("/api/acct/deps/install", methods=["POST"])
 def acct_deps_install():
-    """后台装缺失依赖（白名单 + 当前 venv + 国内镜像），不阻塞页面。"""
+    """后台装缺失依赖（白名单 + 当前 venv + 国内镜像），不阻塞页面。
+
+    默认关闭。运行时从 PyPI 拉包是一条供应链通道：包被投毒、镜像被劫持，
+    都轮不到你看代码。确实要在线装，启动时加 --allow-install。
+    """
+    if not ALLOW["install"]:
+        return jsonify({"ok": False, "error":
+                        "运行时安装已禁用（供应链风险）。请在本机执行："
+                        ".venv\\Scripts\\python.exe -m pip install easytrader，"
+                        "装完重启服务。"}), 403
     try:
         b = request.get_json(force=True) or {}
         return jsonify(acctsource.install_deps(b.get("deps") or []))
@@ -2324,7 +2485,16 @@ def plan_generate():
             return jsonify({"ok": False,
                             "error": "还没有选股结果，先去「选股工作台」跑一次"})
         # capital=0：用账本里的总资产；current=None：用最近一份账本持仓
-        r = portfolio.target(picks, capital=0, save_plan=True)
+        # 可成交性要把当前持仓也算进去：卖不掉的票（一字跌停 / 停牌）
+        # 同样不该出现在可下发的卖单里
+        try:
+            cur_list, _ov = portfolio.current_positions()
+        except Exception:
+            cur_list = []
+        codes = [str(x.get("code") or "") for x in picks] + \
+                [str(x.get("code") or "") for x in cur_list]
+        r = portfolio.target(picks, capital=0, save_plan=True,
+                             tradable=tradable_today(codes))
         return jsonify(r)
     except Exception as e:
         return fail(e)
@@ -2520,16 +2690,28 @@ def capital_api():
 
 
 if __name__ == "__main__":
+    args = parse_argv(sys.argv[1:])
+    err = lan_boot_check(args)
+    if err:
+        print("[错误] " + err)
+        sys.exit(1)
+    if args["lan"]:
+        LAN["on"], LAN["token"] = True, str(args["token"]).strip()
+    ALLOW["install"] = bool(args["allow_install"])
+
     c = cfg()
     port = int(c.get("port", 8765))
-    host = bind_host("--lan" in sys.argv)
+    host = bind_host(args["lan"])
     print("=" * 56)
     print("  QuantDesk - Local A-Share Quant Workbench")
     print("  Open in browser: http://127.0.0.1:%d/" % port)
     if host == "0.0.0.0":
         for u in lan_urls(port):
-            print("  LAN / phone  : %s" % u)
-        print("  [注意] 已放开到局域网：没有登录，同网段的人都能访问")
+            print("  LAN / phone  : %s/?token=<你的口令>" % u.rstrip("/"))
+        print("  [注意] 已放开到局域网：只读模式，写配置 / 写账本一律 403。")
+        print("         口令泄露等于账本泄露，用完请 Ctrl+C 关掉。")
+    if not ALLOW["install"]:
+        print("  运行时 pip 安装：已禁用（确需在线装，启动加 --allow-install）")
     print("  Press Ctrl+C or close this window to stop.")
     print("=" * 56)
     scheduler.start()          # 收盘后自动更新数据链（配置见「选股设置 → 数据准备」）
