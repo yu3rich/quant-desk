@@ -2598,3 +2598,80 @@ th.num,td.num,.num{text-align:right}
 #gtExp td.note-cell{white-space:normal;min-width:180px;max-width:320px;color:var(--ink3)}
 #gtSurf td.gt-cell{text-align:right;font-weight:650}
 
+
+/* ===================== 涨停板 =====================
+   打板视角。跟候选榜共用表格/卡片语言，但不共用任何打分。
+   两栏用 flex-wrap 自适应（主表 1.6 : 侧栏 1），窄屏自动折成上下，不需要新增 @media。
+   数字一律 tabular-nums，红涨绿跌。 */
+/* 情绪阶段徽章：红=高潮（赚钱效应最强）、绿=退潮（接力开始亏钱）、
+   灰=冰点（不是跌，是没人玩）、琥珀=修复（还在犹豫）。 */
+.pill.hot{background:var(--up-soft);color:var(--up)}
+.pill.cool{background:var(--down-soft);color:var(--down)}
+.pill.mid{background:var(--amber-soft);color:var(--amber)}
+.pill.cold{background:var(--canvas);color:var(--ink3)}
+
+/* 六格情绪指标。每格一个数 + 一句话说明（说明走 data-tip，不占版面）。 */
+.zt-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(104px,100%),1fr));
+  gap:8px;margin-top:12px}
+.zt-stat{display:flex;flex-direction:column;gap:2px;padding:8px 12px;border-radius:8px;
+  background:var(--inset);min-width:0}
+.zt-stat b{font-size:var(--fs-5);font-weight:600;line-height:1.15;
+  font-variant-numeric:tabular-nums;white-space:nowrap}
+.zt-stat b i{font-size:var(--fs-1);font-weight:400;font-style:normal;color:var(--ink3);margin-left:2px}
+.zt-stat span{font-size:var(--fs-1);color:var(--ink3);white-space:nowrap}
+.zt-stat b.up{color:var(--up)}
+.zt-stat b.down{color:var(--down)}
+
+/* 近 20 日迷你柱：柱高＝涨停家数，颜色按「涨停是否多于跌停」定。
+   刻意不用 ECharts —— 这是装饰性上下文，纯 CSS 不会在无头环境首屏空白。 */
+.zt-spark-wrap{margin-top:12px}
+.zt-spark-h{display:flex;align-items:center;justify-content:space-between;
+  font-size:var(--fs-1);color:var(--ink3);margin-bottom:4px;gap:8px}
+.zt-spark-h .lg{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.zt-spark-h .sw{width:8px;height:8px;border-radius:2px;display:inline-block;margin-right:2px}
+.zt-spark-h .sw.up{background:var(--up)}
+.zt-spark-h .sw.down{background:var(--down)}
+.zt-spark{display:flex;align-items:flex-end;gap:2px;height:72px;padding:0 2px}
+.zt-sp{flex:1 1 0;min-width:0;height:100%;display:flex;align-items:flex-end;cursor:default}
+.zt-sp i{width:100%;display:block;border-radius:2px 2px 0 0}
+.zt-sp i.u{background:var(--up)}
+.zt-sp i.d{background:var(--down)}
+
+/* 连板梯队：从首板到最高板，越高越红 —— 那是这轮情绪的身位。 */
+.zt-ladder{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;margin-top:12px}
+.zt-ld{display:flex;align-items:baseline;gap:4px;padding:4px 12px;border-radius:8px;
+  background:var(--inset)}
+.zt-ld b{font-size:var(--fs-4);font-weight:600;font-variant-numeric:tabular-nums}
+.zt-ld span{font-size:var(--fs-1);color:var(--ink3)}
+.zt-ld.l2{background:var(--amber-soft)}
+.zt-ld.l2 b{color:var(--amber)}
+.zt-ld.l4{background:var(--up-soft)}
+.zt-ld.l4 b{color:var(--up)}
+.zt-ld-tip{flex:1 1 100%;font-size:var(--fs-1);color:var(--ink3);margin-top:4px;line-height:1.5}
+
+.zt-cols{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
+.zt-main{flex:1.6 1 420px;min-width:0}
+.zt-side{flex:1 1 300px;min-width:0}
+.zt-scroll{max-height:520px;overflow:auto}
+.zt-broken{max-height:240px;overflow:auto}
+
+/* 连板徽章：首板中性、2~3 板琥珀、4 板以上红。
+   一列一种结构，只有颜色和数字变，不给它加「N 连板」之类的长短文案。 */
+.zt-bd{display:inline-block;padding:1px 8px;border-radius:10px;
+  font-size:var(--fs-1);font-weight:600;white-space:nowrap}
+.zt-bd.l1{background:var(--canvas);color:var(--ink3)}
+.zt-bd.l2{background:var(--amber-soft);color:var(--amber)}
+.zt-bd.l4{background:var(--up-soft);color:var(--up)}
+/* 板块龙头：本行业连板最高 + 成交额最大 */
+.zt-lead{display:inline-block;margin-left:4px;padding:0 4px;border-radius:4px;
+  background:var(--up-soft);color:var(--up);font-size:var(--fs-1);font-weight:600}
+/* 板块涨停家数：独立涨停（只有它自己）用灰，2 家以上加深。
+   只放数字、不放「独立」这种文案 —— 文案会让这一列宽度随内容跳。 */
+.zt-sec-n{color:var(--ink);font-weight:600}
+.zt-sec-1{color:var(--ink3)}
+.zt-cl{font-variant-numeric:tabular-nums}
+/* 板块效应可点：选中一行只看该行业的涨停票 */
+#ztSecBody tr{cursor:pointer}
+#ztSecBody tr:hover{background:var(--inset)}
+#ztSecBody tr.on{background:var(--blue-soft)}
+#ztSecBody tr.on td{color:var(--blue)}

@@ -50,6 +50,15 @@ CREATE TABLE IF NOT EXISTS bars(
   open REAL, high REAL, low REAL, close REAL,
   volume REAL, amount REAL, pct REAL, turnover REAL,
   PRIMARY KEY(code, date)) WITHOUT ROWID;
+-- bars 的主键是 (code, date)，按 code 查很快，但「按日期查全市场」这一侧完全没索引 ——
+-- 涨停板、情绪趋势、覆盖率这些都要按 date 取，实测每次全表扫 0.89s（986 万行）。
+-- 只建单列 (date) 还不够：聚合「某日涨幅 >= x 的家数」时 pct 不在索引里，
+-- 每行都要回表，250 天聚合仍要 8.6s。做成 (date, pct) 覆盖索引后：
+--   按日期查全市场   0.89s → 0.000s
+--   250 天涨停家数聚合 8.6s → 0.060s
+-- 代价：首次建索引 10s、空间 +200MB，之后每写一根 bar 多维护一次（每日 5000 行可忽略）。
+-- 单列 (date) 与它前缀重复，别再单独建。加之前都量过。
+CREATE INDEX IF NOT EXISTS idx_bars_date_pct ON bars(date, pct);
 CREATE TABLE IF NOT EXISTS bar_meta(
   code TEXT PRIMARY KEY, basis TEXT, source TEXT, updated TEXT,
   last_date TEXT, start TEXT, rows INTEGER);

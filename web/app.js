@@ -988,6 +988,223 @@ function etpRender() {
 }
 
 /* ---------------- 期货页 ---------------- */
+/* ---------------- 涨停板 ----------------
+   打板视角（1~3 日），跟候选榜（20~60 日截面选股）是两个物种：共用日线数据，
+   但这里的涨停数、连板、晋级率一个都不进 24 因子 —— 这些是事件级/全市场级信号，
+   塞进个股截面因子做行业中性化后方差直接归零，等于给每只票加同一个常数。
+
+   这一页只回答两件事：「今天市场在炒什么」「今天该不该出手」。不产出买入建议。
+
+   数据来自 /api/ztboard：纯日线计算、不发网络请求，冷算 1.4s、缓存后 1ms。
+   所以进页面直接读，不需要轮询、不需要骨架屏（长任务才走右上角状态灯）。 */
+const ZT = { data: null, at: 0, busy: false, sec: "" };
+const ZT_TTL = 600000;     // 日线一天只变一次，10 分钟缓存足够
+/* 情绪四阶段的徽章配色。红=热、绿=冷，跟涨跌色同一套语义：
+   高潮是红的（赚钱效应最强），退潮是绿的（接力开始亏钱），
+   冰点用中性灰（不是「跌」，是「没人玩」），修复用琥珀（还在犹豫）。 */
+const ZT_PHASE = {
+  climax: ["hot", "高潮"], ebb: ["cool", "退潮"],
+  cold: ["cold", "冰点"], repair: ["mid", "修复"],
+};
+
+function ztLoad(force) {
+  if (!$("#ztStats")) return;
+  if (!force && ZT.data && Date.now() - ZT.at < ZT_TTL) { ztPaint(); return; }
+  if (ZT.busy) return;
+  ZT.busy = true;
+  if (!ZT.data) {
+    const st = $("#ztStats");
+    if (st) st.innerHTML = '<span class="hint">读取涨停数据…</span>';
+  }
+  api("/api/ztboard").then((d) => {
+    ZT.busy = false;
+    if (!d || !d.ok) {
+      const st = $("#ztStats");
+      if (st) st.innerHTML = '<span class="hint">' + esc((d && d.error) || "读取失败") + "</span>";
+      return;
+    }
+    ZT.data = d;
+    ZT.at = Date.now();
+    ZT.sec = "";
+    ztPaint();
+  }).catch(() => { ZT.busy = false; });
+}
+
+function ztPaint() {
+  const d = ZT.data;
+  if (!d) return;
+  const m = d.mood || {};
+  const ph = ZT_PHASE[m.phase] || ["cold", m.phase_text || "—"];
+  const pill = $("#ztPhase");
+  if (pill) {
+    pill.className = "pill " + ph[0];
+    pill.textContent = ph[1];
+    pill.dataset.tip = [
+      "涨停 " + m.zt + " 家、封板率 " + m.seal + "%",
+      "阶段阈值：涨停 ≥ " + 107 + " 家且封板率 ≥ 65.5% 算高潮；" +
+        "涨停 ≥ 107 家但在回落算退潮；涨停 < 62 家且跌停多算冰点；其余算修复",
+      "阈值锚在近 250 个交易日的真实分位，固定值而不是动态分位 —— " +
+        "动态分位会让「高潮」在不同月份指不同的事，建立不起稳定预期",
+    ].join("；");
+  }
+  const meta = $("#ztMeta");
+  if (meta) {
+    meta.textContent = "数据日 " + (d.day || "—") +
+      " · 涨停家数在近 " + (m.seq_n || 250) + " 个交易日里排 " + (m.percentile || 0) + " 分位 · " +
+      d.at;
+  }
+  const st = $("#ztStats");
+  if (st) st.innerHTML = ztStatsHtml(m);
+  const sp = $("#ztSpark");
+  if (sp) sp.innerHTML = ztSparkHtml(d.trend || []);
+  const ld = $("#ztLadder");
+  if (ld) ld.innerHTML = ztLadderHtml(d.ladder || [], m);
+  const hint = $("#ztListHint");
+  if (hint) hint.textContent = ZT.sec ? "只看 " + ZT.sec : "共 " + (d.list || []).length + " 只";
+  const bAll = $("#btnZtAll");
+  if (bAll) bAll.hidden = !ZT.sec;
+  const body = $("#ztBody");
+  const rows = ztFiltered();
+  if (body) body.innerHTML = ztRowsHtml(rows);
+  const em = $("#ztEmpty");
+  if (em) em.hidden = !!rows.length;
+  const sb = $("#ztSecBody");
+  if (sb) sb.innerHTML = ztSecHtml(d.sectors || []);
+  const se = $("#ztSecEmpty");
+  if (se) se.hidden = !!(d.sectors || []).length;
+  const bb = $("#ztBrokenBody");
+  if (bb) bb.innerHTML = ztBrokenHtml(d.broken || []);
+  const be = $("#ztBrokenEmpty");
+  if (be) be.hidden = !!(d.broken || []).length;
+  const bh = $("#ztBrokenHint");
+  if (bh) bh.textContent = (d.broken || []).length ? (d.broken || []).length + " 只" : "";
+}
+
+/** 当前选中的行业筛选后的涨停池 */
+function ztFiltered() {
+  const list = (ZT.data && ZT.data.list) || [];
+  return ZT.sec ? list.filter((x) => x.industry === ZT.sec) : list;
+}
+
+/** 六个情绪指标。每个都带「这个数怎么读」，不给孤立数字。 */
+function ztStatsHtml(m) {
+  const cells = [
+    ["涨停", m.zt, "家", "up", "收盘封住涨停的家数。看绝对数没意义，看它在近一年的分位 —— " +
+      "今天排 " + (m.percentile || 0) + " 分位"],
+    ["炸板", m.zb, "家", "", "盘中摸到过涨停价、收盘没封住。炸板多说明分歧大、有人在高位出货"],
+    ["跌停", m.dt, "家", "down", "收盘跌停的家数。跌停突然放大往往意味着情绪在退潮"],
+    ["封板率", m.seal, "%", "up", "涨停家数 ÷ 触及涨停家数。封板率高说明资金愿意持股过夜，" +
+      "低说明大家都在做日内"],
+    ["最高板", m.max_board, "板", "", "当日最高的连板数。它代表这轮情绪的天花板 —— " +
+      "天花板被打开，后面才有空间"],
+    ["晋级率", m.promote, "%", "", "昨日涨停的 " + (m.prev_zt || 0) + " 只里，" +
+      (m.promoted || 0) + " 只今天继续涨停。这是打板能不能赚钱最直接的指标"],
+  ];
+  return cells.map(([label, val, unit, cls, tip]) => {
+    const show = val == null ? "—" : numText(val, unit === "%" ? 1 : 0);
+    return '<div class="zt-stat" data-tip="' + esc(tip) + '">' +
+      '<b class="' + cls + '">' + show + (unit === "家" ? "" : '<i>' + unit + "</i>") + "</b>" +
+      '<span>' + label + "</span></div>";
+  }).join("");
+}
+
+/** 近 20 日迷你柱：柱高＝涨停家数，颜色按「涨停是否多于跌停」定红绿。
+    刻意不用 ECharts —— 这是装饰性上下文，纯 CSS 不会在无头环境首屏空白。 */
+function ztSparkHtml(trend) {
+  if (!trend.length) return '<span class="hint">还没有足够的历史</span>';
+  const max = Math.max(1, ...trend.map((x) => Math.max(x.zt, x.dt)));
+  return trend.map((x) => {
+    const h = Math.max(6, Math.round((x.zt / max) * 100));
+    const cls = x.zt >= x.dt ? "u" : "d";
+    return '<div class="zt-sp" data-tip="' + esc(
+      x.day + "：涨停 " + x.zt + " 家、炸板 " + x.zb + " 家、跌停 " + x.dt +
+      " 家，封板率 " + x.seal + "%") + '">' +
+      '<i class="' + cls + '" style="height:' + h + '%"></i></div>';
+  }).join("");
+}
+
+/** 连板梯队：从首板到最高板。越高的板越红 —— 那是这轮情绪的身位。 */
+function ztLadderHtml(ladder, m) {
+  if (!ladder.length) return '<span class="hint">今天没有连板</span>';
+  const top = ladder[ladder.length - 1].board;
+  return ladder.map((x) => {
+    const cls = x.board >= 4 ? "l4" : x.board >= 2 ? "l2" : "l1";
+    const name = x.board === 1 ? "首板" : x.board + " 板";
+    return '<div class="zt-ld ' + cls + '" data-tip="' + esc(
+      x.board === 1 ? "昨天没涨停、今天第一次涨停，共 " + x.n + " 只"
+        : "连续 " + x.board + " 个交易日涨停，共 " + x.n + " 只") + '">' +
+      '<b>' + x.n + "</b><span>" + name + "</span></div>";
+  }).join("") +
+    (top >= 2 ? '<div class="zt-ld-tip">最高 ' + top + " 板 · 它代表这轮情绪的天花板；" +
+      "天花板打不开，后面的票就没有空间</div>" : "");
+}
+
+/** 涨停池。按连板高度排序（同高度看成交额），身位比什么都重要。 */
+function ztRowsHtml(list) {
+  if (!list.length) return "";
+  return list.map((x, i) => {
+    const bcls = x.board >= 4 ? "l4" : x.board >= 2 ? "l2" : "l1";
+    const btxt = x.board === 1 ? "首板" : x.board + "板";
+    const amt = x.amount == null ? "" :
+      (x.amount >= 1e8 ? numText(x.amount / 1e8, 1) + "亿" : numText(x.amount / 1e4, 0) + "万");
+    // 「板块涨停」这一列只放数字，独立涨停（只有它自己）用灰色 —— 
+    // 一列一种结构，不给它加「独立」之类的文案，否则这列宽度会随文案跳。
+    const secN = x.sector_zt == null ? null : Number(x.sector_zt);
+    return '<tr data-code="' + esc(x.code) + '" data-ind="' + esc(x.industry) + '">' +
+      "<td>" + (i + 1) + "</td>" +
+      '<td><button type="button" class="codelink zt-cl" data-code="' + esc(x.code) + '">' +
+        esc(x.code) + "</button></td>" +
+      "<td>" + boardName(x.code, x.name) + (x.is_lead ? ' <span class="zt-lead" data-tip="' +
+        esc("本行业今天连板最高、成交额最大，通常被当成这条线的龙头") + '">龙</span>' : "") + "</td>" +
+      "<td>" + esc(x.industry || "未分类") + "</td>" +
+      '<td><span class="zt-bd ' + bcls + '">' + btxt + "</span></td>" +
+      '<td class="num">' + fmtPct(x.pct) + "</td>" +
+      '<td class="num">' + amt + "</td>" +
+      '<td class="num">' + (x.turnover == null ? "" : numText(x.turnover, 1) + "%") + "</td>" +
+      '<td class="num">' + (secN == null ? "" : '<span class="' +
+        (secN > 1 ? "zt-sec-n" : "zt-sec-1") + '">' + secN + "</span>") + "</td>" +
+      "</tr>";
+  }).join("");
+}
+
+/** 板块效应：涨停最集中的行业。点一行只看该行业。 */
+function ztSecHtml(sectors) {
+  if (!sectors.length) return "";
+  return sectors.map((s) => {
+    const on = ZT.sec === s.industry;
+    return '<tr data-sec="' + esc(s.industry) + '"' + (on ? ' class="on"' : "") + ">" +
+      "<td>" + esc(s.industry) + "</td>" +
+      '<td class="num"><b>' + s.zt + "</b></td>" +
+      '<td class="num">' + (s.hit == null ? "" : numText(s.hit, 1) + "%") + "</td>" +
+      '<td class="num">' + fmtPct(s.avg_pct) + "</td>" +
+      "</tr>";
+  }).join("");
+}
+
+/** 炸板：盘中摸到涨停价、收盘没封住。最能说明分歧有多大。 */
+function ztBrokenHtml(broken) {
+  if (!broken.length) return "";
+  return broken.slice(0, 20).map((x) =>
+    '<tr data-code="' + esc(x.code) + '">' +
+      '<td><button type="button" class="codelink zt-cl" data-code="' + esc(x.code) + '">' +
+        esc(x.code) + "</button></td>" +
+      "<td>" + esc(x.name || "") + "</td>" +
+      '<td class="num">' + fmtPct(x.high_pct) + "</td>" +
+      '<td class="num">' + fmtPct(x.pct) + "</td>" +
+      "</tr>").join("");
+}
+
+function ztPickSec(ind) {
+  ZT.sec = ZT.sec === ind ? "" : ind;
+  ztPaint();
+}
+
+function ztToStock(code) {
+  STK.code = String(code || "");
+  STK.loaded = false;     // 让 ensureTabData 重新画像
+  switchTab("stock");
+}
+
 async function ftpLoad(force) {
   if (!$("#futTable")) return;
   if (!FTP.data) {
@@ -6260,7 +6477,7 @@ const ABOUT_DOC = [
     ]
   },
   {
-    id: "map", title: "页面地图", tag: "17 页",
+    id: "map", title: "页面地图", tag: "18 页",
     blocks: [
       { p: "左侧导航按用途分五组，每页只做一件事。下面的顺序就是推荐的使用顺序。" },
       { h: "研究" },
@@ -6275,6 +6492,7 @@ const ABOUT_DOC = [
         ["行情走势", "单只标的的 K 线与指标叠加，用来核对信号位置，不做预测；下半是当天的资金面与资讯。"],
         ["ETF 资金流向", "30 只 ETF 的规模、成交、换手、主动买卖差、折溢价与申赎净流入，分宽基/行业/跨境/商品四组；回答「钱在申购还是赎回」。"],
         ["期货主力", "35 个品种的沉淀资金、持仓变化、资金净流入与近 5 日，分七个板块；回答「钱在哪个品种里加仓」。"],
+        ["涨停板", "当日涨停池、连板梯队、封板率与晋级率、板块效应与炸板；按情绪四阶段判断「今天该不该出手」。1~3 日视角，不进选股打分。"],
         ["因子体检", "单因子 IC/RankIC、分层收益、换手与相关性；判断某个因子是不是已经被榨干，再决定要不要加维度。"],
         ["参数扫描", "对 TopN、持有期、行业上限等做网格，输出参数敏感度，避免只看一组「最好看」的参数。"]
       ] },
@@ -6389,6 +6607,40 @@ const ABOUT_DOC = [
         ["成交额是估的", "商品期货接口不给成交额，用 成交量 × 乘数 × 最新价 估，和文华/同花顺的口径一致。股指期货有现成值，直接用。"]
       ] },
       { note: "不做交易、不做回测、不做连续合约换月。数据是新浪实时（`nf_` 前缀，商品 44 字段、股指 50 字段两套布局），拿不到时退日线并把整页标成「日线口径」。" }
+    ]
+  },
+  {
+    id: "zt", title: "涨停板", tag: "情绪 / 连板 / 板块",
+    blocks: [
+      { p: "打板是 1~3 日的事，候选榜是 20~60 日的事。这一页**共用日线数据，但一条都不进 24 因子、不进选股打分** —— 涨停数、连板高度、晋级率都是事件级与全市场级信号，塞进个股截面因子做行业中性化后方差直接归零，等于给每只票加同一个常数。它只回答两件事：今天市场在炒什么、今天该不该出手。" },
+      { h: "判定口径" },
+      { kv: [
+        ["涨停", "收盘涨幅 ≥ 板块限幅 − 0.25 个百分点。主板 10%、创业板/科创板 20%、ST 5%。"],
+        ["为什么减 0.25", "涨停价按分四舍五入，低价股的真实涨停涨幅会低于 10%。实测 2026-12-08 按真实价反推有 127 家涨停，其中一只 3.24→3.56 只有 +9.88%，按「≥9.9」判会漏。"],
+        ["ST 为什么单独算", "同一天 127 家里有 8 只是 ST，涨幅落在 5.5~9.9 区间。不单独按 5% 判，整条 ST 连板就会被漏掉。"],
+        ["炸板", "盘中最高价摸到涨停价、收盘没封住。最高价用 (最高 ÷ 收盘 − 1) + 收盘涨幅 反推，与涨幅同口径（都是复权口径），误差同源。"],
+        ["连板", "含当日在内连续涨停的天数。首板 = 昨天没涨停、今天第一次涨停。"],
+        ["封板率", "涨停家数 ÷（涨停 + 炸板）。高说明资金愿意持股过夜，低说明都在做日内。"],
+        ["晋级率", "昨日涨停的票里今天继续涨停的比例。这是打板能不能赚钱最直接的指标。"],
+        ["板块效应", "同行业今天几家涨停。大于 1 说明是板块行为，不是个股独立行情。「龙」是本行业连板最高 + 成交额最大的那只，通常被当成这条线的龙头。"]
+      ] },
+      { h: "情绪四阶段" },
+      { p: "阈值锚在近 250 个交易日的真实分位（涨停 P25=62 / P75=107、封板率中位 65.5%），用固定值而不是动态分位 —— 动态分位会让「高潮」在不同月份指不同的事，建立不起稳定预期。分位作为附带信息单独显示在标题下方。" },
+      { kv: [
+        ["高潮", "涨停 ≥ 107 家且封板率 ≥ 65.5%。赚钱效应最强，同时也是风险最集中的时候。"],
+        ["退潮", "涨停 ≥ 107 家但已在回落。高位开始接不动。"],
+        ["冰点", "涨停 < 62 家，且跌停多或继续在降。没人玩。"],
+        ["修复", "其余情况。市场在犹豫，方向还没定。"]
+      ] },
+      { note: "**这一页不产出买入建议。** 涨停不是买入信号，连板高度也不是。它给的是「今天市场的状态」，用来决定仓位和该不该出手，而不是买哪只。点代码跳单股分析看横截面位置。" },
+      { h: "已知边界" },
+      { ul: [
+        "**北交所没有数据**：本地日线里 0 条北交记录，所以只覆盖沪深主板、创业板、科创板；涨停家数比行情软件少几家是正常的。",
+        "**分时不留存**：第一次封板的时刻只有当天盘中能拿到，历史不可回溯，所以这一页没有「涨停时间」这一列，不拿近似值凑。",
+        "**没有资讯源**：给不出「因为 XX 利好涨停」。这一页只陈列盘面证据（身位、板块、资金、位置），不编消息面。",
+        "**ST 用当前名字判**：历史回看时公司可能已经摘帽戴帽，早年连板可能判错。这是已知瑕疵，不是 bug。",
+        "**没有封单强度**：腾讯行情里有买一量（封单额），但本地快照白名单没存它，所以这一版不显示封单。补上要改每日快照写入，属于下一阶段。"
+      ] }
     ]
   },
   {
@@ -9025,7 +9277,7 @@ const TAB_TITLES = {
   gate: "验收门槛",
   overview: "回测总览", kline: "行情走势", factors: "因子体检", scan: "参数扫描",
   hub: "数据中枢", ind: "行业与强度",
-  etf: "ETF 资金流向", fut: "期货主力",
+  etf: "ETF 资金流向", fut: "期货主力", zt: "涨停板",
   pool: "股票池与行情", real: "实盘复盘", journal: "复盘日记",
   terms: "术语表", about: "关于"
 };
@@ -9033,7 +9285,7 @@ const TAB_GROUPS = {
   screen: "选股", stock: "选股", picks: "选股",
   gate: "验证", overview: "验证", factors: "验证", scan: "验证",
   kline: "行情与数据", pool: "行情与数据", ind: "行情与数据", hub: "行情与数据",
-  etf: "行情与数据", fut: "行情与数据",
+  etf: "行情与数据", fut: "行情与数据", zt: "行情与数据",
   real: "实盘", journal: "实盘",
   terms: "其他", about: "其他"
 };
@@ -9046,7 +9298,7 @@ const TAB_GROUP_KEY = {
   screen: "screen", stock: "screen", picks: "picks",
   gate: "gate", overview: "verify", kline: "market", factors: "data", scan: "verify",
   hub: "data", ind: "data", pool: "data", real: "real", journal: "real",
-  etf: "market", fut: "market",
+  etf: "market", fut: "market", zt: "market",
   terms: "other", about: "other"
 };
 const POOL_LOADED = { done: false };
@@ -9082,6 +9334,8 @@ function ensureTabData(name) {
   }
   if (name === "etf") etpLoad(false);
   if (name === "fut") ftpLoad(false);
+  // 涨停板：数据一天只变一次，进页面读一次、10 分钟内再进走缓存（后端也有 TTL）
+  if (name === "zt") ztLoad(false);
   if (name === "overview") {
     // 参数一字未改就直接复用上一次结果，不再每次切页都重跑。
     // 扫描页只要热力图，不需要完整回测（K 线/月度/成交明细都在总览），
@@ -10027,6 +10281,29 @@ function bind() {
     const el = e.target.closest(".codelink");
     if (el) toggleScrDetail(el.dataset.code);
   });
+  /* 涨停板：代码 → 单股分析；行业行 → 只看该行业；刷新按钮 → 强制重算。
+     点代码跳走而不是就地展开 —— 这一页已经有 8 列，再塞一个展开行会比候选榜更挤，
+     而单股分析页本来就有分时、因子分位、多空辩论，不需要在这里重复一遍。 */
+  if ($("#ztBody")) {
+    $("#ztBody").addEventListener("click", (e) => {
+      const el = e.target.closest(".zt-cl");
+      if (el) ztToStock(el.dataset.code);
+    });
+  }
+  if ($("#ztBrokenBody")) {
+    $("#ztBrokenBody").addEventListener("click", (e) => {
+      const el = e.target.closest(".zt-cl");
+      if (el) ztToStock(el.dataset.code);
+    });
+  }
+  if ($("#ztSecBody")) {
+    $("#ztSecBody").addEventListener("click", (e) => {
+      const tr = e.target.closest("tr[data-sec]");
+      if (tr) ztPickSec(tr.dataset.sec);
+    });
+  }
+  if ($("#btnZtReload")) $("#btnZtReload").addEventListener("click", () => ztLoad(true));
+  if ($("#btnZtAll")) $("#btnZtAll").addEventListener("click", () => { ZT.sec = ""; ztPaint(); });
   $("#strategy").addEventListener("change", renderParams);
   $("#stockSel").addEventListener("change", (e) => { $("#code").value = e.target.value; });
   $("#btnRun").addEventListener("click", () => runBacktest());

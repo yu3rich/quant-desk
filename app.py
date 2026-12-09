@@ -49,6 +49,7 @@ import etfdata
 import futdata
 import newsfeed
 import wind
+import ztboard
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -1046,6 +1047,24 @@ def screen_freshness():
     """流水线时效：行情 / 快照 / 训练集 / 模型各落后几个交易日，以及建议动作。"""
     try:
         return jsonify(pipeline.freshness())
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/ztboard")
+def zt_board():
+    """涨停板：涨停池、连板梯队、情绪指标、板块效应。
+
+    全部从 bars 日线算，不发网络请求，所以可以同步返回（冷算 1.4s、缓存后 1ms）。
+    单独一个接口、不塞进 /api/screen/run：这一层跟选股链路没有关系 ——
+    打板看的是 1~3 日，候选榜是 20~60 日，混在一起会同时毁掉两边。
+
+    day 参数留着手动回看历史，前端目前只取最新数据日。
+    """
+    try:
+        day = str(request.args.get("day") or "").strip()
+        d = ztboard.snapshot(day)
+        return jsonify(d) if d.get("ok") else jsonify(d), 200
     except Exception as e:
         return fail(e)
 

@@ -113,6 +113,10 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13V6M7 13V3M11 13V8M15 13V5"/><path d="M1.6 13h13"/><path d="M3 6l4-3 4 5 4-3"/></svg>
           <span>期货主力</span>
         </button>
+        <button class="tab nav-item" data-tab="zt">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 12.4 6 4.2l3.2 4.6L12 6l2 6.4Z"/><path d="M9.4 3.2 12 1.8l.6 2.8"/></svg>
+          <span>涨停板</span>
+        </button>
         <button class="tab nav-item" data-tab="pool">
           <svg viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="4" rx="5.4" ry="2.2"/><path d="M2.6 4v8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V4M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
           <span>股票池与行情</span>
@@ -1684,6 +1688,92 @@
           <tbody id="indMemBody"></tbody>
         </table></div>
         <div class="empty" id="indMemEmpty">点上方行业名，查看成分股。</div>
+      </div>
+    </section>
+
+    <!-- ===================== 涨停板 =====================
+         打板视角：1~3 日。跟候选榜（20~60 日截面选股）是两个物种，
+         共用日线数据但不共用打分 —— 这里的涨停数、连板、晋级率都不进 24 因子。 -->
+    <section class="panel" data-panel="zt">
+      <div class="card">
+        <div class="scr-table-head">
+          <div>
+            <h3>今日情绪 <span class="pill" id="ztPhase">—</span></h3>
+            <p class="cap" id="ztMeta">正在读取涨停数据…</p>
+          </div>
+          <div class="btn-row" style="margin:0">
+            <button class="btn sec sm" id="btnZtReload">刷新</button>
+          </div>
+        </div>
+        <div class="zt-stats" id="ztStats"></div>
+        <div class="zt-spark-wrap">
+          <div class="zt-spark-h">
+            <span class="ct">近 20 个交易日 · 涨停与跌停家数</span>
+            <span class="lg"><i class="sw up"></i>涨停<i class="sw down"></i>跌停</span>
+          </div>
+          <div class="zt-spark" id="ztSpark"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="scr-table-head">
+          <div>
+            <h3>连板梯队</h3>
+            <p class="cap" id="ztLadderMeta">按连续涨停天数分档</p>
+          </div>
+        </div>
+        <div class="zt-ladder" id="ztLadder"></div>
+      </div>
+
+      <div class="zt-cols">
+        <div class="card zt-main">
+          <div class="scr-table-head">
+            <div>
+              <h3>涨停池 <span class="hint" id="ztListHint"></span></h3>
+              <p class="cap" id="ztListCap">按连板高度排序，同高度看成交额</p>
+            </div>
+            <span class="scr-head-tags">
+              <button class="btn sec sm" id="btnZtAll" hidden>全部行业</button>
+            </span>
+          </div>
+          <div class="scroll zt-scroll"><table class="pool-table t-left" id="ztTable">
+            <thead><tr>
+              <th>#</th><th>代码</th>
+              <th data-tip="板块角标：沪/深/科/创，悬停看全称">名称</th>
+              <th>行业</th>
+              <th data-tip="含当日在内连续涨停的天数。首板是昨天没涨停、今天第一次涨停">连板</th>
+              <th data-tip="当日收盘涨幅。按板块限幅判定涨停（主板 10%、创业/科创 20%、ST 5%）">涨幅</th>
+              <th data-tip="当日成交额。连板高度相同时排在前面的是资金更认可的">成交额</th>
+              <th data-tip="当日换手率。换手过高说明分歧大、接力盘多，不一定更好">换手</th>
+              <th data-tip="这个行业今天有几只涨停。大于 1 说明是板块行为，不是个股独立行情">板块涨停</th>
+            </tr></thead>
+            <tbody id="ztBody"></tbody>
+          </table></div>
+          <div class="empty" id="ztEmpty" style="display:none">今天没有涨停的票（或日线还没更新）。</div>
+        </div>
+
+        <div class="card zt-side">
+          <h3>板块效应</h3>
+          <p class="cap">今天涨停最集中的行业。点一行只看该行业。</p>
+          <div class="scroll zt-scroll"><table class="pool-table t-left" id="ztSecTable">
+            <thead><tr>
+              <th>行业</th>
+              <th data-tip="该行业今日涨停家数">涨停</th>
+              <th data-tip="涨停家数 ÷ 该行业有行情的成分股数。占比高说明整条线在动，不只是个别票">占比</th>
+              <th data-tip="该行业今日成分股平均涨幅">均涨</th>
+            </tr></thead>
+            <tbody id="ztSecBody"></tbody>
+          </table></div>
+          <div class="empty" id="ztSecEmpty" style="display:none">今天没有成板块的涨停。</div>
+
+          <h3 style="margin-top:16px">炸板 <span class="hint" id="ztBrokenHint"></span></h3>
+          <p class="cap">盘中摸到涨停价、收盘没封住。这批票最能说明分歧有多大。</p>
+          <div class="scroll zt-broken"><table class="pool-table t-left" id="ztBrokenTable">
+            <thead><tr><th>代码</th><th>名称</th><th>最高涨幅</th><th>收盘涨幅</th></tr></thead>
+            <tbody id="ztBrokenBody"></tbody>
+          </table></div>
+          <div class="empty" id="ztBrokenEmpty" style="display:none">今天没有炸板。</div>
+        </div>
       </div>
     </section>
 
