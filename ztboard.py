@@ -16,8 +16,9 @@
   反推，和 pct 同口径（都是复权口径），误差同源，不需要另取未复权价。
 - **ST 用当前名字判**（spot.csv）。历史回看时公司可能已经摘帽/戴帽，这是已知瑕疵，
   写进「关于」了，别当成 bug。
-- **北交所不在 bars 里**（0 条），只覆盖沪深主板 / 创业板 / 科创板，
-  所以涨停家数比行情软件少几家是正常的。
+- **北交所在 bars 里，但代码段是 920xxx、口径是 qfq**（沪深是 hfq），限幅 30%。
+  判定必须认 92 前缀 —— 早先只认 4/8，920 开头会被当成主板 10%，
+  全历史 6023 根 bar 受此影响（2026-11-27 一天虚增 92 家涨停）。
 """
 
 from __future__ import annotations
@@ -53,13 +54,19 @@ _WIN_DAYS = 20      # 位置层：昨天在近 20 日区间的什么位置
 
 
 def _limit(code: str, name: str) -> float:
-    """按代码与名字取涨跌停幅度。"""
+    """按代码与名字取涨跌停幅度。
+
+    **920xxx 是北交所新代码段**（老的 43/83/87 和 8 开头都迁过去了）。
+    漏了 92 会把北交 30% 限幅当成主板 10%，涨 12% 的北交票会被判成涨停 ——
+    实测全历史 6023 根 pct 落在 9.75~29.75 的北交 bar 会被误算，
+    2026-11-27 一天就有 92 根，那天涨停家数虚增 92 家。
+    """
     n = str(name or "").upper()
     if "ST" in n or "退" in n:
         return LIMIT_ST
     if code.startswith(("300", "301", "688")):
         return LIMIT_GEM
-    if code.startswith(("8", "4")):
+    if code.startswith(("4", "8", "92")):
         return LIMIT_BJ
     return LIMIT_MAIN
 
@@ -600,7 +607,9 @@ def snapshot(day: str = "") -> dict:
     # 这里用 SQL 一次聚合出近似值（**不含 ST 修正**）—— 精确算法要逐日取 5500 行、
     # 250 天就是 137 万行，页面首次打开会卡住；而 ST 只占涨停的 6%，
     # 算分位这种「相对位置」完全够用。精确值只在当日与近 20 日趋势里给。
-    _B_MAIN = ("code NOT LIKE '688%' AND substr(code,1,1) NOT IN ('3','8','4')")
+    # 前缀里必须排除 9：920xxx 是北交所（30% 限幅），混进「主板 ≥9.75」会把
+    # 涨 10~29% 的北交票全算成涨停 —— 2026-11-27 一天虚增 92 家分位基准。
+    _B_MAIN = ("code NOT LIKE '688%' AND substr(code,1,1) NOT IN ('3','4','8','9')")
     _GEM = "(code LIKE '300%' OR code LIKE '301%' OR code LIKE '688%')"
     cutoff = days[-1]
     if len(days) > 0:
@@ -612,10 +621,12 @@ def snapshot(day: str = "") -> dict:
         seq_rows = con.execute(
             "SELECT date, "
             " SUM(CASE WHEN pct >= ? AND %s THEN 1 ELSE 0 END) + "
-            " SUM(CASE WHEN pct >= ? AND %s THEN 1 ELSE 0 END) AS n "
+            " SUM(CASE WHEN pct >= ? AND %s THEN 1 ELSE 0 END) + "
+            " SUM(CASE WHEN pct >= ? AND code LIKE '92%%' THEN 1 ELSE 0 END) AS n "
             "FROM bars WHERE date >= ? GROUP BY date ORDER BY date"
             % (_B_MAIN, _GEM),
-            (LIMIT_MAIN * 100 - EPS, LIMIT_GEM * 100 - EPS, cutoff)).fetchall()
+            (LIMIT_MAIN * 100 - EPS, LIMIT_GEM * 100 - EPS,
+             LIMIT_BJ * 100 - EPS, cutoff)).fetchall()
         seq = [int(n or 0) for _, n in seq_rows]
     except Exception:
         seq = []

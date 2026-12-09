@@ -179,8 +179,13 @@ def _num(v):
 
 
 def funnel(df: pd.DataFrame, cfg: dict | None = None,
-           detail: bool = False) -> tuple:
+           detail: bool = False, as_of: str = "") -> tuple:
     """逐层过滤横截面，返回（保留集, 各层统计[, 淘汰归属]）。
+
+    as_of＝这次筛选针对的交易日。估值层的口径要靠它自证（见第 6 层）：
+    本地只有最近一期的 PE/PB 快照，拿它去筛历史日期就是前视，而且筛出来的名单
+    看着完全正常 —— 这种错最难发现。所以要求「估值数据日 == as_of」才准用。
+    as_of 为空表示不做校验（老调用方），这时也只用挂载时记下的 val_day 兜底。
 
     设计原则：只做「硬性、可解释」的剔除，缺数据一律视为「未知 → 放行」，
     并把每层淘汰数写进 stages，界面上可逐层核对，不做黑箱。
@@ -277,9 +282,25 @@ def funnel(df: pd.DataFrame, cfg: dict | None = None,
     for k in ("val_loss", "val_pe_max", "val_pb_max", "val_mv_min"):
         if k in c and c[k] is not None:
             vp[k] = c[k]
+    # 估值自证：界面上「基本面过滤＝已开启」必须真的启用了，而不是因为
+    # 拿不到当日估值就悄悄放行。data/extra/daily_basic.csv 只有最近一期，
+    # 回放 2022 年却挂上今天的 PE，会筛掉一批当年其实估值正常的票，
+    # 而结果看起来毫无异常 —— 所以宁可直接跳过并说清楚。
+    vday = ""
+    if "val_day" in cur.columns:
+        try:
+            vday = str(max(str(x) for x in cur["val_day"].dropna().unique()))[:10]
+        except Exception:
+            vday = ""
+    stale = bool(as_of) and vday.replace("-", "")[:8] != str(as_of).replace("-", "")[:8]
     if preset in ("off", "") or not vp:
         rec("valuation", "基本面", before, len(cur),
             "已关闭（可选「保守」剔亏损与极端估值，或「InStock」价值口径）", False)
+    elif stale:
+        rec("valuation", "基本面", before, len(cur),
+            "估值数据日是 %s、本次筛选针对 %s，不是同一期 —— 本层跳过。"
+            "拿今天的 PE 去筛历史是前视，会让名单看起来正常但其实是错的。" % (vday or "未知", as_of),
+            False)
     else:
         pe = (pd.to_numeric(cur["pe_ttm"], errors="coerce") if "pe_ttm" in cur.columns
               else pd.Series(np.nan, index=cur.index))
@@ -866,7 +887,11 @@ def attach_market_cap(df: pd.DataFrame) -> tuple[pd.DataFrame, str]:
     df["total_mv"] = pd.to_numeric(pd.Series(mv, index=df.index), errors="coerce")
     df["pe_ttm"] = pd.to_numeric(pd.Series(pe, index=df.index), errors="coerce")
     df["pb"] = pd.to_numeric(pd.Series(pb, index=df.index), errors="coerce")
-    return df, (max(dates) if dates else "")
+    vday = max(dates) if dates else ""
+    # 把估值数据日挂在列上一起走：funnel 的估值层要靠它自证「这批估值是不是当日的」。
+    # 挂在 attrs 里不行 —— DataFrame 切片 / 重建会把 attrs 丢掉，而列不会。
+    df["val_day"] = vday
+    return df, vday
 
 
 def add_industry_features(df: pd.DataFrame) -> pd.DataFrame:

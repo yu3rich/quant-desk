@@ -36,11 +36,13 @@ def _df():
     ])
 
 
-def _kept(preset, **kw):
+def _kept(preset, df=None, **kw):
+    """跑一次漏斗，只取基本面层的统计。as_of 是 funnel 的独立参数，别混进 cfg。"""
+    as_of = str(kw.pop("as_of", "") or "")
     cfg = {"val": preset, "quality": True, "st": True, "extreme": True,
            "liquidity": False, "trend": False}
     cfg.update(kw)
-    kept, stages = screener.funnel(_df(), cfg)
+    kept, stages = screener.funnel(_df() if df is None else df, cfg, as_of=as_of)
     stage = next(x for x in stages if x["key"] == "valuation")
     return set(kept["code"]), stage
 
@@ -99,9 +101,73 @@ def test_attribution():
     check("000001" not in killed, "保留下来的票不在淘汰名单里")
 
 
+def _df_day(day):
+    """带估值数据日的截面。val_day 挂在列上 —— 切片/重建会丢 attrs，列不会。"""
+    df = _df()
+    df["val_day"] = day
+    return df
+
+
+def test_as_of_same_day():
+    print("\n[估值自证：同日才准用]")
+    df = _df_day("2026-12-08")
+    kept, stage = _kept("instock", df, as_of="2026-12-08")
+    check("000003" not in kept, "同日：PE 400 仍被剔除（这层真的在起作用）")
+    check("000002" not in kept, "同日：亏损股仍被剔除")
+    check(stage["enabled"] is True, "同日：该层标记为已启用")
+    check(stage["dropped"] > 0, "同日：确实砍掉了票：%d" % stage["dropped"])
+    # 数据日常见于日期格式差异（2026-12-08 / 20261208），不能因此误判过期
+    kept2, stage2 = _kept("instock", _df_day("20261208"), as_of="2026-12-08")
+    check(kept2 == kept and stage2["enabled"] is True, "同日：带/不带分隔符视为同一天")
+
+
+def test_as_of_stale():
+    print("\n[估值自证：跨期必须跳过]")
+    df = _df_day("2026-12-08")
+    allc = {r["code"] for r in df.to_dict("records")}
+    kept, stage = _kept("instock", df, as_of="2022-01-04")
+    check(kept == allc and stage["dropped"] == 0, "跨期：一只都不砍")
+    check(stage["enabled"] is False, "跨期：层标记为未启用（界面不会撒谎说已过滤）")
+    check("跳过" in stage["note"] and "前视" in stage["note"], "跨期：说明里写明跳过与前视原因")
+    check("2026-12-08" in stage["note"] and "2022-01-04" in stage["note"],
+          "跨期：两个日期都写出来，便于核对")
+    # 没有标注数据日时同样不能猜：宁可跳过，也不能假设它是当日的
+    kept3, stage3 = _kept("instock", _df(), as_of="2022-01-04")
+    check(kept3 == allc and stage3["enabled"] is False, "无估值数据日：同样跳过")
+    # 不给 as_of 的老调用方保持原行为（不做校验），否则会静默改变已有结果
+    kept4, stage4 = _kept("instock", df)
+    check(stage4["enabled"] is True and "000003" not in kept4, "未传 as_of：沿用不做校验的老口径")
+
+
+def test_attach_marks_day():
+    print("\n[attach_market_cap 记下数据日]")
+    import datasource
+    old = datasource.load_basic
+
+    def fake():
+        return {"000001": {"total_mv": 500.0, "pe_ttm": 12.0, "pb": 1.5,
+                           "trade_date": "20261208"},
+                "000002": {"total_mv": 300.0, "pe_ttm": -8.0, "pb": 3.0,
+                           "trade_date": "20261130"}}
+
+    datasource.load_basic = fake
+    try:
+        out, vday = screener.attach_market_cap(pd.DataFrame([{"code": "000001"},
+                                                            {"code": "000002"}]))
+    finally:
+        datasource.load_basic = old
+    check(vday == "20261208", "返回的估值数据日取最新的一天：%s" % vday)
+    check("val_day" in out.columns, "val_day 挂在列上（attrs 会被切片丢掉）")
+    check(list(out["val_day"]) == [vday, vday], "整列都写同一个数据日，不是逐行各自的日期")
+    check(abs(float(out.loc[0, "pe_ttm"]) - 12.0) < 1e-6, "PE 正常回填")
+
+
 if __name__ == "__main__":
     test_presets()
     test_missing_and_negative()
     test_attribution()
+    test_as_of_same_day()
+    test_as_of_stale()
+    test_attach_marks_day()
     print("\n%s" % ("全部通过" if not FAILED else "失败 %d 项：%s" % (len(FAILED), FAILED)))
     raise SystemExit(1 if FAILED else 0)

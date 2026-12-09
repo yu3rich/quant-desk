@@ -1969,7 +1969,11 @@ def screen_run():
             return jsonify({"ok": False, "error": "打分结果为空"})
         # 1) 漏斗：逐层剔除硬性不合格样本（缺数据放行，不做黑箱）
         #    detail=True 额外拿回「谁被哪层淘汰」，写进决策档案供事后归因。
-        kept, stages, killed = screener.funnel(scored, funnel_cfg, detail=True)
+        #    as_of 传给漏斗是为了让估值层自证「这批 PE/PB 是不是当日的」——
+        #    本地只有最近一期估值快照，跨期使用就是前视，而且结果看着完全正常。
+        kept, stages, killed = screener.funnel(
+            scored, funnel_cfg, detail=True,
+            as_of=str(r.get("as_of") or want_as_of or "")[:10])
         if kept.empty:
             return jsonify({"ok": False, "error": "漏斗过滤后没有剩余样本，请放宽「极端风险 / 趋势」条件",
                             "funnel": {"stages": stages}})
