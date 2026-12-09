@@ -199,7 +199,15 @@ def _asset_stamp():  # 取 style.css / app.js / index.html / icon.svg 的 mtime+
 | `npm test` | jsdom 行为测试（`tests_ui/*.test.mjs`） |
 | `node --check web/app.js` | JS 语法 |
 | Edge 无头截图 | 真实渲染 |
+| `node tests_ui/probe.mjs <hash> [宽度…]` | **常驻**：CDP 量布局。见下 |
 | `tests_ui/_probe*.mjs` | 一次性探针，验证完即删 |
+
+`probe.mjs` 是唯一留下的探针（2026-12-09 转正）：它做的是每次都一样的四件事 ——
+抓未捕获异常、三档宽度的 `scrollWidth == clientWidth`、越界元素定位、关键文本非空。
+每次手写 CDP 都会漏掉其中一两项，而「无横溢但页面是空壳」这种假绿灯正是漏在第 4 项。
+用法：`node tests_ui/probe.mjs zt 1440 1180 860 390`（参数是页面 hash 名，不是路径 ——
+Git Bash 会把开头的 `/` 转成 Windows 路径再传进去）。
+**参考等待时间 4.5s**：ECharts 自己设 width，量早了会报出一个不存在的横溢。
 
 新脚本用完就删，不要留在 `tests_ui/` 里当正式测试。正式测试文件名必须 `*.test.mjs`。
 
