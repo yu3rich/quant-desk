@@ -2838,11 +2838,10 @@ th.num,td.num,.num{text-align:right}
   gap:var(--grid-g);margin-bottom:12px;align-items:start}
 .zt-three>*{grid-column:span 4;min-width:0}
 
-/* 板块效应 / 炸板放三列里，各自限高滚动；涨停池已经分页，不能再套一层
-   纵向滚动 —— 两层滚动条叠在一起，滚轮到底时用户以为到末页了。 */
+/* 板块效应 / 炸板放三列里，各自限高滚动；涨停池已经分页，只用通用的 .scroll
+   （横向），不套纵向滚动 —— 两层滚动条叠在一起，滚轮到底时用户以为到末页了。 */
 .zt-scroll{max-height:520px;overflow:auto}
 .zt-broken{max-height:240px;overflow:auto}
-.zt-pool-scroll{overflow-x:auto;overflow-y:visible}
 
 /* 可排序表头：整格是按钮，点击切升降。箭头用 CSS 画，不占正文宽度，
    否则「连板 ↑」会比「连板」宽，一列宽度随排序状态跳。 */

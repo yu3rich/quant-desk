@@ -1906,7 +1906,9 @@
             <button class="btn sec sm" id="btnZtAll" hidden>全部行业</button>
           </span>
         </div>
-        <div class="scroll zt-pool-scroll"><table class="pool-table t-left" id="ztTable">
+        <!-- 只用 .scroll（横向滚动）：这一页已经分页，不能再套一层纵向滚动 ——
+             两层滚动条叠在一起，滚轮到底时用户以为到末页了。 -->
+        <div class="scroll"><table class="pool-table t-left" id="ztTable">
           <thead><tr>
             <th>#</th><th>代码</th>
             <th data-tip="板块角标：沪/深/科/创，悬停看全称">名称</th>
