@@ -29,6 +29,17 @@ const widths = (process.argv.slice(3).map(Number).filter(Boolean).length
   ? process.argv.slice(3).map(Number).filter(Boolean)
   : [1440, 1180, 860, 390]);
 
+/* 每档加一个查询串，强制**真正重载**。
+ * 原来四档都导航到同一个 "/#overview"：hash 一样，浏览器按同文档导航处理，
+ * 页面不重载，ECharts 的 canvas 停在上一档（1440/1180）的像素宽度上，
+ * 于是 860 档报出 48px 横溢、390 档报 441px —— 而单独跑 860 是 0。
+ * 假失败比漏报更伤：跑一次就说页面坏了，人就不信探针了。
+ * 加了 _w 之后每档都是「用户在这个宽度首次打开」，这才是要验的场景。 */
+function bust(p, w) {
+  const q = (p.includes("?") ? "&" : "?") + "_w=" + w;
+  return p.includes("#") ? p.replace("#", q + "#") : p + q;
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function json(u) {
@@ -100,15 +111,44 @@ const MEASURE = `(() => {
     document.querySelectorAll("body *").forEach((el) => {
       const r = el.getBoundingClientRect();
       if (r.width > 0 && r.right > innerWidth + 1) {
-        bad.push({ tag: el.tagName, cls: (el.className || "").toString().slice(0, 60),
-                   right: Math.round(r.right) });
+        // 卡片类节点只报 tag+class 指不到人（一页十几张 .card），
+        // 补 id / 所属面板 / 正文首句，才能一眼认出是哪块
+        const pan = el.closest("[data-panel]");
+        bad.push({
+          tag: el.tagName, cls: (el.className || "").toString().slice(0, 60),
+          id: el.id || "", panel: pan ? pan.dataset.panel : "",
+          text: (el.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 40),
+          w: Math.round(r.width), right: Math.round(r.right),
+        });
       }
     });
     bad.sort((a, b) => b.right - a.right);
-    out.overflow = bad.slice(0, 6);
+    out.overflow = bad.slice(0, 8);
   }
   return out;
 })()`;
+
+/* 等布局稳定，而不是固定睡 N 秒。
+ *
+ * 原来固定 4500ms，在合并后的「策略验证」页上不够：那页要拉 /api/review 跑回测
+ * （单次 20 秒量级），4.5s 时页面还停在骨架态，量到的是「图表没画完」的中间宽度 ——
+ * 860 档报 48px、390 档报 441px 假横溢，等 6s 再量全是 0。这种假失败比漏报更糟：
+ * 跑一次就说页面坏了，人就开始不信探针。
+ * 反过来无脑睡 25s 又让每次验证慢到没人愿意跑。所以判据改成「连续两次测量一致」。 */
+async function settle(cdp, maxMs = 25000) {
+  const snap = () => cdp.ev(`(() => { const de = document.documentElement;
+    return [de.scrollWidth, de.clientWidth, de.scrollHeight,
+            (document.body.innerText || "").length].join(","); })()`);
+  await sleep(1200);
+  let prev = await snap(), same = 0;
+  const t0 = Date.now();
+  while (Date.now() - t0 < maxMs) {
+    await sleep(600);
+    const cur = await snap();
+    if (cur === prev) { if (++same >= 2) return true; } else { same = 0; prev = cur; }
+  }
+  return false; // 超时：页面还在动（定时刷新之类），用最后的值量，但要说一声
+}
 
 async function main() {
   if (!EDGE) { console.error("找不到 Edge"); process.exit(2); }
@@ -125,8 +165,11 @@ async function main() {
     if (list && list.length) break;
   }
   if (!list || !list.length) { console.error("CDP 起不来"); proc.kill(); process.exit(2); }
+  // 必须筛 type==="page"：装过扩展的 profile 里 /json/list 首项可能是后台页，
+  // 连上去后 body.innerText 是空的、所有元素都查不到，四档会全 FAIL
+  const page = list.filter((t) => t.type === "page")[0] || list[0];
 
-  const cdp = new Cdp(list[0].webSocketDebuggerUrl);
+  const cdp = new Cdp(page.webSocketDebuggerUrl);
   await cdp.open();
   await cdp.send("Page.enable");
   await cdp.send("Runtime.enable");
@@ -139,10 +182,8 @@ async function main() {
     });
     cdp.errors.length = 0;
     cdp.logs.length = 0;
-    await cdp.send("Page.navigate", { url: BASE + path });
-    // 等够：回测/涨停这些页是「先出骨架 → 拉接口 → 画图（ECharts 自己设 width）」，
-    // 量早了会读到图表还没 resize 的中间态，报出一个不存在的横溢。
-    await sleep(4500);
+    await cdp.send("Page.navigate", { url: bust(BASE + path, w) });
+    const stable = await settle(cdp);
     let m;
     try { m = await cdp.ev(MEASURE); } catch (e) {
       console.log(`  [${w}] 量不了：${e.message}`);
@@ -153,32 +194,86 @@ async function main() {
     const okE = cdp.errors.length === 0;
     console.log(`  [${w}] scrollW=${m.scrollWidth} clientW=${m.clientWidth} ` +
       `高度=${m.height} ${okH ? "无横溢 OK" : "横溢 " + m.hOver + "px FAIL"} ` +
-      `${okE ? "无异常 OK" : "异常 " + cdp.errors.length + " FAIL"}`);
-    if (!okH) { fail++; (m.overflow || []).forEach((o) => console.log(`       越界 ${o.tag}.${o.cls} right=${o.right}`)); }
+      `${okE ? "无异常 OK" : "异常 " + cdp.errors.length + " FAIL"}` +
+      (stable ? "" : " [页面仍在动，按当前值判定]"));
+    if (!okH) { fail++; (m.overflow || []).forEach((o) => console.log(
+      `       越界 ${o.tag}${o.id ? "#" + o.id : ""}.${o.cls} ` +
+      `w=${o.w} right=${o.right} [面板 ${o.panel || "-"}] "${o.text}"`)); }
     if (!okE) { fail++; cdp.errors.slice(0, 4).forEach((e) => console.log("       " + String(e).slice(0, 200))); }
     cdp.logs.slice(0, 3).forEach((e) => console.log("       console.error: " + String(e).slice(0, 160)));
   }
 
-  // 收尾：把关键内容抓一遍，确认不是空壳（空白页也能「无横溢」）
+  // 收尾：把关键内容抓一遍，确认不是空壳（空白页也能「无横溢」）。
+  // 按当前激活的面板自适应 —— 原来这里硬编码中枢页的检查，探别的页时全是噪声，
+  // 真正该看的东西（比如合并后的三段）反而没人看。
   const text = await cdp.ev(`(() => {
     const pick = (sel) => { const el = document.querySelector(sel);
       return el ? (el.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 120) : null; };
+    const on = document.querySelector(".panel.on");
+    const ov = document.querySelector('[data-panel="overview"]');
+    const fold = document.getElementById("vfySens");
+    const box = (id) => { const e = document.getElementById(id);
+      return e ? Math.round(e.getBoundingClientRect().height) : null; };
     return {
-      hubArc: pick("#hubArc"),
+      panel: on ? on.dataset.panel : "",
       body: (document.body.innerText || "").length,
+      // 三段标题用子代选择器：折叠区 summary 的 <span> 里也嵌了 <b>（「当前标的」）
+      vfyHeads: ov ? [...ov.querySelectorAll(".vfy-sec > b, .vfy-fold > summary > b")]
+        .map((e) => e.textContent.trim()) : [],
+      foldOpen: fold ? fold.open : null,
+      btBarH: box("btBar"),
+      gtVerdict: pick("#gtVerdict"),
+      hubArc: pick("#hubArc"),
       // 合并后的中枢靠标签切换：只看整页长度会漏掉「标签没切过去、内容没渲染」
       hubTab: pick("#hubTabs .hub-tab.on"),
       paneH3: pick(".hub-pane.on h3"),
       paneRows: document.querySelectorAll(".hub-pane.on tbody tr").length,
-      // 导航分组：合并后「关于系统」组必须真的有这三个页签
       navGroups: [...document.querySelectorAll(".nav-lbl")].map((e) => e.textContent.trim()),
     };
   })()`);
-  console.log("  内容长度:", text.body, "| #hubArc:", JSON.stringify(text.hubArc));
-  console.log("  中枢标签:", JSON.stringify(text.hubTab), "| 面板首卡:",
-    JSON.stringify(text.paneH3), "| 表格行:", text.paneRows);
-  console.log("  导航分组:", (text.navGroups || []).join(" / "));
+  console.log("  当前面板:", text.panel, "| 内容长度:", text.body,
+    "| 导航分组:", (text.navGroups || []).join(" / "));
+  if (text.panel === "hub") {
+    console.log("  中枢标签:", JSON.stringify(text.hubTab), "| 面板首卡:",
+      JSON.stringify(text.paneH3), "| 表格行:", text.paneRows, "| #hubArc:",
+      JSON.stringify(text.hubArc));
+  }
   if (!text.body || text.body < 200) { console.log("  页面几乎是空的 FAIL"); fail++; }
+
+  if (text.panel === "overview") {
+    console.log("  三段标题:", JSON.stringify(text.vfyHeads),
+      "| 折叠区:", text.foldOpen === false ? "默认收起 OK" : "应默认收起 FAIL",
+      "| 参数条高度:", text.btBarH);
+    if (text.vfyHeads.length !== 3) { console.log("  应有 3 段标题 FAIL"); fail++; }
+    if (text.foldOpen !== false) fail++;
+    // 参数条（#btBar）是单例节点，靠 mountBtBar 挂到 #ovSide；挂丢了整段都动不了
+    if (!text.btBarH) { console.log("  回测参数条没挂上 FAIL"); fail++; }
+    console.log("  样本外结论:", JSON.stringify(text.gtVerdict));
+    if (!text.gtVerdict) { console.log("  样本外结论为空（没跑出来？）FAIL"); fail++; }
+
+    // 展开折叠区：收起时容器宽度为 0，ECharts 会画成一条线 —— 必须有 toggle 补 resize
+    const after = await cdp.ev(`(async () => {
+      const fold = document.getElementById("vfySens");
+      const c = document.getElementById("chartScan");
+      const before = c ? Math.round(c.clientWidth) : null;
+      fold.open = true;
+      fold.dispatchEvent(new Event("toggle"));
+      await new Promise((r) => setTimeout(r, 900));
+      let instW = null;
+      try { if (typeof S !== "undefined" && S.charts && S.charts.chartScan)
+              instW = Math.round(S.charts.chartScan.getWidth()); } catch (e) {}
+      return { before, after: c ? Math.round(c.clientWidth) : null, instW };
+    })()`);
+    console.log("  #chartScan 宽度:", after.before, "→", after.after,
+      "| ECharts 实例宽:", after.instW);
+    if (!after.after || after.after < 200) {
+      console.log("  折叠区展开后图表容器仍没宽度 FAIL"); fail++;
+    }
+    // 实例宽和容器宽差太多说明 toggle 里那次 resize 没生效（图会窄一半）
+    if (after.instW && Math.abs(after.instW - after.after) > 8) {
+      console.log("  ECharts 实例宽度与容器不一致，resize 没补上 FAIL"); fail++;
+    }
+  }
 
   cdp.ws.close();
   proc.kill();
