@@ -2067,7 +2067,7 @@ function renderPool() {
     // 否则两个提示会同时弹出来。
     '</td><td><span class="pill ' + (s.cached ? "yes" : "no") + '" data-tip="' +
     (s.cached ? "本地 SQLite 缓存 · 截至 " + esc(s.bar_date) + " · " + s.bars + " 根日线"
-              : "本地 SQLite 暂无该股日线，可到数据中枢补抓") +
+              : "本地 SQLite 暂无该股日线，可到数据与系统补抓") +
     '" data-tip-name="行情缓存">' + (s.cached ? "已缓存" : "未缓存") + "</span></td>" +
     '<td><div class="op">' +
     '<button class="opb" data-act="default" data-code="' + s.code + '">设为默认</button>' +
@@ -3196,7 +3196,7 @@ async function rtSetMode(kind, mode) {
     if ((r.llm || {}).ready) {
       if (kind === "health" && !ai.health) rtGenerate("health", true);
     } else {
-      toast("LLM 未启用：先到「数据中枢 → AI 服务」填端点并启用", "info");
+      toast("LLM 未启用：先到「数据与系统 → AI 服务」填端点并启用", "info");
     }
   }
 }
@@ -4495,7 +4495,7 @@ async function pipePoll() {
         : "数据链已更新到最新"), bad.length ? "err" : "ok");
     await screenStatus();
     // 数据链更新完，快照数据日也跟着变了；勾选保持不变，服务端会按数据日判断能否复用。
-    // 旧定时任务 UI 已整体搬到数据中枢，这里再拉 /api/screen/scheduler 是死请求。
+    // 旧定时任务 UI 已整体搬到数据与系统，这里再拉 /api/screen/scheduler 是死请求。
   }
 }
 
@@ -4572,7 +4572,7 @@ async function autoSave(patch, msg) {
 function renderScrLlm(l) {
   if (!l) return;
   SCR.llmReady = !!(l.enabled && l.configured);
-  // 配置表单已搬到数据中枢，这里只同步状态徽标，避免旧引用报错
+  // 配置表单已搬到数据与系统，这里只同步状态徽标，避免旧引用报错
   const lp = $("#hubLlmPill");
   if (lp) {
     lp.textContent = SCR.llmReady ? "已启用" : (l.configured ? "已配置·未启用" : "未配置");
@@ -5498,9 +5498,9 @@ async function screenLlm(btn) {
     if (isLlm) {
       toast("已用 " + (r.model || "LLM") + " 重排 " + r.rows.length + " 只候选（" + r.latency_ms + "ms）", "ok");
     } else if (failed) {
-      toast(localMsg + " 诊断信息已写在「数据中枢 → AI 服务 → 上次调用」里。", "err");
+      toast(localMsg + " 诊断信息已写在「数据与系统 → AI 服务 → 上次调用」里。", "err");
     } else {
-      toast("这次没有调用大模型：本地规则解读已填入「一眼理由」。要真正重排，请在「数据中枢 → AI 服务」填完整并保存。", "err");
+      toast("这次没有调用大模型：本地规则解读已填入「一眼理由」。要真正重排，请在「数据与系统 → AI 服务」填完整并保存。", "err");
     }
   });
 }
@@ -5946,7 +5946,7 @@ function pkDetail(b) {
           st === "same"
             ? "这批选股的数据日就是当前最新交易日（" + String(b.as_of).slice(5) +
               "），行情还没往前走，所以「至今涨跌」与 T+N 暂时无值 —— 等下一个交易日收盘后再来看。这不是数据缺失。"
-            : "本地行情比这批记录的数据日还早，先到「数据中枢」更新行情，涨跌与 T+N 才会算出来。")
+            : "本地行情比这批记录的数据日还早，先到「数据与系统」更新行情，涨跌与 T+N 才会算出来。")
         + "</p>"
       : '<div class="pk-bars" aria-hidden="true">' + bars + "</div>") +
     '<div class="pk-tbl"><table><thead><tr>' +
@@ -6445,7 +6445,7 @@ function initTerms() {
 /* ---------------- 顶栏系统状态灯 ----------------
    空闲：绿色小点，表示「系统正常」。
    有任务：变成蓝色圆环，环的长度 = 所有任务的总进度；悬停看每个任务的明细。
-   设计意图：任务进度只有这一个入口。其他地方（数据中枢、股票池页）
+   设计意图：任务进度只有这一个入口。其他地方（数据与系统、股票池页）
    不再各画一份进度条 —— 用户只需要知道「有没有在跑、跑了多少」，
    需要细节时悬停就能看到全部任务的分解。 */
 const SYSLED = { timer: null, data: null, busy: false };
@@ -6648,7 +6648,7 @@ const ABOUT_DOC = [
       { p: "这是本地运行的 A 股研究台：用公开行情做横截面选股、回测验证、目标持仓计算，并把实盘账户的**只读**数据接进来做复盘。所有计算都在本机完成，行情与档案存在 `data/quant.db`。" },
       { h: "第一次使用" },
       { ul: [
-        "打开**数据中枢 → 数据链**，看四段数据（名单 / 日线 / 估值 / 快照）是否都到「应到交易日」；缺哪段就点哪段的刷新。",
+        "打开**数据与系统 → 数据链**，看四段数据（名单 / 日线 / 估值 / 快照）是否都到「应到交易日」；缺哪段就点哪段的刷新。",
         "进**选股工作台**，确认候选范围与 TopN，点「开始选股」，等右上角状态灯转完。",
         "在候选榜点任意一行的名称，跳到**单股分析**，看因子分位、多空辩论与风险参考位。",
         "有实盘账户时，进**实盘复盘**点「同步账户」拉一次快照；体检与日记从那天起才有数据。"
@@ -6678,16 +6678,15 @@ const ABOUT_DOC = [
       ] },
       { h: "数据" },
       { kv: [
-        ["数据中枢", "8 个标签：数据链、数据源、估值源、模型、更新记录、运行日志、长期配置等。所有刷新、训练、同步的入口都在这里。"],
-        ["行业与强度", "申万一级 / 证监会行业归属，行业成员与强度排名；行业缺失的票在选股里会被单独统计。"],
-        ["股票池与行情", "自选股清单与本地行情覆盖情况（截至哪天、多少根日线），可单只或批量补行情。"]
+        ["数据与系统", "10 个标签：数据链、股票池与行情、我的股票池、选股与训练、回测默认、数据源、实盘账户、AI 服务、更新记录、运行日志。所有刷新、训练、同步、查名单、补行情的入口都在这里 —— 原来的「数据与系统」与「股票池与行情」两页已合并，它们本来就有一半在说同一件事（名单、覆盖率、补全进度）。"],
+        ["行业与强度", "申万一级 / 证监会行业归属，行业成员与强度排名；行业缺失的票在选股里会被单独统计。"]
       ] },
       { h: "实盘" },
       { kv: [
         ["实盘复盘", "账本曲线、持仓归因、胜率与盈亏比、委托质量、行为体检、风险预算走势、计划-执行偏差。"],
         ["复盘日记", "按交易日一天一篇 Markdown：今日事实 / 过程复盘 / 需要警惕 / 明日检查；支持预览、编辑、整理格式与 AI 撰写。"]
       ] },
-      { h: "其他" },
+      { h: "关于系统" },
       { kv: [
         ["术语表", "全部术语与口径，按分类分组、可搜索；正文里带虚下划线的词也能悬停直接看。"],
         ["关于", "就是当前这一页：完整使用说明、常见问题与边界。"]
@@ -6697,7 +6696,7 @@ const ABOUT_DOC = [
   {
     id: "data", title: "数据与更新", tag: "每天 17:45",
     blocks: [
-      { p: "选股依赖四段数据，缺任何一段都会让结果失真。数据中枢的「数据链」把它们分开显示，并各自给出状态与刷新按钮。" },
+      { p: "选股依赖四段数据，缺任何一段都会让结果失真。数据与系统的「数据链」把它们分开显示，并各自给出状态与刷新按钮。" },
       { kv: [
         ["全 A 名单", "当天可交易的股票清单（含上市/退市判定）。名单没更新时，新上市的票不会进候选。"],
         ["日线行情", "沪深走 baostock 后复权日线，北交所走腾讯。行情日落后时，打分用的是旧价格，必须刷新。"],
@@ -6707,8 +6706,8 @@ const ABOUT_DOC = [
       { h: "什么时候更新" },
       { ul: [
         "**应到交易日**：收盘后 17:45 起算当天；盘中打开时，页面用的是上一交易日的收盘数据，会标注数据日。",
-        "**自动班次**：数据中枢 → 自动更新里可以开一个每日班次（计划 18:10 跑主流水线）；关着时，17:45 之后待办会提醒你手动跑一次。",
-        "**待办**：左下角的待办球（悬停或点一下展开）和数据中枢里的待办只列「影响结果」的缺口；点一下直达对应刷新按钮。球上没有数字、缩小一号，就是今天没有要补的。**行情覆盖不足这类提示只在 17:45 之后出现** —— 盘中数据源还在补最后几只，催了也补不齐。"
+        "**自动班次**：数据与系统 → 自动更新里可以开一个每日班次（计划 18:10 跑主流水线）；关着时，17:45 之后待办会提醒你手动跑一次。",
+        "**待办**：左下角的待办球（悬停或点一下展开）和数据与系统里的待办只列「影响结果」的缺口；点一下直达对应刷新按钮。球上没有数字、缩小一号，就是今天没有要补的。**行情覆盖不足这类提示只在 17:45 之后出现** —— 盘中数据源还在补最后几只，催了也补不齐。"
       ] },
       { h: "各段节奏" },
       { kv: [
@@ -6722,7 +6721,7 @@ const ABOUT_DOC = [
         "**资讯**：7×24 快讯每天落一份 `data/news/<日期>.csv`。**不打情绪分、不进选股打分** —— 给它贴利好利空，用户就会当信号用，而它恰恰是最不该当信号的：研报里沪深300 内有效、全 A 最差，2024-09 之后还阶段性失效。真要变成因子，路径是「先攒样本 → 因子体检看 IC 时序 → 稳定了再谈进模型」。",
         "**分时**：只存**涨停与准涨停**（涨幅 ≥ 限幅 − 3%）那批票，进 `minute_bars`。全市场都存是 120 万行/天、一年 3 亿行，为了「炸板时刻」这一个用途不值得。它回答三件日线答不出的事：几点封上、封了多久、盘中开过板没有。",
         "**分时只能落当天**：腾讯分时接口不给历史。所以指定历史日期会被拒（`mismatch`），不会把今天的分钟数据配上昨天的涨停池存进去 —— 日期看着对、内容是错的，那种错最难发现。",
-        "两件事都在定时任务跑完后顺手做，没有开关：攒样本本身没有代价，关掉只会让以后想做因子时永远缺这一段。数据中枢「数据链」末尾显示各自攒了多少天。"
+        "两件事都在定时任务跑完后顺手做，没有开关：攒样本本身没有代价，关掉只会让以后想做因子时永远缺这一段。数据与系统「数据链」末尾显示各自攒了多少天。"
       ] },
       { note: "盘中不要反复点全市场刷新：行情源有频率限制，连续点击会触发冷却，反而更慢。" }
     ]
@@ -7044,10 +7043,10 @@ const ABOUT_DOC = [
     blocks: [
       { kv: [
         ["候选是空的", "先看漏斗每层剩多少：是名单没更新、行情缺失，还是行业上限把票卡掉了。再看候选范围是否过窄。"],
-        ["数据一直是昨天的", "盘中就是上一交易日收盘；17:45 之后仍未更新，去数据中枢看是哪一段滞后，点对应刷新。"],
+        ["数据一直是昨天的", "盘中就是上一交易日收盘；17:45 之后仍未更新，去数据与系统看是哪一段滞后，点对应刷新。"],
         ["估值大面积缺失", "看数据源面板：主源是否失败、东财是否在 6 小时冷却里；价格源只兜底价格，不会补估值。"],
         ["分数全一样 / 明显失真", "通常是快照落后或只剩单只股票。重建横截面快照后重跑。"],
-        ["模型显示过期", "训练超过 35 天或特征版本变化会提示；去数据中枢重新构造训练集并训练。"],
+        ["模型显示过期", "训练超过 35 天或特征版本变化会提示；去数据与系统重新构造训练集并训练。"],
         ["AI 解读变成「本地模板」", "LLM 未配置、调用失败或输出被截断。先点「测试连通」，再重试。"],
         ["计划-执行一直是空的", "还没生成过目标持仓计划；先在实盘页点「生成计划」，之后有成交才会出现对比。"],
         ["风险预算走势只有一天", "这张日表从启用后开始累积，不会回填历史。"],
@@ -7212,7 +7211,7 @@ function abSpy() {
   links.forEach((a) => a.classList.toggle("on", a === cur));
 }
 
-/* ---------------- 设置入口：所有参数统一收在数据中枢 ---------------- */
+/* ---------------- 设置入口：所有参数统一收在数据与系统 ---------------- */
 function openDrawer() { goHub("screen"); }
 function closeDrawer() {}
 
@@ -7350,9 +7349,10 @@ function indSync(btn) {
   });
 }
 
-/* ---------------- 数据中枢：统一配置 / 统一更新 / 更新记录 ---------------- */
+/* ---------------- 数据与系统：统一配置 / 统一更新 / 更新记录 ---------------- */
 const HUB = { data: null, timer: null, tab: "chain" };
-const HUB_TABS = ["chain", "screen", "backtest", "sources", "real", "ai", "runs", "logs"];
+const HUB_TABS = ["chain", "pool", "mine", "screen", "backtest", "sources",
+                  "real", "ai", "runs", "logs"];
 
 function hubTab(name) {
   if (HUB_TABS.indexOf(name) < 0) name = "chain";
@@ -7363,6 +7363,10 @@ function hubTab(name) {
     b.setAttribute("aria-selected", on ? "true" : "false");
   });
   $$(".hub-pane[data-hubtab]").forEach((p) => p.classList.toggle("on", p.dataset.hubtab === name));
+  // 股票池与「我的股票池」是并进本页的两个标签：进标签才取数，
+  // 时机与原来切页签一致，避免每次进中枢都白跑一次全 A 名单。
+  if (name === "pool") { if (!UNI.total) uniLoad(); bulkStatus(); uniRunsLoad(); }
+  if (name === "mine") loadPool();
   if (name === "screen") screenStatus();
   if (name === "sources") loadAccount();
   if (name === "real") { rtCfgFill(); acctLoad(); }
@@ -7824,7 +7828,7 @@ function hubSources(d) {
 }
 
 function hubRender(d) {
-  if (!d || !d.ok) { toast((d && d.error) || "数据中枢读取失败", "err"); return; }
+  if (!d || !d.ok) { toast((d && d.error) || "数据与系统读取失败", "err"); return; }
   HUB.data = d;
   hubChain(d.freshness);
   hubSchedInfo(d.scheduler);
@@ -8197,7 +8201,7 @@ async function hubLlmClear(btn) {
    而不是把后端的数字再算一遍 —— 两套算法必然分叉，分叉了就没人信。
    ========================================================================== */
 
-/* ---------------- 数据中枢：上市名单（point-in-time） ---------------- */
+/* ---------------- 数据与系统：上市名单（point-in-time） ---------------- */
 function hubListingUi(d) {
   d = d || {};
   const cov = d.coverage || {};
@@ -8282,7 +8286,7 @@ async function hubListPrewarm(btn) {
   return btn ? withBusy(btn, work) : work();
 }
 
-/* ---------------- 数据中枢：资金流（P2-6） ---------------- */
+/* ---------------- 数据与系统：资金流（P2-6） ---------------- */
 function hubCapitalUi(d) {
   d = d || {};
   const st = d.state || {};
@@ -8357,7 +8361,7 @@ async function hubCapModelSet() {
   toast(want ? "已允许资金流因子进入模型（记得重训一次）" : "已关闭：资金流因子仅作体检对照", "ok");
 }
 
-/* ---------------- 数据中枢：空头辩护 ---------------- */
+/* ---------------- 数据与系统：空头辩护 ---------------- */
 function hubBearPaint(s) {
   s = s || {};
   const pill = $("#hubBearPill");
@@ -8889,7 +8893,7 @@ function pkAbRender(r, boxId) {
   if (!sum.length) {
     box.className = "hint";
     box.innerHTML = "还没有可比的批次：需要至少一批「开启空头辩护后落的选股记录」，且该批已到期。" +
-      "开启方式见「数据中枢 → AI 服务 → 空头辩护」。";
+      "开启方式见「数据与系统 → AI 服务 → 空头辩护」。";
     return;
   }
   box.className = "";
@@ -9248,7 +9252,7 @@ function bearRender(r) {
   box.className = "note bear-inline";
   box.hidden = false;
   if (!r) {
-    box.innerHTML = '<span class="dim">未运行 · 到「数据中枢 → AI 服务」勾选空头辩护并填模型即可</span>';
+    box.innerHTML = '<span class="dim">未运行 · 到「数据与系统 → AI 服务」勾选空头辩护并填模型即可</span>';
     bearPaintPill();
     return;
   }
@@ -9515,18 +9519,18 @@ const TAB_TITLES = {
   screen: "选股工作台", stock: "单股分析", picks: "选股记录",
   gate: "验收门槛",
   overview: "回测总览", kline: "行情走势", factors: "因子体检", scan: "参数扫描",
-  hub: "数据中枢", ind: "行业与强度",
+  hub: "数据与系统", ind: "行业与强度",
   etf: "ETF 资金流向", fut: "期货主力", zt: "涨停板",
-  pool: "股票池与行情", real: "实盘复盘", journal: "复盘日记",
+  real: "实盘复盘", journal: "复盘日记",
   terms: "术语表", about: "关于"
 };
 const TAB_GROUPS = {
   screen: "选股", stock: "选股", picks: "选股",
   gate: "验证", overview: "验证", factors: "验证", scan: "验证",
-  kline: "行情与数据", pool: "行情与数据", ind: "行情与数据", hub: "行情与数据",
+  kline: "行情与数据", ind: "行情与数据",
   etf: "行情与数据", fut: "行情与数据", zt: "行情与数据",
   real: "实盘", journal: "实盘",
-  terms: "其他", about: "其他"
+  terms: "关于系统", about: "关于系统", hub: "关于系统"
 };
 /* 分组键：决定顶栏状态标签与回测参数条是否出现。
    行情走势归在「行情与数据」组（原来挂在「验证」下，但它只是看盘，不依赖回测参数），
@@ -9536,11 +9540,10 @@ const TAB_GROUPS = {
 const TAB_GROUP_KEY = {
   screen: "screen", stock: "screen", picks: "picks",
   gate: "gate", overview: "verify", kline: "market", factors: "data", scan: "verify",
-  hub: "data", ind: "data", pool: "data", real: "real", journal: "real",
+  hub: "data", ind: "data", real: "real", journal: "real",
   etf: "market", fut: "market", zt: "market",
   terms: "other", about: "other"
 };
-const POOL_LOADED = { done: false };
 const PK = { loaded: false, data: null, idx: 0, sel: "", sort: "rank", open: "",
              bear: null, bearKey: "", arch: null, archKey: "" };
 function ensureTabData(name) {
@@ -9557,10 +9560,6 @@ function ensureTabData(name) {
   if (name === "factors" && !FC.data) fcLoad();
   // 验收门槛：进页面读「上一次结果 + 是否正在跑」，不自动重跑（一次要重训 5 个窗口）
   if (name === "gate") gtLoad();
-  if (name === "pool" && !POOL_LOADED.done) {
-    POOL_LOADED.done = true;
-    loadAccount(); uniLoad(); bulkStatus(); uniRunsLoad();
-  }
   if (name === "kline") {
     // 行情页独立取数：默认跟随回测标的，用户手动输入过就尊重用户的选择
     if (!MK.code || !MK.manual) MK.code = mkCode(($("#code").value || "")) || MK.code || "600000";
@@ -9647,7 +9646,7 @@ async function clearCache() {
   toast(r.ok ? "已清除 " + r.cleared + " 根日线缓存（SQLite）" : (r.error || "清除失败"), r.ok ? "ok" : "err");
   updateStatus();
 }
-/* ---------------- 左下角待办球 / 数据中枢待办：只提示该更新的数据，点击直达 ---------------- */
+/* ---------------- 左下角待办球 / 数据与系统待办：只提示该更新的数据，点击直达 ---------------- */
 const SIDE_TODO = { busy: false, at: 0, timer: null };
 // 待办只是「检查结果」：后台增量、定时任务、手动刷新都会让结论变，页面却一直挂着
 // 加载时那一份，于是数据链面板说「需更新」、待办里是空的。两分钟对一次 + 回到
@@ -9893,10 +9892,9 @@ function sideTodoGo(it) {
   todoFabOpen(false);   // 先收起：跳转后球还开着会盖住目标页左下角
   if (it.hub) goHub(it.hub); else switchTab(it.go);
   navDrawer(false);   // 兜底：抽屉开着时跳转要收起，否则遮住目标页
-  if (it.tab) {
-    const t = $('.ptab[data-ptab="' + it.tab + '"]');
-    if (t && !t.classList.contains("on")) t.click();
-  }
+  // 老的 tab 字段（all/mine/src）留着兼容：股票池页已并进中枢，
+  // 改成切中枢标签，不再找已经不存在的 .ptab 按钮。
+  if (it.tab) goHub(it.tab === "mine" ? "mine" : "pool");
   try { history.replaceState(null, "", "#" + it.go); } catch (err) { /* file:// 忽略 */ }
   if (it.drawer) openDrawer();
   const target = it.spot ? $(it.spot) : null;
@@ -9957,18 +9955,18 @@ async function sideTodoLoad(force) {
     return;
   }
   if (!hubOk) {
-    items.push({ level: "info", text: "数据链状态读取失败，待办可能不全；去数据中枢重查一次",
+    items.push({ level: "info", text: "数据链状态读取失败，待办可能不全；去数据与系统重查一次",
       go: "hub", hub: "chain" });
   }
   if (hubOk) {
     const f = hub.freshness || {};
     if (f.ok === false) {
       items.push({ level: "warn", text: f.error || "还没有行情缓存，先去补行情",
-        go: "pool", tab: "all", spot: "#btnBulkInc", tip: "先补行情" });
+        go: "hub", hub: "pool", spot: "#btnBulkInc", tip: "先补行情" });
     } else {
       const ACT = {
-        quote: { go: "pool", tab: "all", spot: "#btnBulkInc", tip: "点这里增量更新", name: "行情" },
-        cover: { go: "pool", tab: "all", spot: "#btnBulkInc", tip: "点这里增量更新", name: "行情覆盖" },
+        quote: { go: "hub", hub: "pool", spot: "#btnBulkInc", tip: "点这里增量更新", name: "行情" },
+        cover: { go: "hub", hub: "pool", spot: "#btnBulkInc", tip: "点这里增量更新", name: "行情覆盖" },
         snapshot: { go: "hub", hub: "screen", spot: "#btnScrSnapshot", tip: "重建快照", name: "快照" },
         dataset: { go: "hub", hub: "screen", spot: "#btnScrDataset", tip: "重建训练集", name: "训练集" },
         model: { go: "hub", hub: "screen", spot: "#btnScrTrain", tip: "重训模型", name: "模型" },
@@ -9982,8 +9980,8 @@ async function sideTodoLoad(force) {
         capital: { go: "hub", hub: "chain", spot: "#btnCapSync", tip: "同步资金流", name: "资金流" },
         // 全 A 名单 / 实时价是股票池页的两个按钮：以前它们过期只在页面上悄悄
         // 显示旧数据，待办里看不到，于是没人点
-        universe: { go: "pool", tab: "all", spot: "#btnUniRefresh", tip: "刷新名单", name: "全 A 名单" },
-        spot: { go: "pool", tab: "all", spot: "#btnUniSpot", tip: "刷新实时价", name: "实时价" }
+        universe: { go: "hub", hub: "pool", spot: "#btnUniRefresh", tip: "刷新名单", name: "全 A 名单" },
+        spot: { go: "hub", hub: "pool", spot: "#btnUniSpot", tip: "刷新实时价", name: "实时价" }
       };
       (f.actions || []).forEach((a) => {
         // 默认只报 warn：info 里多数是「正常落后」的说明（如训练集尾部等标签），
@@ -9993,7 +9991,7 @@ async function sideTodoLoad(force) {
           ...(ACT[a.key] || { go: "hub", hub: "chain" }) });
       });
       // 数据链容器头顶的「需更新」就是这些 auto 级 warn 汇总出来的。分成几条各自
-      // 跳不同页面时，用户在数据中枢看到「需更新」却翻不到对应的那一条，所以两项
+      // 跳不同页面时，用户在数据与系统看到「需更新」却翻不到对应的那一条，所以两项
       // 以上再补一条汇总，直接落到「更新到最新」。
       const autoWarn = (f.actions || []).filter((a) => a.level === "warn" && a.auto);
       if (autoWarn.length > 1) {
@@ -10033,13 +10031,13 @@ async function sideTodoLoad(force) {
     if (!uni.fresh) {
       items.push({ level: "warn", text: "全 A 名单停在 " + (uni.updated || "—") +
         "（落后 " + (uni.lag == null ? "若干" : uni.lag) + " 个交易日），点「刷新名单」",
-        go: "pool", tab: "all", spot: "#btnUniRefresh", tip: "刷新名单" });
+        go: "hub", hub: "pool", spot: "#btnUniRefresh", tip: "刷新名单" });
     }
     const total = Number(uni.total || 0), cached = Number(uni.cached || 0);
     if (total && cached / total < 0.9) {
       items.push({ level: "warn", text: "行情只覆盖 " + (cached / total * 100).toFixed(1) +
         "%（" + cached + "/" + total + "），样本偏少，建议补全行情",
-        go: "pool", tab: "all", spot: "#btnBulkFull", tip: "全量补全" });
+        go: "hub", hub: "pool", spot: "#btnBulkFull", tip: "全量补全" });
     }
   }
   const ind = (SCR.status && SCR.status.data && SCR.status.data.industry) || null;
@@ -10262,7 +10260,7 @@ function bind() {
     });
   }
   if ($("#chipFresh")) $("#chipFresh").addEventListener("click", () => goHub("chain"));
-  // 数据中枢：分类标签 + 页内跳转
+  // 数据与系统：分类标签 + 页内跳转
   const hubTabs = $("#hubTabs");
   if (hubTabs) hubTabs.addEventListener("click", (e) => {
     const b = e.target.closest(".hub-tab");
@@ -10434,7 +10432,7 @@ function bind() {
   $("#btnScrIndustry").addEventListener("click", (e) => screenIndustrySync(e.currentTarget));
   $("#btnScrExport").addEventListener("click", screenExport);
   $("#btnScrEmptyRun").addEventListener("click", (e) => screenRun(false, e.currentTarget));
-  $("#btnScrEmptyPrewarm").addEventListener("click", () => switchTab("pool"));
+  $("#btnScrEmptyPrewarm").addEventListener("click", () => goHub("pool"));
   // 显式传 true：以前直接把 sideTodoLoad 当监听器，靠「event 是 truthy」当 force，
   // 一旦哪天改了参数含义就静默变成「点了没反应」。
   $("#btnSfTodoRefresh").addEventListener("click", () => sideTodoLoad(true));
@@ -10457,7 +10455,7 @@ function bind() {
     if (document.body.dataset.page === "etf" && ETP.data) etpLoad(false);
     if (document.body.dataset.page === "fut" && FTP.data) ftpLoad(false);
   }, 120000);
-  // 设置入口：原位置只留按钮，点开统一跳到数据中枢对应分类
+  // 设置入口：原位置只留按钮，点开统一跳到数据与系统对应分类
   if ($("#btnScrSettings")) $("#btnScrSettings").addEventListener("click", () => goHub("screen"));
   if ($("#btnBtCost")) $("#btnBtCost").addEventListener("click", () => goHub("backtest"));
   if ($("#btnPoolToHub")) $("#btnPoolToHub").addEventListener("click", () => goHub("sources"));
@@ -10498,7 +10496,7 @@ function bind() {
   window.addEventListener("scroll", abSpy, { passive: true });
   sysLedStart();
   $("#scrDataHint").addEventListener("click", (e) => {
-    if (e.target.dataset.act === "preheat") { e.preventDefault(); switchTab("pool"); }
+    if (e.target.dataset.act === "preheat") { e.preventDefault(); goHub("pool"); }
   });
   SCR_PREF_IDS.forEach((id) => {
     const el = document.getElementById(id);
@@ -10559,25 +10557,8 @@ function bind() {
   });
   $("#btnScan").addEventListener("click", runScan);
   $("#btnExport").addEventListener("click", exportTrades);
-  $("#linkPool").addEventListener("click", (e) => { e.preventDefault(); switchTab("pool"); loadPool(); });
+  $("#linkPool").addEventListener("click", (e) => { e.preventDefault(); goHub("mine"); });
   $("#btnPoolAdd").addEventListener("click", poolAdd);
-  const ptabs = $(".ptabs");
-  if (ptabs) ptabs.addEventListener("click", (e) => {
-    const b = e.target.closest(".ptab");
-    if (!b) return;
-    const k = b.dataset.ptab;
-    $$(".ptabs .ptab").forEach((x) => {
-      const on = x === b;
-      x.classList.toggle("on", on);
-      x.setAttribute("aria-selected", on ? "true" : "false");
-    });
-    $$(".ptab-panel").forEach((p) => p.classList.toggle("on", p.dataset.ptabbody === k));
-    if (k === "mine") loadPool();
-    if (k === "all") {
-      if (!UNI.total) uniLoad();
-      uniRunsLoad();
-    }
-  });
   $("#poolCode").addEventListener("keydown", (e) => { if (e.key === "Enter") poolAdd(); });
   $("#btnPoolExportTxt").addEventListener("click", () => poolExport("txt"));
   $("#btnPoolExportJson").addEventListener("click", () => poolExport("json"));
@@ -10661,9 +10642,7 @@ function bind() {
     toast(r.message || "已发送停止信号", "ok"); bulkStatus();
   });
   if ($("#chipBulk")) $("#chipBulk").addEventListener("click", () => {
-    switchTab("pool");
-    const tab = $('.ptab[data-ptab="all"]');
-    if (tab && !tab.classList.contains("on")) tab.click();
+    goHub("pool");
     const card = $("#bulkCard");
     if (card) setTimeout(() => card.scrollIntoView({ behavior: "smooth", block: "center" }), 80);
   });
@@ -10846,7 +10825,9 @@ async function init() {
   const hashTab = (location.hash || "").replace("#", "");
   if (hashTab && TAB_TITLES[hashTab] && hashTab !== "screen") switchTab(hashTab);  // 支持 #ind 直链
   // #hub-sources 这种直链：进中枢并直接切到对应标签（数据源页要能单独分享/截图）
-  const hubDeep = /^hub-(chain|screen|backtest|sources|real|ai|logs)$/.exec(hashTab);
+  // 老书签 #pool 指向已合并的页面：接到中枢的股票池标签，不让链接失效
+  if (hashTab === "pool") { switchTab("hub"); hubTab("pool"); }
+  const hubDeep = /^hub-(chain|pool|mine|screen|backtest|sources|real|ai|logs)$/.exec(hashTab);
   if (hubDeep) { switchTab("hub"); hubTab(hubDeep[1]); }
 
   const st = await stP;

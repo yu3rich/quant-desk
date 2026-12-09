@@ -35,7 +35,7 @@ test("行为体检渲染「应对」，且与「检查」分开", () => {
   }
 });
 
-test("导航分组：选股 / 验证 / 行情与数据 / 实盘 / 其他", () => {
+test("导航分组：选股 / 验证 / 行情与数据 / 实盘 / 关于系统", () => {
   const ctx = makePage();
   try {
     const { doc, window } = ctx;
@@ -46,13 +46,16 @@ test("导航分组：选股 / 验证 / 行情与数据 / 实盘 / 其他", () =>
       tabs: [...g.querySelectorAll("[data-tab]")].map((b) => b.dataset.tab)
     }));
     assert.deepEqual(groups.map((g) => g.label),
-      ["选股", "验证", "行情与数据", "实盘", "其他"]);
+      ["选股", "验证", "行情与数据", "实盘", "关于系统"]);
     assert.deepEqual(groups[0].tabs, ["screen", "stock", "picks"]);
     assert.deepEqual(groups[1].tabs, ["gate", "overview", "scan", "factors"],
       "验收门槛属于验证组，且排在最前：它是后面所有验证的前置开关");
-    assert.deepEqual(groups[2].tabs, ["kline", "etf", "fut", "zt", "pool", "ind", "hub"],
-      "看盘/ETF/期货/涨停/股票池/行业/数据维护归一组；ETF 与期货紧跟行情走势（同一类「看盘」需求），" +
-      "涨停板排在它们之后、股票池之前");
+    assert.deepEqual(groups[2].tabs, ["kline", "etf", "fut", "zt", "ind"],
+      "看盘/ETF/期货/涨停/行业归一组；股票池与数据中枢已合并并移出本组");
+    // 合并后的「数据与系统」是系统自身的数据与运行状态，不是选股工具，
+    // 所以跟术语表、关于放在同一组，组名也从「其他」改成「关于系统」
+    assert.deepEqual(groups[4].tabs, ["hub", "terms", "about"],
+      "数据与系统（原数据中枢 + 股票池）归「关于系统」组");
     for (const g of groups) {
       for (const t of g.tabs) {
         assert.equal(tabGroups[t], g.label,

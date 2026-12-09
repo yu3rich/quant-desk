@@ -117,17 +117,9 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 12.4 6 4.2l3.2 4.6L12 6l2 6.4Z"/><path d="M9.4 3.2 12 1.8l.6 2.8"/></svg>
           <span>涨停板</span>
         </button>
-        <button class="tab nav-item" data-tab="pool">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="4" rx="5.4" ry="2.2"/><path d="M2.6 4v8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V4M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
-          <span>股票池与行情</span>
-        </button>
         <button class="tab nav-item" data-tab="ind">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 2 5l6 3 6-3-6-3ZM2 8l6 3 6-3M2 11l6 3 6-3"/></svg>
           <span>行业与强度</span>
-        </button>
-        <button class="tab nav-item" data-tab="hub">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8v3M8 11.2v3M1.8 8h3M11.2 8h3"/><circle cx="8" cy="8" r="2.6"/><path d="M3.6 3.6l1.8 1.8M10.6 10.6l1.8 1.8M12.4 3.6l-1.8 1.8M5.4 10.6l-1.8 1.8"/></svg>
-          <span>数据中枢</span>
         </button>
       </div>
       <div class="nav-group">
@@ -142,7 +134,11 @@
         </button>
       </div>
       <div class="nav-group">
-        <div class="nav-lbl">其他</div>
+        <div class="nav-lbl">关于系统</div>
+        <button class="tab nav-item" data-tab="hub">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8v3M8 11.2v3M1.8 8h3M11.2 8h3"/><circle cx="8" cy="8" r="2.6"/><path d="M3.6 3.6l1.8 1.8M10.6 10.6l1.8 1.8M12.4 3.6l-1.8 1.8M5.4 10.6l-1.8 1.8"/></svg>
+          <span>数据与系统</span>
+        </button>
         <button class="tab nav-item" data-tab="terms">
           <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M6.2 6.2a1.9 1.9 0 1 1 2.6 1.77c-.5.2-.8.65-.8 1.18v.35M8 11.6v.6"/></svg>
           <span>术语表</span>
@@ -1047,6 +1043,8 @@
         </div>
         <div class="hub-tabs" id="hubTabs" role="tablist" aria-label="数据中枢分类">
           <button type="button" class="hub-tab on" data-hubtab="chain" role="tab" aria-selected="true">数据链</button>
+          <button type="button" class="hub-tab" data-hubtab="pool" role="tab" aria-selected="false">股票池与行情</button>
+          <button type="button" class="hub-tab" data-hubtab="mine" role="tab" aria-selected="false">我的股票池</button>
           <button type="button" class="hub-tab" data-hubtab="screen" role="tab" aria-selected="false">选股与训练</button>
           <button type="button" class="hub-tab" data-hubtab="backtest" role="tab" aria-selected="false">回测默认</button>
           <button type="button" class="hub-tab" data-hubtab="sources" role="tab" aria-selected="false">数据源</button>
@@ -1173,6 +1171,108 @@
       </div><!-- /hub-pane chain -->
 
       <!-- 选股与训练 -->
+      <div class="hub-pane" data-hubtab="pool">
+      <div class="uni-top">
+        <div class="card" id="bulkCard">
+          <h3>全市场行情下载</h3>
+          <p class="caption">首次全量约 1 小时 · 日常增量约 8 分钟<i class="q" tabindex="0" role="button"
+            data-tip-name="两种更新的区别"
+            data-tip="首次「全量补全」建 5578 只，约 1 小时，可随时停止、可续跑；之后每个交易日点一次「增量更新」约 8 分钟，只补 last_date 之后的新交易日。"
+            aria-label="说明">?</i></p>
+          <div class="inline">
+            <button class="btn sm" id="btnBulkInc">增量更新</button>
+            <button class="btn sec sm" id="btnBulkFull">全量补全</button>
+            <button class="btn sec sm" id="btnBulkStop">停止</button>
+            <input id="bulkLimit" type="number" placeholder="限量" min="1" style="max-width:100px;flex:0 0 auto" aria-label="限量">
+            <input id="bulkWorkers" type="number" value="6" min="1" max="8" data-tip="并行进程数，建议 6" style="max-width:84px;flex:0 0 auto" aria-label="并行进程数">
+          </div>
+          <div class="bulk-confirm" id="bulkConfirm" hidden>
+            <span id="bulkConfirmText">—</span>
+            <span class="bc-btns">
+              <button class="btn sm" id="btnBulkYes">开始下载</button>
+              <button class="btn sec sm" id="btnBulkNo">取消</button>
+            </span>
+          </div>
+          <!-- 下载进度不再在这里画：统一看顶栏状态灯（蓝环 + 悬停明细） -->
+          <p class="hint" id="bulkStatus" style="margin:9px 0 0">—</p>
+        </div>
+        <div class="card">
+          <div class="scr-table-head">
+            <div><h3>更新历史</h3><p class="cap" id="uniHistMeta">行情下载与名单刷新记录，最新在前。</p></div>
+            <div class="btn-row" style="margin:0"><button class="btn sec sm" id="btnUniRuns">刷新</button></div>
+          </div>
+          <div class="scroll" style="max-height:300px;overflow-y:auto">
+            <table class="pool-table hub-runs">
+              <thead><tr><th>时间</th><th>类型</th><th>触发</th><th>结果</th><th>耗时</th><th>说明</th></tr></thead>
+              <tbody id="uniRunsBody"></tbody>
+            </table>
+          </div>
+          <div class="empty" id="uniRunsEmpty" style="display:none">还没有行情下载或名单刷新记录。</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>全 A 名单 <span class="pill yes">免登录</span></h3>
+        <p class="cap" id="uniMeta">—</p>
+        <div class="inline">
+          <input id="uniQ" type="text" placeholder="搜索代码或名称">
+          <select id="uniMarket" style="min-width:124px;flex:0 0 auto">
+            <option value="all">全部板块</option>
+            <option value="沪市主板">沪市主板</option>
+            <option value="深市主板">深市主板</option>
+            <option value="创业板">创业板</option>
+            <option value="科创板">科创板</option>
+            <option value="北交所">北交所</option>
+          </select>
+          <label class="check"><input type="checkbox" id="uniCached"> 只看有行情</label>
+          <button class="btn sec sm" id="btnUniSearch">搜索</button>
+          <button class="btn sec sm" id="btnUniRefresh">刷新名单</button>
+          <button class="btn sec sm" id="btnUniSpot">刷新实时价</button>
+        </div>
+        <div class="inline" style="margin-top:9px">
+          <button class="btn sm" id="btnUniAdd">加入池（按筛选）</button>
+          <button class="btn sec sm" id="btnUniReplace">替换池</button>
+          <button class="btn sec sm" id="btnUniAddChecked">只加勾选</button>
+          <span class="hint" id="uniHint">按当前筛选条件操作，无需逐只输入。</span>
+        </div>
+        <div class="scroll" style="margin-top:12px;max-height:340px;overflow-y:auto"><table class="pool-table">
+          <thead><tr><th><input type="checkbox" id="uniCheckAll" aria-label="全选"></th><th>代码</th><th>名称</th><th>板块</th><th>最新价</th><th>涨跌</th><th>行情</th></tr></thead>
+          <tbody id="uniBody"></tbody>
+        </table></div>
+        <div class="inline" style="margin-top:9px">
+          <button class="btn sec sm" id="btnUniPrev">上一页</button>
+          <span class="hint" id="uniPage">—</span>
+          <button class="btn sec sm" id="btnUniNext">下一页</button>
+        </div>
+
+        <p class="note" id="uniNote">名单缓存于 data/universe.csv，与交易所口径可能略有差异，不含退市标识。</p>
+      </div>
+      </div><!-- /hub-pane pool -->
+
+      <div class="hub-pane" data-hubtab="mine">
+      <div class="card">
+        <div class="scr-table-head">
+          <div><h3>我的股票池</h3><p class="cap" id="poolMeta">—</p></div>
+          <div class="btn-row" style="margin:0">
+            <button class="btn sec sm" id="btnPoolExportTxt">导出 TXT</button>
+            <button class="btn sec sm" id="btnPoolExportJson">导出 JSON</button>
+            <button class="btn sec sm" id="btnPoolClearSamples">清除示例</button>
+            <button class="btn sec sm danger" id="btnPoolClear">清空</button>
+          </div>
+        </div>
+        <div class="inline" style="margin-top:12px">
+          <input id="poolCode" type="text" placeholder="输入 6 位代码，如 002230">
+          <button class="btn sm" id="btnPoolAdd">添加</button>
+        </div>
+        <p class="hint" id="poolAddHint">名称自动识别，无需登录。删除类操作需点两次确认。</p>
+        <div class="scroll" style="margin-top:12px"><table class="pool-table">
+          <thead><tr><th>#</th><th>代码</th><th>名称</th><th>来源</th><th>行情</th><th>操作</th></tr></thead>
+          <tbody id="poolBody"></tbody>
+        </table></div>
+        <div class="empty" id="poolEmpty" style="display:none">股票池为空。可手动添加，或到「全 A 名单」批量加入。</div>
+      </div>
+      </div><!-- /hub-pane mine -->
+
       <div class="hub-pane" data-hubtab="screen">
         <div class="card">
           <div class="scr-table-head">
@@ -1811,127 +1911,6 @@
     </section>
 
     <!-- ===================== 股票池 ===================== -->
-    <section class="panel" data-panel="pool">
-      <!-- 三块内容各占一屏，改成页签：一次只看一件事，不用一路往下滚 -->
-      <div class="ptabs" role="tablist" aria-label="股票池分类">
-        <button class="ptab on" role="tab" aria-selected="true" data-ptab="all">全 A 名单 <i id="ptabN_all">—</i></button>
-        <button class="ptab" role="tab" aria-selected="false" data-ptab="mine">我的股票池 <i id="ptabN_mine">—</i></button>
-        <button class="ptab" role="tab" aria-selected="false" data-ptab="src">账户数据源</button>
-      </div>
-
-      <div class="ptab-panel" data-ptabbody="mine">
-      <div class="card">
-        <div class="scr-table-head">
-          <div><h3>我的股票池</h3><p class="cap" id="poolMeta">—</p></div>
-          <div class="btn-row" style="margin:0">
-            <button class="btn sec sm" id="btnPoolExportTxt">导出 TXT</button>
-            <button class="btn sec sm" id="btnPoolExportJson">导出 JSON</button>
-            <button class="btn sec sm" id="btnPoolClearSamples">清除示例</button>
-            <button class="btn sec sm danger" id="btnPoolClear">清空</button>
-          </div>
-        </div>
-        <div class="inline" style="margin-top:12px">
-          <input id="poolCode" type="text" placeholder="输入 6 位代码，如 002230">
-          <button class="btn sm" id="btnPoolAdd">添加</button>
-        </div>
-        <p class="hint" id="poolAddHint">名称自动识别，无需登录。删除类操作需点两次确认。</p>
-        <div class="scroll" style="margin-top:12px"><table class="pool-table">
-          <thead><tr><th>#</th><th>代码</th><th>名称</th><th>来源</th><th>行情</th><th>操作</th></tr></thead>
-          <tbody id="poolBody"></tbody>
-        </table></div>
-        <div class="empty" id="poolEmpty" style="display:none">股票池为空。可手动添加，或到「全 A 名单」批量加入。</div>
-      </div>
-      </div><!-- /mine -->
-
-      <div class="ptab-panel on" data-ptabbody="all">
-      <div class="uni-top">
-        <div class="card" id="bulkCard">
-          <h3>全市场行情下载</h3>
-          <p class="caption">首次全量约 1 小时 · 日常增量约 8 分钟<i class="q" tabindex="0" role="button"
-            data-tip-name="两种更新的区别"
-            data-tip="首次「全量补全」建 5578 只，约 1 小时，可随时停止、可续跑；之后每个交易日点一次「增量更新」约 8 分钟，只补 last_date 之后的新交易日。"
-            aria-label="说明">?</i></p>
-          <div class="inline">
-            <button class="btn sm" id="btnBulkInc">增量更新</button>
-            <button class="btn sec sm" id="btnBulkFull">全量补全</button>
-            <button class="btn sec sm" id="btnBulkStop">停止</button>
-            <input id="bulkLimit" type="number" placeholder="限量" min="1" style="max-width:100px;flex:0 0 auto" aria-label="限量">
-            <input id="bulkWorkers" type="number" value="6" min="1" max="8" data-tip="并行进程数，建议 6" style="max-width:84px;flex:0 0 auto" aria-label="并行进程数">
-          </div>
-          <div class="bulk-confirm" id="bulkConfirm" hidden>
-            <span id="bulkConfirmText">—</span>
-            <span class="bc-btns">
-              <button class="btn sm" id="btnBulkYes">开始下载</button>
-              <button class="btn sec sm" id="btnBulkNo">取消</button>
-            </span>
-          </div>
-          <!-- 下载进度不再在这里画：统一看顶栏状态灯（蓝环 + 悬停明细） -->
-          <p class="hint" id="bulkStatus" style="margin:9px 0 0">—</p>
-        </div>
-        <div class="card">
-          <div class="scr-table-head">
-            <div><h3>更新历史</h3><p class="cap" id="uniHistMeta">行情下载与名单刷新记录，最新在前。</p></div>
-            <div class="btn-row" style="margin:0"><button class="btn sec sm" id="btnUniRuns">刷新</button></div>
-          </div>
-          <div class="scroll" style="max-height:300px;overflow-y:auto">
-            <table class="pool-table hub-runs">
-              <thead><tr><th>时间</th><th>类型</th><th>触发</th><th>结果</th><th>耗时</th><th>说明</th></tr></thead>
-              <tbody id="uniRunsBody"></tbody>
-            </table>
-          </div>
-          <div class="empty" id="uniRunsEmpty" style="display:none">还没有行情下载或名单刷新记录。</div>
-        </div>
-      </div>
-
-      <div class="card">
-        <h3>全 A 名单 <span class="pill yes">免登录</span></h3>
-        <p class="cap" id="uniMeta">—</p>
-        <div class="inline">
-          <input id="uniQ" type="text" placeholder="搜索代码或名称">
-          <select id="uniMarket" style="min-width:124px;flex:0 0 auto">
-            <option value="all">全部板块</option>
-            <option value="沪市主板">沪市主板</option>
-            <option value="深市主板">深市主板</option>
-            <option value="创业板">创业板</option>
-            <option value="科创板">科创板</option>
-            <option value="北交所">北交所</option>
-          </select>
-          <label class="check"><input type="checkbox" id="uniCached"> 只看有行情</label>
-          <button class="btn sec sm" id="btnUniSearch">搜索</button>
-          <button class="btn sec sm" id="btnUniRefresh">刷新名单</button>
-          <button class="btn sec sm" id="btnUniSpot">刷新实时价</button>
-        </div>
-        <div class="inline" style="margin-top:9px">
-          <button class="btn sm" id="btnUniAdd">加入池（按筛选）</button>
-          <button class="btn sec sm" id="btnUniReplace">替换池</button>
-          <button class="btn sec sm" id="btnUniAddChecked">只加勾选</button>
-          <span class="hint" id="uniHint">按当前筛选条件操作，无需逐只输入。</span>
-        </div>
-        <div class="scroll" style="margin-top:12px;max-height:340px;overflow-y:auto"><table class="pool-table">
-          <thead><tr><th><input type="checkbox" id="uniCheckAll" aria-label="全选"></th><th>代码</th><th>名称</th><th>板块</th><th>最新价</th><th>涨跌</th><th>行情</th></tr></thead>
-          <tbody id="uniBody"></tbody>
-        </table></div>
-        <div class="inline" style="margin-top:9px">
-          <button class="btn sec sm" id="btnUniPrev">上一页</button>
-          <span class="hint" id="uniPage">—</span>
-          <button class="btn sec sm" id="btnUniNext">下一页</button>
-        </div>
-
-        <p class="note" id="uniNote">名单缓存于 data/universe.csv，与交易所口径可能略有差异，不含退市标识。</p>
-      </div>
-      </div><!-- /all -->
-
-      <div class="ptab-panel" data-ptabbody="src">
-      <div class="card hub-jump">
-        <h3>账户数据源已并入数据中枢</h3>
-        <p class="caption">Token 统一在「数据中枢 → 数据源」维护，避免两处各改一半</p>
-        <div class="inline">
-          <button class="btn sm" id="btnPoolToHub" type="button">打开数据中枢 · 数据源</button>
-        </div>
-        <p class="caption" style="margin-top:8px">免登录源已覆盖行情、名单与行业，不填同样能全功能使用</p>
-      </div>
-      </div><!-- /src -->
-    </section>
 
     <!-- ===================== 实盘复盘 ===================== -->
     <section class="panel" data-panel="real">

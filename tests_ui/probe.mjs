@@ -163,9 +163,21 @@ async function main() {
   const text = await cdp.ev(`(() => {
     const pick = (sel) => { const el = document.querySelector(sel);
       return el ? (el.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 120) : null; };
-    return { hubArc: pick("#hubArc"), body: (document.body.innerText || "").length };
+    return {
+      hubArc: pick("#hubArc"),
+      body: (document.body.innerText || "").length,
+      // 合并后的中枢靠标签切换：只看整页长度会漏掉「标签没切过去、内容没渲染」
+      hubTab: pick("#hubTabs .hub-tab.on"),
+      paneH3: pick(".hub-pane.on h3"),
+      paneRows: document.querySelectorAll(".hub-pane.on tbody tr").length,
+      // 导航分组：合并后「关于系统」组必须真的有这三个页签
+      navGroups: [...document.querySelectorAll(".nav-lbl")].map((e) => e.textContent.trim()),
+    };
   })()`);
   console.log("  内容长度:", text.body, "| #hubArc:", JSON.stringify(text.hubArc));
+  console.log("  中枢标签:", JSON.stringify(text.hubTab), "| 面板首卡:",
+    JSON.stringify(text.paneH3), "| 表格行:", text.paneRows);
+  console.log("  导航分组:", (text.navGroups || []).join(" / "));
   if (!text.body || text.body < 200) { console.log("  页面几乎是空的 FAIL"); fail++; }
 
   cdp.ws.close();
