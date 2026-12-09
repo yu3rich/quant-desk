@@ -250,10 +250,33 @@ def metrics(r, b, rf: float = RF, periods: int = TRADING_DAYS) -> dict:
     }
 
 
+def period_cost(turnover: float, slip_bp: float = 0.0,
+                fixed: float = FIXED_COST) -> float:
+    """单期要扣掉的成本（小数，不是百分点）。
+
+    **整个项目只有这一处定义「换手 × (固定成本 + 2×单边滑点)」**。
+    原来这个式子在 bench / review 里各写了四五遍，其中一处把滑点少乘了 2、
+    另一处把 % 和 bp 混着用 —— 每处单独看都像对的，放在一起才能发现
+    成本表算出来的年化跟曲线对不上。
+
+    2× 是因为买一次卖一次各付一次滑点；固定成本含佣金 / 印花税 / 过户费。
+    """
+    return float(turnover) * (float(fixed) + 2.0 * float(slip_bp) / 10000.0)
+
+
+def breakeven_slip_bp(gross_per_turnover: float,
+                      fixed: float = FIXED_COST) -> float:
+    """每单位换手的毛超额（小数）能承受多大的单边滑点（bp）。
+
+    由 period_cost 反解：gross = t × (fixed + 2s) → s = (gross/t - fixed)/2。
+    换手为 1（每期全换）时就是 (gross - fixed)/2，再换算成 bp。
+    """
+    return (float(gross_per_turnover) - float(fixed)) / 2.0 * 10000.0
+
+
 def net_annual(r, turnover, slip_bp: float, periods: int = TRADING_DAYS):
     """按实际日换手扣成本后的年化收益。"""
-    s = float(slip_bp) / 10000.0
-    net = [float(ri) - float(ti) * (FIXED_COST + 2.0 * s)
+    net = [float(ri) - period_cost(ti, slip_bp)
            for ri, ti in zip(r, turnover)]
     return _ann(net, periods)
 
@@ -290,7 +313,7 @@ def cost_grid(gross_ann: float, hold: int,
         is_act = act_k is not None and abs(k - act_k) <= 1e-9
         cells = []
         for s in slip_bps:
-            cost = (periods / float(max(1, hold))) * k * (FIXED_COST + 2.0 * s / 10000.0)
+            cost = (periods / float(max(1, hold))) * period_cost(k, s)
             cells.append({"slip_bp": int(s),
                           "cost": round(cost * 100, 2),
                           "net": round((gross_ann - cost) * 100, 2),

@@ -457,9 +457,27 @@ def _industry_of(picks: list[dict]) -> list[str]:
     return out
 
 
+def _fill_block(tradable: dict | None, code, side: str = "buy") -> tuple[bool, str]:
+    """这笔差额单能不能真成交。返回 (能否下单, 不能的原因)。
+
+    只拦**确定**成交不了的：停牌、无报价、一字涨停（开盘即封，全天最低价
+    就是涨停价，排到收盘也买不到）、一字跌停（反之）。「涨了 8% 但盘中打开过」
+    不拦 —— 能不能买到取决于排队，标一句就够，拦掉反而让人以为系统在替他择时。
+
+    tradable 由调用方注入（结构 {code: {ok_buy, why_buy, ok_sell, why_sell}}），
+    没传就一律放行：portfolio 是纯计算模块，不该自己联网，也不该在
+    单元测试里被迫准备一份行情。
+    """
+    if not tradable:
+        return True, ""
+    t = tradable.get(str(code or "")) or {}
+    key_ok, key_why = ("ok_buy", "why_buy") if side == "buy" else ("ok_sell", "why_sell")
+    return bool(t.get(key_ok, True)), str(t.get(key_why) or "")
+
+
 def target(picks: list[dict], capital: float = 0, current: list[dict] | None = None,
            patch: dict | None = None, price_of: dict | None = None,
-           save_plan: bool = True) -> dict:
+           save_plan: bool = True, tradable: dict | None = None) -> dict:
     """给定候选，算出目标持仓与差额单。
 
     picks   选股候选（需含 code / industry / score / close_real 或 close）
@@ -678,7 +696,20 @@ def target(picks: list[dict], capital: float = 0, current: list[dict] | None = N
                                  * float(c.get("atr_mult") or 2), 0) if a else None)
         if delta > 0:
             row["amount"] = round(delta * px, 0)
-            if min_trade and row["amount"] < min_trade:
+            can_buy, buy_why = _fill_block(tradable, code, "buy")
+            if not can_buy:
+                # 差额单是给人照着下单的。一字涨停的买单写进去，柜台要么废单、
+                # 要么排到收盘也买不到，而表上看着像「已计划买入」——
+                # 组合权重、预计成本全按它算过了，等于凭空多出一个仓位。
+                row["action"] = "买不到"
+                row["unfillable"] = True
+                row["note"] = ("%s；目标 %d 股、差 %d 股，未计入差额单"
+                               % (buy_why, qty, delta))
+                row["delta"] = 0
+                row["target_qty"] = cq
+                row["target_amt"] = round(cq * px, 0)
+                holds.append(row)
+            elif min_trade and row["amount"] < min_trade:
                 row["action"] = "不动"
                 row["note"] = "差额 %.0f 元 < 最小交易额 %.0f，为省最低佣金跳过" % (
                     row["amount"], min_trade)
@@ -687,10 +718,21 @@ def target(picks: list[dict], capital: float = 0, current: list[dict] | None = N
                 row["target_amt"] = round(cq * px, 0)
                 holds.append(row)
             else:
+                if buy_why:
+                    row["note"] = ((row["note"] + "；") if row["note"] else "") + buy_why
                 buys.append(row)
         elif delta < 0:
             sellable = _sell_cap(row, cur, px)
-            if sellable <= 0:
+            can_sell, sell_why = _fill_block(tradable, code, "sell")
+            if not can_sell:
+                row["action"] = "卖不掉"
+                row["unfillable"] = True
+                row["note"] = ("%s；%d 股顺延到能卖的那天" % (sell_why, abs(delta)))
+                row["delta"] = 0
+                row["target_qty"] = cq
+                row["target_amt"] = round(cq * px, 0)
+                holds.append(row)
+            elif sellable <= 0:
                 row["action"] = "待执行"          # 一股都卖不了，整笔顺延
             elif min_trade and row["amount"] < min_trade:
                 row["action"] = "不动"
@@ -732,7 +774,16 @@ def target(picks: list[dict], capital: float = 0, current: list[dict] | None = N
         if qty < cq:
             # 未入选的老仓同样受 T+1 约束：不能因为「不在目标里」就无视可卖量
             sellable = _sell_cap(row, cur, px)
-            if sellable <= 0:
+            can_sell, sell_why = _fill_block(tradable, code, "sell")
+            if not can_sell:
+                row["action"] = "卖不掉"
+                row["unfillable"] = True
+                row["note"] = ("%s；%d 股顺延到能卖的那天" % (sell_why, abs(qty - cq)))
+                row["delta"] = 0
+                row["target_qty"] = cq
+                row["target_amt"] = round(cq * px, 0)
+                holds.append(row)
+            elif sellable <= 0:
                 row["action"] = "待执行"
             elif min_trade and row["amount"] < min_trade:
                 row["action"] = "不动"
@@ -750,7 +801,8 @@ def target(picks: list[dict], capital: float = 0, current: list[dict] | None = N
 
     # 排序按「要动手的先看」：买入 → 卖出 → 待执行 → 不动 → 持有 → 无法建仓。
     # 单按权重降序会把「权重 4.9% 但一手都买不起」的票顶到最上面，读起来像坏了。
-    _ORDER = {"买入": 0, "卖出": 1, "待执行": 2, "不动": 3, "持有": 4, "无法建仓": 5}
+    _ORDER = {"买入": 0, "卖出": 1, "待执行": 2, "买不到": 3, "卖不掉": 4,
+              "不动": 5, "持有": 6, "无法建仓": 7}
     rows.sort(key=lambda r: (_ORDER.get(r["action"], 5), -abs(r.get("amount") or 0)))
 
     cm = cost_model()
@@ -848,6 +900,12 @@ def target(picks: list[dict], capital: float = 0, current: list[dict] | None = N
         "cash_short": cash_short,
         "n_target": len([r for r in rows if r["target_qty"] > 0]),
         "unbuyable": sum(1 for r in rows if r["action"] == "无法建仓"),
+        # 不可成交的差额单已从 buys/sells 里剔除，但行还在表里——
+        # 直接丢掉会让人以为「没想买」，实际是「想买买不到」。
+        "unfillable": [{"code": r["code"], "name": r.get("name"),
+                        "action": r["action"], "why": r.get("note")}
+                       for r in rows if r.get("unfillable")],
+        "filtered_count": sum(1 for r in rows if r.get("unfillable")),
         "buy_amount": round(gross_buy, 0), "sell_amount": round(gross_sell, 0),
         "fee": round(total_fee, 0), "fee_bps": round(total_fee / capital * 10000, 1) if capital else 0,
         "fee_buy": round(fee_buy, 0), "fee_sell": round(fee_sell, 0),
