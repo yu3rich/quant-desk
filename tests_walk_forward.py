@@ -276,12 +276,20 @@ def test_gate_boundary():
 
 
 def test_gate_no_surface():
-    print("\n[Gate A：没跑参数曲面时不能跳过该项（不能默认算过）]")
+    print("\n[Gate A：参数曲面没算出来时必须判不过，不能少一项就宣布通过]")
+    # 这条口径 2026-12-09 反转过。原来的写法是「缺项不等于否决」：曲面没算出来
+    # 就把这一项从列表里摘掉，Gate 用剩下 5 项判。问题是摘掉之后 Gate A 会宣布
+    # 「通过」，而缺的正好是唯一一项防「只有这一组参数好看」的检查 —— 条件数少
+    # 一项没人会去数，结论却看着完全正常。现在缺项一律判不过，并在值里写明原因。
     g = _gate(_res(surf=()))
-    check(len(g["checks"]) == 5, "缺曲面时只有 5 项检查")
-    check(g["pass"], "缺项不等于否决，但 verdict 应说明")
-    check("参数邻域" not in [c["name"] for c in g["checks"]],
-          "缺曲面时不出现该项（避免伪造绿灯）")
+    check(len(g["checks"]) == 6, "缺曲面时仍是 6 项检查（实际 %d）" % len(g["checks"]))
+    chk = {c["name"]: c for c in g["checks"]}
+    check("参数邻域不翻转" in chk, "该项要在列表里，而不是被摘掉")
+    check(chk["参数邻域不翻转"]["ok"] is False, "缺数据 → 该项判不过")
+    check("未计算" in str(chk["参数邻域不翻转"]["value"]),
+          "值要写明未计算，不能显示成 0/0 这种像算过的样子")
+    check(not g["pass"], "整体不能通过")
+    check(g["verdict"].startswith("Gate A 未过"), "结论文案为未过")
 
 
 def test_gate_empty():

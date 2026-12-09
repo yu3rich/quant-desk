@@ -83,6 +83,12 @@ def _panel(codes: list[str], as_of: str | None = None) -> dict:
         _amap = dict(zip(d["date"].astype(str).str.slice(0, 10),
                          pd.to_numeric(d["amount"], errors="coerce")))
         f["_amount"] = f["date"].astype(str).str.slice(0, 10).map(_amap)
+        # 建仓日涨停 → 真实账户未必买得到。回放仍按收盘价成交（改口径会让
+        # 之前所有结论不可比），但笔数要报出来，别让人以为每笔都真能买到。
+        if "pct" in d.columns:
+            _pmap = dict(zip(d["date"].astype(str).str.slice(0, 10),
+                             pd.to_numeric(d["pct"], errors="coerce")))
+            f["_pct"] = f["date"].astype(str).str.slice(0, 10).map(_pmap)
         panel[code] = f
     return panel
 
@@ -222,6 +228,14 @@ def _fwd(panel: dict, date: str, h: int, entry_lag: int = 1,
         if j < i:
             stat["pending"] += 1
             continue
+        if "_pct" in f.columns:
+            try:
+                # 9.75 是主板涨停 10% 减掉四舍五入的容差；ST(5%) 与创业/北交(20%/30%)
+                # 会漏计，所以这里只报「疑似涨停」，用来提示回放偏乐观，不参与任何计算。
+                if float(f["_pct"].iloc[i]) >= 9.75:
+                    stat["limit_up_entry"] = stat.get("limit_up_entry", 0) + 1
+            except (TypeError, ValueError):
+                pass
         c0 = float(f["close"].iloc[i])
         c1 = float(f["close"].iloc[j])
         if not (c0 > 0 and c1 > 0):
@@ -591,6 +605,15 @@ def replay_curve(days: int = 120, step: int = 1, topn: int = 20, hold: int = 10,
 
     ds: list[str] = []
     rs: list[float] = []
+    # 建仓日涨停 → 真实账户未必买得到。回放仍按收盘价成交（改口径会让历史
+    # 结论全部漂移），但笔数必须报出来，否则「回测能赚」里混着买不到的仓位。
+    pct_at: dict[str, dict[str, float]] = {}
+    for c, f in panel.items():
+        if "_pct" in f.columns:
+            pct_at[c] = dict(zip(f["date"].astype(str).str.slice(0, 10), f["_pct"]))
+    limit_up_entry = 0
+    seen_entry: set[str] = set()
+
     bs: list[float] = []
     # 全收益基准按日对齐 bs，**缺日记 None 而不是跳过这一天**：
     # 两个基准的样本天数一旦不同，两条净值曲线就没法在同一张图上比，
@@ -613,6 +636,13 @@ def replay_curve(days: int = 120, step: int = 1, topn: int = 20, hold: int = 10,
             p1, p0 = _px(c, d), _px(c, dprev)
             if p1 is None or p0 is None:
                 continue
+            if c not in seen_entry:
+                seen_entry.add(c)
+                try:
+                    if float((pct_at.get(c) or {}).get(d) or 0.0) >= 9.75:
+                        limit_up_entry += 1
+                except (TypeError, ValueError):
+                    pass
             num += wc * (p1 / p0 - 1.0)
             den += wc
         if den <= 0:
@@ -659,8 +689,7 @@ def replay_curve(days: int = 120, step: int = 1, topn: int = 20, hold: int = 10,
                            "ew": round(float(np.mean(pool_vals)) * 100, 3),
                            "excess": round((float(np.mean(vals)) - float(np.mean(pool_vals))) * 100, 3)})
 
-    net = [r - t * (bench.FIXED_COST + 2.0 * slip / 10000.0)
-           for r, t in zip(rs, ts)]
+    net = [r - bench.period_cost(t, slip) for r, t in zip(rs, ts)]
     nav = np.cumprod(1.0 + np.asarray(net, dtype=float))
     bnav = np.cumprod(1.0 + np.asarray(bs, dtype=float))
     enav = np.cumprod(1.0 + np.asarray(ew, dtype=float))
@@ -749,6 +778,8 @@ def replay_curve(days: int = 120, step: int = 1, topn: int = 20, hold: int = 10,
             "breakeven_bp_index_tr": be_tr,
             "hold": hold,
         },
+        # 建仓日涨停、真实账户未必买得到的笔数（只提示，不参与任何计算）
+        "filtered_count": limit_up_entry,
         "events": events[-30:],
         "event_avg_excess": (round(float(np.mean([x["excess"] for x in events])), 3)
                              if events else None),
@@ -798,6 +829,7 @@ def scorecard(days: int = 60, step: int = 5, topn: int = 10,
     dim_items: dict[int, list[dict]] = {h: [] for h in horizons}
     delisted_hit: set[str] = set()
     pending = 0
+    limit_up_entry = 0          # 建仓日疑似涨停的笔数（真实账户未必买得到）
     for date in marks:
         recs = []
         for code, f in panel.items():
@@ -834,6 +866,7 @@ def scorecard(days: int = 60, step: int = 5, topn: int = 10,
         for h in horizons:
             fwd, fst = _fwd(panel, date, h, cal=cal)
             pending += int(fst.get("pending", 0))
+            limit_up_entry += int(fst.get("limit_up_entry", 0))
             bfwd, _bs = _fwd(bench, date, h, cal=cal)
             if not fwd or not bfwd:
                 continue
@@ -907,6 +940,9 @@ def scorecard(days: int = 60, step: int = 5, topn: int = 10,
             "pool": len(panel), "delisted_in_pool": len(delisted_hit),
             "delisted_cached": cov.get("cached"), "delisted_total": cov.get("total"),
             "cover": cov.get("cover"), "pending_bars": pending,
+            # 建仓日涨停、真实账户未必买得到的笔数。差额单侧会直接剔除，
+            # 回放侧只报数：改口径会让历史结论全部漂移，而这条本身是提示不是修正。
+            "filtered_count": limit_up_entry,
             # 判断「回放可信不可信」要看**本次窗口内**的退市股覆盖，
             # 全历史覆盖率只作参考（2005 年退市的票接口早查无此股）。
             "win_from": cov.get("need_from"), "win_total": cov.get("need_total"),
@@ -1382,6 +1418,55 @@ def load_wf() -> dict:
     return {}
 
 
+def _bootstrap_ci(x, n_boot: int = 2000, seed: int = 7):
+    """均值的 95% bootstrap 置信区间（百分位法）。返回 (lo, hi)，单位与 x 一致。
+
+    为什么不用「mean ± 1.96×se」：每期超额分布明显右偏（少数期大赚、多数期小亏），
+    正态近似算出来的下界偏乐观。重采样不假设分布形状。
+
+    种子写死：同一份数据每次跑出的区间必须一模一样，否则「这次 CI 变窄了」
+    分不清是样本变了还是随机数变了。
+    """
+    a = np.asarray(list(x), dtype=float)
+    if len(a) < 3:
+        return None, None
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(a), size=(int(n_boot), len(a)))
+    means = a[idx].mean(axis=1)
+    return float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
+
+
+def _nw_t(x, lag: int | None = None):
+    """Newey-West（Bartlett 核）调整后的 t 值。
+
+    朴素 t = mean/se 把每一期当成独立观测。但持仓期有重叠、窗口之间又挨着，
+    超额序列存在正自相关 —— 正自相关会让真实标准误比朴素估计大，朴素 t 被高估。
+
+    注意：**只有自相关为正时 NW-t 才更小**。样本里各阶自协方差之和为负（白噪声
+    里也会出现，n=300 时不算罕见）时，NW 的标准误反而更小、t 更大。所以这里不能
+    写成「一定 ≤ 朴素 t」—— 那是个会被白噪声打破的断言。正确用法是把两条 t 都
+    报出来：NW 明显更小，说明「显著」主要来自自相关，不是来自样本。
+    """
+    a = np.asarray(list(x), dtype=float)
+    n = len(a)
+    if n < 3:
+        return None
+    mu = float(a.mean())
+    e = a - mu
+    if lag is None:
+        # Newey-West(1994) 的经验带宽
+        lag = max(1, int(round(4.0 * (n / 100.0) ** (2.0 / 9.0))))
+    lag = max(0, min(int(lag), n - 1))
+    var = float(np.dot(e, e) / n)
+    for k in range(1, lag + 1):
+        w = 1.0 - k / (lag + 1.0)
+        var += 2.0 * w * float(np.dot(e[k:], e[:-k]) / n)
+    if var <= 0:
+        return None
+    se = float(np.sqrt(var / n))
+    return (mu / se) if se > 0 else None
+
+
 def _wf_metrics(periods: list[dict], hold: int) -> dict:
     """非重叠持仓期的样本外指标（全部为 % 口径）。
 
@@ -1396,7 +1481,8 @@ def _wf_metrics(periods: list[dict], hold: int) -> dict:
                 "net_excess_index": None, "ir_index": None, "n_index": 0,
                 "bench_tr_ann": None, "net_excess_index_tr": None,
                 "ir_index_tr": None, "n_index_tr": 0,
-                "breakeven_bp_index": None, "breakeven_bp_index_tr": None}
+                "breakeven_bp_index": None, "breakeven_bp_index_tr": None,
+                "ci_lo": None, "ci_hi": None, "t_nw": None}
     ex = np.array([p["net_excess"] for p in periods], dtype=float)
     gex = np.array([p["gross_excess"] for p in periods], dtype=float)
     net = np.array([p["net"] for p in periods], dtype=float) / 100.0
@@ -1415,8 +1501,9 @@ def _wf_metrics(periods: list[dict], hold: int) -> dict:
         except Exception:
             return None
 
-    # 盈亏平衡滑点（单边 bp）：毛超额先扣掉固定成本，剩下的由 2×滑点吃掉
-    be = (float(gex.mean()) - bench.FIXED_COST * 100.0) / 2.0 * 100.0
+    # 盈亏平衡滑点（单边 bp）：毛超额先扣掉固定成本，剩下的由 2×滑点吃掉。
+    # 每期都重新选股，所以按换手 1 算 —— 这个假设写在 breakeven_slip_bp 的 docstring 里。
+    be = bench.breakeven_slip_bp(float(gex.mean()) / 100.0)
     # 相对指数的净超额：剥离风格后跑赢同池，不等于「值得替代指数」——
     # 2026 年是普跌年，同池等权 −17%，组合 −4%，但指数只跌 14%，机会成本仍在。
     # 这里算两遍：价格指数与全收益指数。两个数的差就是股息被算成选股能力的量，
@@ -1431,6 +1518,10 @@ def _wf_metrics(periods: list[dict], hold: int) -> dict:
         sb = float(bx.std(ddof=1))
         return ne, ((ne / 100.0) / sb * np.sqrt(ppy) if sb > 0 else None), len(pairs)
 
+    # 显著性的两条补充证据：区间与自相关调整后的 t。
+    # 只看点估计「+0.203%/期」是不够的 —— 3 个窗口、每窗几期，区间可能整个跨过 0。
+    ci_lo, ci_hi = _bootstrap_ci(ex)
+    t_nw = _nw_t(ex)
     ne_idx, ir_idx, n_idx = _rel("bench")
     ne_tr, ir_tr, n_tr = _rel("bench_tr")
     # 相对指数的盈亏平衡滑点：净超额归零时的单边滑点（bp）。
@@ -1441,14 +1532,17 @@ def _wf_metrics(periods: list[dict], hold: int) -> dict:
             return None
         top_avg = float(np.mean([p["top"] for p in periods
                                  if p.get(key) is not None]))
-        return round((top_avg - bench.FIXED_COST * 100.0
-                      - float(np.mean(vals))) / 2.0 * 100.0, 1)
+        return round(bench.breakeven_slip_bp(
+            (top_avg - float(np.mean(vals))) / 100.0), 1)
 
     return {"n": n,
             "net_excess": round(mean, 3),
             "gross_excess": round(float(gex.mean()), 3),
             "ir": round(float(ir), 2) if ir is not None else None,
             "t": round(float(t), 2) if t is not None else None,
+            "ci_lo": round(ci_lo, 3) if ci_lo is not None else None,
+            "ci_hi": round(ci_hi, 3) if ci_hi is not None else None,
+            "t_nw": round(float(t_nw), 3) if t_nw is not None else None,
             "win_rate": round(float(np.mean(ex > 0)) * 100, 1),
             "net_ann": ann(net), "ew_ann": ann(ew), "top_ann": ann(top),
             "bench_ann": ann(bn),
@@ -1519,12 +1613,49 @@ def _gate_a(res: dict, slip_bp: float) -> dict:
         ("%.1f bp" % be) if be is not None else "—",
         "≥ 2× 假设滑点（%.0f bp）" % (2.0 * slip_bp))
     surf = res.get("surface") or []
+    # 这一项**不能**因为 surface 为空就跳过：跳过的后果是 Gate A 用 5 项条件宣布
+    # 「通过」，而缺的正好是「参数邻域不翻转」—— 那是唯一一项防止「只有这一组参数
+    # 好看」的检查。条件数少一项没人会去看，结论却看着完全正常。
+    # surface 为空只有一种可能：所有邻域变体都没算出来。这时不能算通过。
     if surf:
         sp = sum(1 for x in surf if (x.get("metrics") or {}).get("net_excess") is not None
                  and x["metrics"]["net_excess"] > 0)
         chk("参数邻域不翻转", sp / len(surf) >= 0.75,
             "%d/%d 组参数为正" % (sp, len(surf)), "≥ 75%")
+    else:
+        sp = 0
+        chk("参数邻域不翻转", False, "未计算（邻域变体全失败）", "≥ 75%")
     passed = all(c["ok"] for c in checks)
+
+    # 逐窗口明细：只给「3/5 个窗口为正」这种汇总，读者没法核对是哪两个翻的，
+    # 也没法判断「为正」是 +0.5%/期还是 +0.01%/期。
+    windows_detail = [{
+        "i": i + 1,
+        "from": str(w.get("test_from") or "")[:10],
+        "to": str(w.get("test_to") or "")[:10],
+        "n": (w.get("metrics") or {}).get("n"),
+        "net_excess": (w.get("metrics") or {}).get("net_excess"),
+        "ir": (w.get("metrics") or {}).get("ir"),
+    } for i, w in enumerate(wins)]
+
+    # 「边界通过」：六项都过，但关键项贴着线。
+    # 压线通过和稳稳通过不是一回事 —— 条件一个字不放宽，但结果必须标出来，
+    # 否则「Gate A 通过」会被读成「模型很好」，而它可能只是刚好越过 0.5。
+    edges: list[str] = []
+    if ne is not None and ne < 0.15:
+        edges.append("净超额 %+.3f%%/期 < 0.15" % ne)
+    if ir is not None and ir < 0.6:
+        edges.append("IR %.2f < 0.6" % ir)
+    if wins and ratio < 0.8:
+        edges.append("正窗口 %d/%d < 80%%" % (pos, len(wins)))
+    if be is not None and slip_bp and be < 2.5 * slip_bp:
+        edges.append("盈亏平衡 %.1fbp < 2.5×滑点" % be)
+    if surf and (sp / len(surf)) < 0.9:
+        edges.append("参数邻域 %d/%d < 90%%" % (sp, len(surf)))
+    if oos < 300:
+        edges.append("样本外 %d 日 < 300" % oos)
+    borderline = bool(passed and edges)
+
     warns: list[str] = []
     nei = m.get("net_excess_index")
     if nei is not None and nei <= 0:
@@ -1550,15 +1681,38 @@ def _gate_a(res: dict, slip_bp: float) -> dict:
         warns.append("全收益基准未同步（中证官网 H00300 拉不到），相对指数的净超额"
                      "仍是价格指数口径，偏乐观约 0.11pp/期（≈2.8pp/年股息）。")
     tval = m.get("t")
+    t_nw = m.get("t_nw")
     if tval is not None and abs(tval) < 2:
-        warns.append("t 值 %.2f（< 2）：%d 个非重叠持仓期的样本还不足以下统计显著结论，"
-                     "应继续积累窗口。" % (tval, m.get("n") or 0))
-    return {"pass": passed, "checks": checks, "warns": warns,
-            "verdict": (("Gate A 通过（附 %d 条告警）：样本外扣成本净超额为正且稳定，"
-                         "可以进第 1 层事件回测" % len(warns)) if warns else
-                        "Gate A 通过：样本外扣成本净超额为正且稳定，可以进第 1 层事件回测")
-                       if passed else
-                       "Gate A 未过：停在第 0 层，继续修数据口径或换假设，不建回测引擎、不接券商"}
+        msg = ("t 值 %.2f（< 2）：%d 个非重叠持仓期的样本还不足以下统计显著结论，"
+               "应继续积累窗口。" % (tval, m.get("n") or 0))
+        # 两条 t 都报：只报朴素 t 时读者会以为「再多攒几个窗口就能显著」，
+        # 而自相关调整后往往更远，得让人看见还差多少。
+        if t_nw is not None:
+            msg += "自相关调整后 t=%.2f（朴素 t=%.2f）。" % (t_nw, tval)
+        warns.append(msg)
+    # 朴素 t 把每期当独立观测，而持仓期重叠、窗口相邻，超额序列有正自相关。
+    # 两条 t 都报：差得多说明「显著」主要来自自相关，不是来自样本。
+    if t_nw is not None and tval is not None and abs(t_nw) < 2 <= abs(tval):
+        warns.append("自相关调整后 t=%.2f（朴素 t=%.2f）：超额序列存在正自相关，"
+                     "朴素 t 高估了显著性，按调整后的看还不显著。" % (t_nw, tval))
+    ci_lo, ci_hi = m.get("ci_lo"), m.get("ci_hi")
+    if ci_lo is not None and ci_hi is not None and ci_lo <= 0 <= ci_hi:
+        warns.append("净超额的 95%% bootstrap 区间是 [%+.3f, %+.3f]%%/期，跨过 0："
+                     "点估计为正，但样本还分不清它和 0。" % (ci_lo, ci_hi))
+    if passed:
+        head = "Gate A 边界通过" if borderline else "Gate A 通过"
+        body = ("：样本外扣成本净超额为正且稳定，可以进第 1 层事件回测")
+        if borderline:
+            body += "。注意这是压线通过（%s），不是「模型很好」" % "；".join(edges)
+        if warns:
+            head += "（附 %d 条告警）" % len(warns)
+        verdict = head + body
+    else:
+        verdict = ("Gate A 未过：停在第 0 层，继续修数据口径或换假设，"
+                   "不建回测引擎、不接券商")
+    return {"pass": passed, "borderline": borderline, "border_edges": edges,
+            "checks": checks, "warns": warns, "windows_detail": windows_detail,
+            "verdict": verdict}
 
 
 def walk_forward(train_days: int = 250, test_days: int = 60, step: int = 0,
@@ -1843,7 +1997,7 @@ def walk_forward(train_days: int = 250, test_days: int = 60, step: int = 0,
                 bret = ((b1 / b0 - 1.0) * 100.0) if (b0 and b1) else None
                 t0, t1 = bpx_tr.get(d0), bpx_tr.get(d1)
                 bret_tr = ((t1 / t0 - 1.0) * 100.0) if (t0 and t1) else None
-                cost = bench.FIXED_COST * 100.0 + 2.0 * slip / 100.0
+                cost = bench.period_cost(1.0, slip) * 100.0
                 # 成交额分组：用当日横截面三分位，看超额是不是只来自小票
                 amt = pd.to_numeric(g["_amount"], errors="coerce")
                 q1, q2 = amt.quantile(0.33), amt.quantile(0.67)
