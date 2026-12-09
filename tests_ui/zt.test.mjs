@@ -246,7 +246,7 @@ test("空数据与炸板列表：不炸版面，空态有话说", () => {
   }
 });
 
-test("样式锁：阶段徽章四档、连板徽章三档、两栏 flex-wrap 自适应", () => {
+test("样式锁：阶段徽章四档、连板徽章三档、两栏 8+4 栅格", () => {
   ["hot", "cool", "mid", "cold"].forEach((k) => {
     assert.match(css, new RegExp("\\.pill\\." + k + "\\{"),
       "要有 .pill." + k + "（情绪阶段四档）");
@@ -254,11 +254,11 @@ test("样式锁：阶段徽章四档、连板徽章三档、两栏 flex-wrap 自
   ["l1", "l2", "l4"].forEach((k) => {
     assert.match(css, new RegExp("\\.zt-bd\\." + k + "\\{"), "连板徽章 " + k + " 档");
   });
-  // 两栏必须 flex-wrap 自适应：新增 @media 会踩到「禁用 980/860/400」那条铁律
-  assert.match(css, /\.zt-cols\{[^}]*display:flex[^}]*flex-wrap:wrap/, "两栏窄屏自动折，不靠媒体查询");
-  assert.match(css, /\.zt-main\{[^}]*flex:1\.6 1/, "主表拿大头，8 列才放得下");
-  assert.match(css, /\.zt-main\s*\{[^}]*flex:1\.6 1/, "主表拿大头（选择器不带空格也要能匹配）") ||
-    assert.match(css, /\.zt-main\{[^}]*flex:1\.6 1/);
+  // 两栏 = 12 列栅格的 8 + 4。原来是 flex 1.6/1 的近似（注释里就写着「8 列才放得下」），
+  // 但 flex 的下限 420px/300px 加起来会超过内容区，边界压不上列线。
+  assert.match(css, /\.zt-cols\{[^}]*grid-template-columns:repeat\(12/, "两栏走 12 列栅格");
+  assert.match(css, /\.zt-cols>\.zt-main\{[^}]*grid-column:span 8/, "主表占 8 列");
+  assert.match(css, /\.zt-cols>\.zt-side\{[^}]*grid-column:span 4/, "侧栏占 4 列");
   // 数字统一等宽
   assert.match(css, /\.zt-stat b\{[^}]*tabular-nums/, "情绪数字等宽");
   assert.match(css, /\.zt-cl\{[^}]*tabular-nums/, "代码列等宽");

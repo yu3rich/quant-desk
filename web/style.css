@@ -18,6 +18,22 @@
   --up-soft:#fbeceb; --up-soft-strong:#f9d9d8; --down-soft:#e7f5ee;
   --side:236px;
 
+  /* ---------- 栅格（12 / 4 Grid Spec）----------
+     桌面 ≥768：12 列、槽 24、外边距 32、内容区上限 1200 居中。
+     手机 <768：4 列、槽 16、外边距 16。
+     只允许 12 的无损拆分（12 / 6+6 / 4+4+4 / 3+3+3+3 / 2×6 / 8+4 / 9+3）
+     与 4 的拆分（4 / 2+2）。5 等分、auto-fit 都违规 —— 12 除不尽 5，列数
+     由浏览器决定等于放弃列线。
+     **为什么容器用 repeat(N,1fr) 而不是 repeat(12,1fr)+span**：gap 固定时两者
+     数学等价 —— 4 等分每块 (W−3G)/4，12 列 span 3 每块 3(W−11G)/12+2G =
+     (W−3G)/4，完全相等。所以只要 N ∈ {2,3,4,6} 且 G 一致，边界就压在列线上。
+     验收脚本 tests_ui/grid.test.mjs 直接测量列线位置来证明这一点。 */
+  --grid-g:24px;          /* 桌面槽宽（8pt 基准） */
+  --grid-g-sm:16px;       /* 手机槽宽 */
+  --grid-m:32px;          /* 桌面外边距 */
+  --grid-m-sm:16px;       /* 手机外边距 */
+  --grid-max:1200px;      /* 内容区上限；数据密集页取规范上限 1440 亦可，只改这一处 */
+
   /* 字阶只有 6 档：11 / 12 / 13 / 15 / 20 / 34，正文最低 12px。
      例外：≤560 输入框保留 16px（低于 16px 移动端浏览器会自动缩放）。 */
   --fs-1:11px; --fs-2:12px; --fs-3:13px; --fs-4:15px; --fs-5:20px; --fs-6:34px;
@@ -93,7 +109,12 @@ body.in-tauri .sidebar{top:34px;height:calc(100vh - 34px)}
 .app{display:flex;min-height:100vh}
 .sidebar{width:var(--side);flex:0 0 var(--side);background:var(--card);border-right:1px solid var(--line);
   height:100vh;position:sticky;top:0;display:flex;flex-direction:column;padding:16px 12px 16px}
-.main{flex:1;min-width:0;padding:16px 24px 68px}
+/* 内容区上限 1200（规范允许 1200 / 1440）：超过上限后左右留白居中，而不是让
+   表格、图表一路拉到 2000px 宽 —— 那样每行的列线位置随窗口变，眼睛找不到参照。
+   max-width 加的是「内容宽 + 两侧外边距」，保证真正的内容宽度就是 1200。 */
+.main{flex:1;min-width:0;margin:0 auto;
+  max-width:calc(var(--grid-max) + var(--grid-m) * 2);
+  padding:16px var(--grid-m) 68px}
 
 /* ---------- 品牌 ---------- */
 .brand{display:flex;align-items:center;gap:8px;padding:0 4px 16px;border-bottom:1px solid var(--line2)}
@@ -565,9 +586,13 @@ details.mini[open] > summary::before{content:"▾ "}
 .vfy-fold>summary b{font-size:var(--fs-4);color:var(--ink)}
 .vfy-fold>summary span{font-size:var(--fs-2);color:var(--ink3)}
 
-/* 回测总览顶部：左边一列「运行设置」，右边紧凑指标卡 + 净值曲线 */
-.ov-top{display:grid;grid-template-columns:minmax(274px,322px) minmax(0,1fr);
-  gap:12px;align-items:stretch;margin-bottom:12px}
+/* 回测总览顶部：左边一列「运行设置」，右边紧凑指标卡 + 净值曲线。
+   3 + 9（侧栏 282px / 主区 894px），原来是 minmax(274px,322px) 的弹性区间 ——
+   区间意味着侧栏宽度随窗口变，右边界永远压不上列线。 */
+.ov-top{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));
+  gap:var(--grid-g);align-items:stretch;margin-bottom:12px}
+.ov-top>.ov-side{grid-column:span 3}
+.ov-top>.ov-metrics{grid-column:span 9}
 .ov-side{min-width:0;display:flex}
 .ov-side #btBar{margin-bottom:0;display:block;width:100%}
 .ov-metrics{display:flex;flex-direction:column;gap:8px;min-width:0}
@@ -584,7 +609,10 @@ details.mini[open] > summary::before{content:"▾ "}
 .ov-side .bt-tools .btn{flex:1 1 0}
 .ov-side .mini-inner{grid-template-columns:1fr 1fr}
 .bt-meta{margin-top:8px;padding-top:8px;border-top:1px dashed var(--line2)}
-.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px}
+/* 4 等分 = 12 列 span 3（G 一致时两者每块都是 (W−3G)/4）。槽走栅格令牌，
+   不再用 8px —— 8 会让相邻卡的边界落在 12 列栅格的槽中间。 */
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:var(--grid-g);margin-bottom:12px}
 /* 指标卡按内容高度紧凑排列，不再被左列拉高 */
 .ov-metrics .kpis{grid-auto-rows:auto}
 .ov-metrics .kpi{padding:8px 12px}
@@ -604,7 +632,8 @@ details.mini[open] > summary::before{content:"▾ "}
 .chart{width:100%;height:320px}
 .chart.tall{height:440px}
 .chart.mid{height:270px}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:var(--grid-g)}
 
 .scroll{overflow-x:auto}
 table{width:100%;border-collapse:collapse;font-size:var(--fs-2)}
@@ -695,9 +724,12 @@ td.sell{color:var(--down);font-weight:600}
 /* ---------- 选股：两行栅格 ---------- */
 /* 第一行三栏：本期候选＋运行参数 / 行业分布 / T+N 后验。
    结论和参数放进同一张卡 —— 用户看的是「这套条件跑出了这批」，分开摆要先左右找。 */
+/* 4 + 4 + 4（严格三等分）：原来是 1.18fr 1fr 1fr，比例 37:31.5:31.5 —— 12 列里
+   没有这个拆分。英雄卡靠渐变 + 投影 + 蓝色数字已经足够抢眼，不需要再靠宽度，
+   宽度一不等，三张卡的右边界就压不上列线。 */
 .scr-topline{display:grid;
-  grid-template-columns:minmax(0,1.18fr) minmax(0,1fr) minmax(0,1fr);
-  gap:12px;align-items:stretch}
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:var(--grid-g);align-items:stretch}
 .scr-topline>.card{margin-bottom:0}
 /* 首屏三卡原本等权重，第一眼不知道该看哪张。
    结论卡升为英雄位：顶部淡蓝渐变 + 轻投影 + 蓝色结论数字；另两卡去掉阴影，只留细线。
@@ -722,8 +754,9 @@ td.sell{color:var(--down);font-weight:600}
    右列已经不存在了，若仍留 minmax(300px,376px) 的第二列，版面右侧会空一块。
    改成单列自适应：用 auto-fit 而非 1fr —— 未来若再往这一行加卡片，
    宽度够就自动并排，不够就自动换行，不必再回来改列定义。 */
-.scr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));
-  gap:12px;align-items:start;margin-top:12px}
+/* 只有一个子卡（结果表），auto-fit 是空转 —— 单列即 span 12，列线就是内容区边界。 */
+.scr-grid{display:grid;grid-template-columns:minmax(0,1fr);
+  gap:var(--grid-g);align-items:start;margin-top:12px}
 .scr-grid>.card{margin-bottom:0}
 .scr-grid>.card .expo-kv,.scr-topline .expo-kv{grid-template-columns:1fr;gap:8px}
 /* 三栏后每张卡只有 300~360px：名字列压窄，基线数值已移到悬停提示，
@@ -747,7 +780,9 @@ td.sell{color:var(--down);font-weight:600}
 .scr-table-head > div > h3 .pill{flex:0 0 auto}
 
 /* 数据中枢「上市名单 / 资金流」并排两栏；窄屏自动堆叠 */
-.hub-duo{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:12px;align-items:start}
+/* 6 + 6：两张卡等分，原来是 auto-fit minmax(360px,1fr) —— 窗口一变列数就漂。 */
+.hub-duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:var(--grid-g);align-items:start}
 .hub-duo > .card{margin-bottom:0}
 /* 更新策略提示并回数据链卡片内 */
 .hub-chain-note{margin:12px 0 0;padding-top:8px;border-top:1px dashed var(--line2);
@@ -1090,8 +1125,11 @@ button.codelink::after{content:" ⓘ";font-size:var(--fs-1);color:var(--ink3);fo
 }
 .tm-formula{margin-top:4px;font-size:var(--fs-1);color:var(--blue-dark);font-family:ui-monospace,Consolas,monospace}
 
-/* 关于页 = 整站使用说明：左侧粘性目录 + 右侧章节卡 */
-.ab-wrap{display:grid;grid-template-columns:214px minmax(0,1fr);gap:16px;align-items:start}
+/* 关于页 = 整站使用说明：左侧粘性目录 + 右侧章节卡。2 + 10（180 / 1020）。 */
+.ab-wrap{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));
+  gap:var(--grid-g);align-items:start}
+.ab-wrap>.ab-side{grid-column:span 2}
+.ab-wrap>.ab-main{grid-column:span 10}
 .ab-side{position:sticky;top:14px;background:var(--card);border:1px solid var(--line);
   border-radius:10px;padding:12px 12px 8px}
 .ab-side-h{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:8px}
@@ -1127,7 +1165,10 @@ button.codelink::after{content:" ⓘ";font-size:var(--fs-1);color:var(--ink3);fo
 /* 960 而不是 980：980/860/400 是既有响应式断点，测试按 indexOf 切片，
    这里另起一个断点，避免打断那段切片的边界判断。 */
 @media(max-width:960px){
-  .ab-wrap{grid-template-columns:1fr}
+  .ab-wrap{grid-template-columns:minmax(0,1fr)}
+  /* 单列时必须把 span 归零：`grid-column:span 10` 在 1 列网格里会撑出 10 条
+     隐式列，宽度塌成 1/10。这是栅格改造最容易漏的一处。 */
+  .ab-wrap>.ab-side,.ab-wrap>.ab-main{grid-column:auto}
   .ab-side{position:static}
   .ab-toc{flex-direction:row;flex-wrap:wrap;max-height:none;gap:4px}
   .ab-toc a{background:var(--inset);border-left:0;padding:4px 8px}
@@ -1251,8 +1292,8 @@ summary:focus-visible,a:focus-visible{outline:2px solid var(--blue);outline-offs
 
 /* ---------- 响应式 ---------- */
 @media(max-width:1180px){
-  .kpis{grid-template-columns:repeat(2,1fr)}
-  .grid2{grid-template-columns:1fr}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grid2{grid-template-columns:minmax(0,1fr)}
   .mini-inner{grid-template-columns:repeat(2,1fr)}
   /* 展开行双栏在中等屏自动收成单栏（见 .scr-detail-cols 的 auto-fit），无需断点覆写 */
   /* 选股页：第一行三栏在中等屏收成「结论通栏 + 后两栏并排」，第二行落成单列 */
@@ -1261,7 +1302,8 @@ summary:focus-visible,a:focus-visible{outline:2px solid var(--blue);outline-offs
   .scr-grid{grid-template-columns:minmax(0,1fr)}
   #bearCard #bearBody{max-height:420px}
   /* 总览：左列收成横向一条，参数条回到页顶那种排法 */
-  .ov-top{grid-template-columns:1fr}
+  .ov-top{grid-template-columns:minmax(0,1fr)}
+  .ov-top>.ov-side,.ov-top>.ov-metrics{grid-column:auto}
   .ov-metrics .kpis{grid-auto-rows:auto;grid-template-columns:repeat(4,minmax(0,1fr))}
   .ov-spark{min-height:190px}
   .ov-side .bt-row{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
@@ -1281,6 +1323,11 @@ summary:focus-visible,a:focus-visible{outline:2px solid var(--blue);outline-offs
 }
 @media(max-width:860px){
   .app{flex-direction:column}
+  /* 关键：.main 靠 margin:0 auto 在桌面（row 方向）居中。一旦变成 column 方向，
+     margin-left/right:auto 会**取消 align-items:stretch**，.main 改为按 min-content
+     收缩 —— 实测 390 视口被一张成交表撑到 523，整页横溢 133px。
+     这里归零，宽度回到 100%。 */
+  .main{margin-left:0;margin-right:0}
   /* 顶栏：品牌 + 汉堡，固定在顶部；刘海屏留安全区 */
   .sidebar{width:100%;flex:none;height:54px;box-sizing:border-box;
     display:flex;flex-direction:row;align-items:center;gap:8px;
@@ -1522,7 +1569,13 @@ summary:focus-visible,a:focus-visible{outline:2px solid var(--blue);outline-offs
   .pk-tbl table{min-width:0}
 }
 /* ---------- 行情走势：五大指数 + 查看记录 ---------- */
-.mk-idx-row{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-bottom:12px}
+/* 5 个指数卡：12 除不尽 5，原来 repeat(5,1fr) 的列线谁也压不上。改成规范允许的
+   非对称拆分 3+3+2+2+2（Σ=12）—— 上证 / 深证是主板，宽一档有语义，不是随手分的。 */
+.mk-idx-row{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));
+  gap:var(--grid-g);margin-bottom:12px}
+.mk-idx-row>.mk-idx{grid-column:span 2}
+.mk-idx-row>.mk-idx:nth-child(1),
+.mk-idx-row>.mk-idx:nth-child(2){grid-column:span 3}
 .mk-idx{background:var(--card);border:1px solid var(--line);border-radius:10px;
   padding:8px 12px;min-width:0;font-variant-numeric:tabular-nums;
   display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -1609,9 +1662,13 @@ summary:focus-visible,a:focus-visible{outline:2px solid var(--blue);outline-offs
 /* ---------- 行情走势：当日衍生品与资金 / 当日资讯 ----------
    两块都在主卡下方。区 A 三栏是同一类问题的三个答案（钱今天往哪走），
    区 B 单独一行给资讯 —— 文字流需要宽度，阅读节奏也和数字表不同。
-   三栏靠 flex-wrap 自然折行，不写新媒体查询。 */
-.mkx-row{display:flex;flex-wrap:wrap;gap:12px;margin-top:12px;align-items:stretch}
-.mkx-card{flex:1 1 0;min-width:272px;box-sizing:border-box;padding:12px 16px;margin:0}
+   一个子卡整宽（span 12）；两个子卡 8 + 4（资讯宽、个股新闻窄）。 */
+.mkx-row{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));
+  gap:var(--grid-g);margin-top:12px;align-items:stretch}
+.mkx-row>.mkx-card{grid-column:span 12}
+.mkx-row>.mkx-card:first-child:nth-last-child(2){grid-column:span 8}
+.mkx-row>.mkx-card:last-child:nth-child(2){grid-column:span 4}
+.mkx-card{min-width:0;box-sizing:border-box;padding:12px 16px;margin:0}
 .mkx-card.wide{flex:2 1 0;min-width:340px}
 .mkx-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;
   flex-wrap:wrap;margin-bottom:8px}
@@ -1647,7 +1704,7 @@ summary:focus-visible,a:focus-visible{outline:2px solid var(--blue);outline-offs
 .mkx-card .down{color:var(--down)}
 /* 资金面：标签 + 数值。auto-fit 让窄卡单列、整行宽时自动铺成 2~3 列 ——
    否则卡片被挤到整行宽后，标签和数值会隔着 700 多像素对望。 */
-.mkx-kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0 20px}
+.mkx-kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:0 20px}
 .mkx-kv>div{display:flex;justify-content:space-between;align-items:baseline;gap:8px;
   padding:8px 0;border-top:1px solid var(--hairline);min-width:0}
 .mkx-kv dt{margin:0;color:var(--ink3);font-size:var(--fs-2)}
@@ -1684,8 +1741,10 @@ summary:focus-visible,a:focus-visible{outline:2px solid var(--blue);outline-offs
   box-shadow:var(--ctl-shadow)}
 
 /* 概览条：auto-fit 让窄屏自动落到两列，不写媒体查询 */
-.mkp-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));
-  gap:12px;margin-bottom:12px}
+/* 6 张 KPI 卡 = 规范里的 2×6（12÷6=2）。原来 auto-fit minmax(168px,1fr) 在 1200
+   内容区恰好也落 6 列，但窗口一变列数就漂，列线跟着动 —— 改成固定 6 列。 */
+.mkp-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));
+  gap:var(--grid-g);margin-bottom:12px}
 .mkp-kpi{background:var(--surface);border:1px solid var(--stroke);border-radius:12px;
   padding:12px 16px;min-width:0}
 .mkp-kpi .k{display:flex;align-items:center;gap:4px;font-size:var(--fs-1);
@@ -1702,9 +1761,12 @@ summary:focus-visible,a:focus-visible{outline:2px solid var(--blue);outline-offs
 .mkp-kpi .v.down,.mkp-kpi .s.down{color:var(--down)}
 
 /* 左图右表：min-width 让它在 1100 以下自己折成上下两块 */
-.mkp-split{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:12px;align-items:stretch}
-.mkp-split > .mkp-card:first-child{flex:1 1 480px;min-width:320px}
-.mkp-split > .mkp-card:last-child{flex:0 1 392px;min-width:288px}
+/* 7 + 5（690 / 486）：原来 flex 1 1 480px / 0 1 392px 是按 px 拉扯，两卡比例随
+   窗口浮动，边界压不上列线。 */
+.mkp-split{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));
+  gap:var(--grid-g);margin-bottom:12px;align-items:stretch}
+.mkp-split>.mkp-card{grid-column:span 5;min-width:0}
+.mkp-split>.mkp-card:first-child{grid-column:span 7}
 .mkp-card{margin:0;min-width:0}
 .mkp-card-head{display:flex;justify-content:space-between;align-items:center;
   gap:8px;flex-wrap:wrap;margin-bottom:8px}
@@ -1757,10 +1819,15 @@ tr.rowlink:hover td{background:var(--inset)}
   /* 五张卡再各塞一张迷你图会挤没文字，改成固定宽度横向滚动 */
   .mk-idx-row{grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:158px;
     overflow-x:auto;padding-bottom:2px}
+  /* auto-flow:column 下每列宽由 grid-auto-columns 定，span 必须归零 */
+  .mk-idx-row>.mk-idx,.mk-idx-row>.mk-idx:nth-child(1),
+  .mk-idx-row>.mk-idx:nth-child(2){grid-column:auto}
 }
 @media(max-width:560px){
   .mk-idx-row{grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:132px;
     overflow-x:auto;padding-bottom:2px}
+  .mk-idx-row>.mk-idx,.mk-idx-row>.mk-idx:nth-child(1),
+  .mk-idx-row>.mk-idx:nth-child(2){grid-column:auto}
   .mk-spark{width:44px;height:19px}
   .mk-tools{width:100%;margin-left:0}
   .mk-input{flex:1 1 auto;width:auto}
@@ -1998,7 +2065,11 @@ tr.rowlink:hover td{background:var(--inset)}
 .rt-kpis .kpi{padding:12px 12px}
 .rt-kpis .kpi .n{font-size:var(--fs-4)}
 
-.rt-cols{display:grid;grid-template-columns:minmax(0,1.62fr) minmax(0,1fr);gap:12px;margin-bottom:12px}
+/* 8 + 4：原来是 1.62fr / 1fr，比例 62:38，没有任何一档 12 列拆分等于它。 */
+.rt-cols{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));
+  gap:var(--grid-g);margin-bottom:12px}
+.rt-cols>*:first-child{grid-column:span 8;min-width:0}
+.rt-cols>*:last-child{grid-column:span 4;min-width:0}
 .rt-chart{height:284px;width:100%}
 .rt-empty{display:flex;align-items:center;justify-content:center;height:100%;
   font-size:var(--fs-2);color:var(--ink3);text-align:center;line-height:1.7;padding:0 24px;
@@ -2144,6 +2215,14 @@ input[type=date]:focus::-webkit-calendar-picker-indicator{opacity:1}
 }
 @media(max-width:980px){
   .rt-cols{grid-template-columns:minmax(0,1fr)}
+  .rt-cols>*:first-child,.rt-cols>*:last-child{grid-column:auto}
+  /* 这三组原来用 flex-wrap 自己会折，改成栅格后必须显式收成单列 + 归零 span */
+  .mkp-split,.zt-cols,.mkx-row{grid-template-columns:minmax(0,1fr)}
+  .mkp-split>.mkp-card,.mkp-split>.mkp-card:first-child,
+  .zt-cols>.zt-main,.zt-cols>.zt-side,
+  .mkx-row>.mkx-card,.mkx-row>.mkx-card:first-child:nth-last-child(2),
+  .mkx-row>.mkx-card:last-child:nth-child(2){grid-column:auto}
+  .mkp-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
   .rt-kpis4{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:560px){
@@ -2163,7 +2242,11 @@ input[type=date]:focus::-webkit-calendar-picker-indicator{opacity:1}
 .jn-head .hint code{font-size:var(--fs-1);padding:1px 4px;border-radius:4px;background:var(--inset);color:var(--ink2)}
 .jn-head-r{margin-left:auto;display:flex;align-items:center;gap:8px}
 .jn-stat{font-size:var(--fs-2);color:var(--ink3);white-space:nowrap}
-.jn-split{display:grid;grid-template-columns:304px minmax(0,1fr);gap:12px;align-items:start;margin-top:12px}
+/* 3 + 9（282 / 894）：原来写死 304px，窗口一变就压不上列线。 */
+.jn-split{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));
+  gap:var(--grid-g);align-items:start;margin-top:12px}
+.jn-split>.jn-side{grid-column:span 3;min-width:0}
+.jn-split>.jn-main{grid-column:span 9;min-width:0}
 .jn-side{padding:0;overflow:hidden;position:sticky;top:12px}
 .jn-side-h{display:flex;align-items:center;justify-content:space-between;gap:8px;
   padding:12px 12px;border-bottom:1px solid var(--line);background:var(--inset)}
@@ -2234,8 +2317,11 @@ input[type=date]:focus::-webkit-calendar-picker-indicator{opacity:1}
 .stk-pick input{width:min(320px,44vw);height:34px;padding:0 12px;border:1px solid var(--ctl-bd);
   border-radius:var(--ctl-r);background:var(--ctl-bg);outline:none}
 .stk-pick input:focus{border-color:var(--blue);box-shadow:var(--ctl-ring)}
-.stk-split{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:12px;
-  align-items:start;margin-top:12px}
+/* 8 + 4（792 / 384）：原来写死 300px 侧栏，同理压不上列线。 */
+.stk-split{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));
+  gap:var(--grid-g);align-items:start;margin-top:12px}
+.stk-split>.stk-main{grid-column:span 8;min-width:0}
+.stk-split>.stk-side{grid-column:span 4;min-width:0}
 .stk-main{min-width:0;display:flex;flex-direction:column;gap:12px}
 .stk-main>.card{margin:0}
 .stk-side{padding:0;overflow:hidden;position:sticky;top:12px}
@@ -2306,8 +2392,11 @@ input[type=date]:focus::-webkit-calendar-picker-indicator{opacity:1}
 .stk-sec-more{margin:4px 0 0;font-size:var(--fs-1);color:var(--ink3)}
 .stk-sec-more::before{content:"⋯ ";opacity:.7}
 /* 多空辩论：先看两侧证据，再读整篇报告 */
+/* overflow-wrap:anywhere 是必须的：这一块放的是 model.score=0.1511,rank=1 这类
+   无空格的机器码，normal 换行只在空格/连字符处断，一串 30 字符的键值对就会顶出
+   容器（390 视口下实测溢出 6px，撑开整页）。 */
 .stk-debate{border:1px solid var(--line);border-radius:10px;padding:12px 12px;
-  margin:12px 12px 0;background:var(--inset)}
+  margin:12px 12px 0;background:var(--inset);overflow-wrap:anywhere}
 .stk-vd{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:var(--fs-2)}
 .stk-vd b{font-size:var(--fs-4);font-weight:700;letter-spacing:-.01em}
 .stk-vd.pos b{color:var(--up)}
@@ -2358,6 +2447,7 @@ input[type=date]:focus::-webkit-calendar-picker-indicator{opacity:1}
 .stk-hclear:hover{color:var(--up);text-decoration:underline}
 @media(max-width:980px){
   .stk-split{grid-template-columns:minmax(0,1fr)}
+  .stk-split>.stk-main,.stk-split>.stk-side{grid-column:auto}
   .stk-side{position:static}
   .stk-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
   .stk-pick{margin-left:0;width:100%}
@@ -2370,6 +2460,7 @@ input[type=date]:focus::-webkit-calendar-picker-indicator{opacity:1}
   border-top:1px solid var(--line);background:var(--inset);font-size:var(--fs-1);color:var(--ink3)}
 @media(max-width:920px){
   .jn-split{grid-template-columns:minmax(0,1fr)}
+  .jn-split>.jn-side,.jn-split>.jn-main{grid-column:auto}
   .jn-side{position:static}
   .jn-list{max-height:260px}
   .jn-actions{margin-left:0;width:100%;justify-content:flex-end}
@@ -2421,7 +2512,7 @@ input[type=date]:focus::-webkit-calendar-picker-indicator{opacity:1}
 .dim{color:var(--ink3)}
 
 /* ---------- 归因（行业 / 波动 / 换手 / 动量 / 股价 / 漏斗层 / LLM） ---------- */
-.attr-wrap{display:grid;grid-template-columns:repeat(auto-fill,minmax(268px,1fr));gap:12px;margin-top:4px}
+.attr-wrap{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(268px,100%),1fr));gap:12px;margin-top:4px}
 .attr-dim{border:1px solid var(--line2);border-radius:10px;background:var(--inset);padding:8px 12px 8px}
 .attr-h{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:4px}
 .attr-h b{font-size:var(--fs-2);font-weight:650}
@@ -2563,7 +2654,7 @@ input[type=date]:focus::-webkit-calendar-picker-indicator{opacity:1}
 .bear-fold>summary:hover{background:var(--inset);color:var(--ink)}
 .bear-fold[open]>summary{border-bottom:1px solid var(--line2)}
 /* 两列并排：辩护条目属于「并列信息」，纵向堆叠纯属浪费高度 */
-.bear-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));
+.bear-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(310px,100%),1fr));
   gap:8px;padding:8px}
 .bear-grid .bear-item{margin-bottom:0}
 @media (max-width:760px){.bear-grid{grid-template-columns:1fr}}
@@ -2617,10 +2708,15 @@ th.num,td.num,.num{text-align:right}
   font-size:var(--fs-2);color:var(--ink3);font-variant-numeric:tabular-nums}
 .gt-evidence:empty{display:none}
 .gt-evidence b{color:var(--ink2);font-weight:650}
-.gt-checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));
+.gt-checks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
   gap:8px;margin:12px 0 0}
 .gt-checks:empty{display:none}
-.gt-chk{display:flex;gap:8px;align-items:baseline;font-size:var(--fs-2);
+/* flex-wrap:wrap 是兜底，不是装饰：这一格是「名称 + 数值 + 门槛」三段，后两段带
+   nowrap（「40.3 bp」「≥ 2× 假设滑点（10 bp）」拆开读不成话），min-content 约 213px。
+   三列时每格只有 100~240px，窗口一窄就顶出去 —— 390 档实测整页横溢 31px。
+   允许折行后，挤不下时数值落到第二行，而不是把父级撑宽。 */
+.gt-chk{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;
+  font-size:var(--fs-2);
   color:var(--ink2);padding:8px;background:var(--inset);border-radius:6px}
 .gt-chk b{font-weight:700;flex:0 0 auto}
 .gt-chk.ok b{color:var(--down)}
@@ -2633,6 +2729,10 @@ th.num,td.num,.num{text-align:right}
   color:var(--amber);margin-top:8px;line-height:1.6}
 .gt-chart{height:260px;margin-top:8px}
 .gt-seg{gap:16px}
+/* 每个子块是一张 4 列表（分组/期数/净超额/IR），min-content 约 400px，塞进 12 列
+   里的半宽会溢出到整页。规范允许的解法是「横向滚动只发生在单个 span 区块内部」——
+   所以滚动放在子块上，不让它撑破父级。 */
+.gt-seg>div{min-width:0;overflow-x:auto}
 .gt-seg h4{margin:0 0 8px;font-size:var(--fs-2);color:var(--ink2);font-weight:650}
 .gt-seg table{font-size:var(--fs-1)}
 .gt-seg td,.gt-seg th{padding:4px 8px}
@@ -2691,9 +2791,12 @@ th.num,td.num,.num{text-align:right}
 .zt-ld.l4 b{color:var(--up)}
 .zt-ld-tip{flex:1 1 100%;font-size:var(--fs-1);color:var(--ink3);margin-top:4px;line-height:1.5}
 
-.zt-cols{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
-.zt-main{flex:1.6 1 420px;min-width:0}
-.zt-side{flex:1 1 300px;min-width:0}
+/* 8 + 4：原来 flex 1.6/1 + 420px/300px 的下限，两个下限加起来超过 1200 时会挤，
+   低于时又各自拉到不等宽 —— 边界全在漂。 */
+.zt-cols{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));
+  gap:var(--grid-g);align-items:flex-start}
+.zt-cols>.zt-main{grid-column:span 8;min-width:0}
+.zt-cols>.zt-side{grid-column:span 4;min-width:0}
 .zt-scroll{max-height:520px;overflow:auto}
 .zt-broken{max-height:240px;overflow:auto}
 
@@ -2753,10 +2856,13 @@ th.num,td.num,.num{text-align:right}
 /* ---- 散户三盏灯 ----
    每盏一个原值 + 一条刻度 + 一句「跟什么比」。刻度上的竖线是参照基准
    （低价超额是零轴，涨停里的便宜票是 20% 的天然占比，换手是历史均值）。 */
-.zt-lamps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));
+.zt-lamps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
   gap:12px;margin-top:8px}
 .zt-lamp{padding:12px;border-radius:8px;background:var(--inset);min-width:0}
-.zt-lamp-h{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+/* 同上：三盏灯每盏是「标签 + 大数字」，标签 nowrap，min-content 约 148px。
+   3 等分在 390 档每盏只剩 103px —— 换行让大数字落到第二行。 */
+.zt-lamp-h{display:flex;align-items:baseline;justify-content:space-between;
+  gap:8px;flex-wrap:wrap}
 .zt-lamp-h span{font-size:var(--fs-1);color:var(--ink3);white-space:nowrap}
 .zt-lamp-h b{font-size:var(--fs-5);font-weight:650;font-variant-numeric:tabular-nums;
   white-space:nowrap}
@@ -2786,3 +2892,46 @@ th.num,td.num,.num{text-align:right}
    给 td 和这三种行内元素同一套 line-height，行高就只由 td 的 padding 决定。 */
 #ztTable td{line-height:20px}
 #ztTable .zt-pos,#ztTable .zt-bd,#ztTable .zt-lead{line-height:20px;vertical-align:middle}
+
+/* ---------- 手机 4 列体系（< 768）----------
+   《12 / 4 Grid Spec》第 2 / 5 节：手机收敛到 4 列、槽 16、外边距 16，
+   只允许 4（整宽）与 2 + 2 两种拆分。红线是不做 3 等分、6 等分 —— 4 除不尽 3。
+   桌面那套 12 列的容器到这里一律落到 2 + 2 或整宽堆叠：**不隐藏、不抽屉化**，
+   侧栏落在主内容之后。 */
+@media(max-width:767px){
+  /* 外边距 32 → 16 */
+  .main{padding:16px var(--grid-m-sm) 68px}
+  /* 所有多栏容器：2 + 2，槽 16 */
+  .kpis,.grid2,.mkp-kpis,.stk-kpis,.rt-kpis,.rt-kpis4,.mini-inner,
+  .scr-topline,.ov-metrics .kpis{
+    grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--grid-g-sm)}
+  /* 5 等分的指标带：手机上 3 等分是红线，直接 2 + 2 */
+  .pk-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  /* 三盏灯 / Gate A 检查项：每格是「名称 + 数值 + 门槛」，min-content 在
+     140~215px，3 等分在 332px 里每格只剩 105px —— 不是挤，是把父级顶出去
+     （390 档实测 16px / 31px 整页横溢）。手机 4 列体系下 3 等分本来就是红线，
+     这里收成整宽一行一条，而不是硬塞 2 列。 */
+  .gt-checks,.zt-lamps{grid-template-columns:minmax(0,1fr);gap:8px}
+  /* 整宽之后不再需要「数值靠右」—— margin-left:auto 会把折下来的数值推到右
+     边缘，看着像另起一列，和上面的名称对不上。折行时靠左跟名称同一竖线。 */
+  .gt-chk .v{margin-left:0}
+  /* 分段归因是 4 张窄表，2 列时每列只剩 171px，表格全在滚动 —— 直接堆叠 */
+  .gt-seg{grid-template-columns:minmax(0,1fr)}
+  /* 页面级 8+4 / 7+5 / 3+9 / 2+10 一律整宽堆叠 */
+  .ov-top,.mkp-split,.zt-cols,.mkx-row,.rt-cols,.jn-split,.stk-split,.ab-wrap,.scr-grid{
+    grid-template-columns:minmax(0,1fr);gap:var(--grid-g-sm)}
+  .ov-top>.ov-side,.ov-top>.ov-metrics,
+  .mkp-split>.mkp-card,.mkp-split>.mkp-card:first-child,
+  .zt-cols>.zt-main,.zt-cols>.zt-side,
+  .mkx-row>.mkx-card,.mkx-row>.mkx-card:first-child:nth-last-child(2),
+  .mkx-row>.mkx-card:last-child:nth-child(2),
+  .rt-cols>*:first-child,.rt-cols>*:last-child,
+  .jn-split>.jn-side,.jn-split>.jn-main,
+  .stk-split>.stk-main,.stk-split>.stk-side,
+  .ab-wrap>.ab-side,.ab-wrap>.ab-main{grid-column:auto}
+}
+/* 更窄（< 560）再收一档：2 列也放不下时落单列。写在 767 之后才能盖住它。 */
+@media(max-width:559px){
+  .kpis,.mkp-kpis,.rt-kpis,.rt-kpis4,.pk-kpis,.stk-kpis{
+    grid-template-columns:minmax(0,1fr)}
+}
