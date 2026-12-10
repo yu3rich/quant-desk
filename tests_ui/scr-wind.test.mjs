@@ -209,3 +209,62 @@ test("样式锁：风向列强制 nowrap，金额用中性灰", () => {
   assert.doesNotMatch(appjs, /scrWindBar/, "市场状态条渲染已清除");
   assert.doesNotMatch(appjs, /function windBarHtml/, "市场状态条构建函数已清除");
 });
+
+/* ---------- 结构：风向格必须是本行的直接 <td> ----------
+   线上真出现过：补格子时把 '<td …>…</td>' 塞进临时 <tbody> 的 innerHTML，
+   按 HTML 规范解析器会先给这个裸 <td> 补一个 <tr> 再包住它 —— 于是那一格
+   变成「嵌在外层行里的独立 <tr>」，自成一列、按自己的内容算宽（实测同一列
+   逐行 46/52/118/111px 四种宽度），外层行的下边框在这一格断开，
+   右边留白。行子节点数还正好是 12，任何「列数对不对」的检查都看不出来。 */
+
+test("补完格子后，风向格是本行直接子 td，行里不许有嵌套 tr", () => {
+  const ctx = makePage();
+  try {
+    const body = ctx.doc.getElementById("scrBody");
+    // 与真表头同序：风向在第 5 列（index 4）
+    body.innerHTML = '<tr data-code="600016"><td>1</td><td>2</td><td>3</td>' +
+      '<td class="ind-cell">银行</td><td class="wind-cell"><span class="scr-dim">—</span></td>' +
+      '<td>6</td></tr>';
+    ctx.window.eval('SCR.candidates = [{code:"600016",industry:"银行"}]');
+    setWind(ctx, payload(WITH_FLOW));
+    ctx.window.scrWindPaint();
+
+    const tr = body.querySelector("tr[data-code]");
+    const cell = tr.children[4];
+    assert.equal(cell.tagName, "TD", "风向格必须是 td，实际 " + cell.tagName);
+    assert.equal(cell.parentNode, tr, "父节点必须是本行，不能是嵌套 tr");
+    assert.ok(cell.classList.contains("wind-cell"));
+    assert.equal(tr.querySelector("tr"), null, "行里不许有嵌套 tr");
+    assert.equal(tr.children.length, 6, "列数不能变（嵌套 tr 会占掉一个位置）");
+    assert.match(cell.textContent, /\+3\.4%/, "内容照常补上");
+    assert.equal(cell.hasAttribute("title"), false, "仍然不许出现原生 title");
+    assert.ok((cell.getAttribute("data-tip") || "").length > 10, "提示走 data-tip");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("被上一版写坏的行（那一格是嵌套 tr）在下次补格子时被修回 td", () => {
+  const ctx = makePage();
+  try {
+    const body = ctx.doc.getElementById("scrBody");
+    body.innerHTML = '<tr data-code="600000"><td>1</td><td>2</td><td>3</td>' +
+      '<td class="ind-cell">煤炭</td><td>占位</td><td>6</td></tr>';
+    const tr = body.querySelector("tr[data-code]");
+    // 手工造出坏形状：第 5 个位置塞一个嵌套 <tr>（innerHTML 解析不出这种结构，只能手工拼）
+    const nested = ctx.doc.createElement("tr");
+    nested.innerHTML = '<td class="wind-cell"><span class="scr-dim">—</span></td>';
+    tr.children[4].replaceWith(nested);
+
+    ctx.window.eval('SCR.candidates = [{code:"600000",industry:"煤炭"}]');
+    setWind(ctx, payload(NO_ETF));
+    ctx.window.scrWindPaint();
+
+    assert.equal(tr.querySelector("tr"), null, "坏结构要被换掉，不能留在行里");
+    assert.equal(tr.children[4].tagName, "TD", "第 5 个位置回到 td");
+    assert.equal(tr.children.length, 6, "列数不变");
+    assert.match(tr.children[4].textContent, /-8\.1%/, "换成这行的数据（煤炭），不能错到别的行业");
+  } finally {
+    close(ctx);
+  }
+});

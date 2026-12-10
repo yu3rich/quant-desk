@@ -5136,10 +5136,18 @@ function scrWindLoad(force) {
    颜色纪律：涨幅按红涨绿跌上色，**流入金额一律用中性灰**。给流入上红/绿等于替用户
    下判断，而这里的方向恰好是反的 —— 份额增加是拥挤度在升，实证里多头组合是份额减少
    较多的行业。不把这句说清楚，用户会按直觉反着用。 */
-function windCell(x) {
+/* 只产出**格子内部**的内容：{ html, tip }。
+   为什么要把「内容」和「格子」拆开：补格子时必须用 DOM API 建 <td> 再塞内容，
+   而老写法是把 `'<td …>…</td>'` 塞进临时 <tbody> 的 innerHTML 里解析 ——
+   按 HTML 规范，tbody 上下文里的单个 <td> 会先被补一个 <tr> 再包住它。
+   于是那一格实际变成了「嵌在外层行里的一个独立 <tr>」：
+   它自成一列、按自己的内容算宽（实测同一列逐行 46/52/118/111px 四种宽度），
+   外层行的下边框在这一格断开 —— 就是「右边空白 + 横线错乱」的来路。
+   而且行子节点数仍是 12，按列数做的检查完全看不出来。 */
+function windInner(x) {
   const w = SCR.wind && SCR.wind.industry;
   const it = w && w.items ? w.items[x.industry] : null;
-  if (!it) return '<td class="wind-cell"><span class="scr-dim">—</span></td>';
+  if (!it) return { html: '<span class="scr-dim">—</span>', tip: "" };
   const ret = it.ret20;
   const cls = ret == null ? "" : (ret > 0 ? "pos" : ret < 0 ? "neg" : "");
   let html = '<b class="' + cls + '">' +
@@ -5165,8 +5173,37 @@ function windCell(x) {
         : "份额减少 = 拥挤度在回落；实证里这类行业反而更容易走强")
       : "",
   ].filter(Boolean).join("；");
-  return '<td class="wind-cell" data-tip="' + esc(tip) + '">' + html + "</td>";
+  return { html: html, tip: tip };
 }
+
+/* 整行拼字符串的路径用它（整串是完整的 <tr>…</tr>，解析不会出错） */
+function windCell(x) {
+  const w = windInner(x);
+  return '<td class="wind-cell"' + (w.tip ? ' data-tip="' + esc(w.tip) + '"' : "") +
+    ">" + w.html + "</td>";
+}
+
+
+/* 从表头推「行业风向」是第几列。写死 4 会在加列/删列时静默错位，
+   而错位后的表现是「这一格的数字看着正常，只是属于别的行业」。 */
+function windColIdx() {
+  const ths = document.querySelectorAll("#scrTable thead th");
+  for (let i = 0; i < ths.length; i++) {
+    if (ths[i].classList.contains("wind-h")) return i;
+  }
+  // 表头不在时（单测里拼的假表、整表被摘下来的中间态）：退回看第一行里风向格的位置。
+  // 这一步是安全的：坏结构只可能出现在**补格子之后**，而补格子必须先拿到序号，
+  // 所以走到这里时第一行一定是完好的 12 个 td。
+  const tr = document.querySelector("#scrBody > tr[data-code]");
+  if (tr) {
+    for (let i = 0; i < tr.children.length; i++) {
+      const c = tr.children[i];
+      if (c.tagName === "TD" && c.classList.contains("wind-cell")) return i;
+    }
+  }
+  return -1;
+}
+
 
 function scrWindPaint() {
   // 补格子：按 tbody 里的数据行顺序对齐，不重绘整表
@@ -5176,12 +5213,27 @@ function scrWindPaint() {
   const byCode = new Map(rows.map((x) => [String(x.code), x]));
   trs.forEach((tr) => {
     const x = byCode.get(tr.dataset.code);
-    const old = tr.querySelector(".wind-cell");
-    if (!x || !old) return;
-    const box = document.createElement("tbody");
-    box.innerHTML = windCell(x);
-    const cell = box.firstChild;
-    if (cell) old.replaceWith(cell);
+    if (!x) return;
+    // 优先找这一行自己的**真 td**；找不到才按表头序号顶掉那个位置上的节点。
+    // 为什么不能一律用序号：单测会拼只有两三格的假行，序号 4 越界；
+    // 而坏行（上一版把格子写成了嵌套 <tr>）恰恰没有真 td，只能按序号换掉。
+    let old = null;
+    for (let i = 0; i < tr.children.length; i++) {
+      const c = tr.children[i];
+      if (c.tagName === "TD" && c.classList.contains("wind-cell")) { old = c; break; }
+    }
+    if (!old) {
+      const i = windColIdx();
+      if (i < 0) return;
+      old = tr.children[i];
+    }
+    if (!old) return;
+    const w = windInner(x);
+    const cell = document.createElement("td");
+    cell.className = "wind-cell";
+    if (w.tip) cell.dataset.tip = w.tip;
+    cell.innerHTML = w.html;      // 内容是 <b>/<span>，没有表格标签，解析安全
+    old.replaceWith(cell);
   });
 }
 function scrDetailHtml(x) {

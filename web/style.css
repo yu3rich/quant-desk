@@ -793,9 +793,20 @@ td.sell{color:var(--down);font-weight:600}
 
 /* 数据中枢「上市名单 / 资金流」并排两栏；窄屏自动堆叠 */
 /* 6 + 6：两张卡等分，原来是 auto-fit minmax(360px,1fr) —— 窗口一变列数就漂。 */
+/* 两张卡并排时要一样高：KV 行数不同（名单 4 行、资金流 6 行）就长短不齐，
+   底部说明也错开一行，扫读时会以为左边那块没加载完。
+   align-items:stretch + 卡片内 flex 列 + note 的 margin-top:auto，
+   让「说明行」在两个卡片的底部对齐，中间多出来的空白留在正文与说明之间。 */
 .hub-duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
-  gap:var(--grid-g);align-items:start}
-.hub-duo > .card{margin-bottom:0}
+  gap:var(--grid-g);align-items:stretch}
+.hub-duo > .card{margin-bottom:0;display:flex;flex-direction:column}
+.hub-duo > .card > .note{margin-top:auto}
+/* 并排各需 >=330px 才读得顺：390 档单卡只有 167px，键名要折三行、值全是碎片。
+   断点用 900 而不是 980/860 —— 新的断点不占那两个数，避免和表格 padding、
+   导航折行挤在同一个宽度上互相牵扯。 */
+@media(max-width:900px){
+  .hub-duo{grid-template-columns:minmax(0,1fr)}
+}
 /* 更新策略提示并回数据链卡片内 */
 .hub-chain-note{margin:12px 0 0;padding-top:8px;border-top:1px dashed var(--line2);
   font-size:var(--fs-2);color:var(--ink3)}

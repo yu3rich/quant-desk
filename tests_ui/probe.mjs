@@ -125,6 +125,39 @@ const MEASURE = `(() => {
     bad.sort((a, b) => b.right - a.right);
     out.overflow = bad.slice(0, 8);
   }
+  // 中枢两张卡：并排时必须等高（KV 行数不同，align-items:start 会长短不齐）。
+  // 放进每档测量里而不是末尾那次：末尾只量最后一个宽度，宽屏是否等高就漏掉了。
+  const duo = document.querySelector(".hub-duo");
+  if (duo) {
+    const cs = getComputedStyle(duo);
+    const cards = [...duo.querySelectorAll(":scope > .card")];
+    out.duo = {
+      cols: cs.gridTemplateColumns.split(" ").filter(Boolean).length,
+      align: cs.alignItems,
+      h: cards.map((c) => Math.round(c.getBoundingClientRect().height)),
+    };
+  }
+  // 候选榜「行业风向」列：同一列的左右边界必须完全一致。
+  // 曾经因为把裸 <td> 塞进临时 tbody 的 innerHTML（解析器会补一层 <tr>），
+  // 每行都长出一个「嵌在外层行里的独立 <tr>」—— 列宽逐行 46/52/118/111 四种，
+  // 行的下边框在那格断开，行子节点数却仍是 12，数格子完全看不出来。
+  const tb = document.getElementById("scrBody");
+  if (tb) {
+    const trs = [...tb.querySelectorAll(":scope > tr[data-code]")];
+    const geo = new Set();
+    const broken = [];
+    trs.forEach((tr) => {
+      const td = [...tr.children].find(
+        (c) => c.tagName === "TD" && c.classList.contains("wind-cell"));
+      if (!td) { broken.push(tr.dataset.code); return; }
+      const r = td.getBoundingClientRect();
+      geo.add(Math.round(r.left) + "-" + Math.round(r.right));
+    });
+    out.wind = {
+      rows: trs.length, geos: [...geo], broken: broken.slice(0, 5),
+      nestedRows: trs.filter((t) => t.querySelector("tr")).length,
+    };
+  }
   return out;
 })()`;
 
@@ -201,6 +234,22 @@ async function main() {
       `w=${o.w} right=${o.right} [面板 ${o.panel || "-"}] "${o.text}"`)); }
     if (!okE) { fail++; cdp.errors.slice(0, 4).forEach((e) => console.log("       " + String(e).slice(0, 200))); }
     cdp.logs.slice(0, 3).forEach((e) => console.log("       console.error: " + String(e).slice(0, 160)));
+
+    // 中枢两卡等高（只在这个宽度上并排时才有意义）
+    if (m.duo && m.duo.h.some((h) => h > 0) && m.duo.cols > 1) {
+      const spread = Math.max(...m.duo.h) - Math.min(...m.duo.h);
+      console.log(`       并列两卡 ${JSON.stringify(m.duo.h)} align=${m.duo.align} ` +
+        `差=${spread}px ${spread > 1 ? "FAIL" : "OK"}`);
+      if (spread > 1) fail++;
+    }
+    // 风向列几何一致（隐藏面板里 rect 全是 0，跳过）
+    if (m.wind && m.wind.geos.some((g) => g !== "0-0")) {
+      const g = m.wind;
+      const ok = g.geos.length === 1 && !g.broken.length && !g.nestedRows;
+      console.log(`       风向列 ${JSON.stringify(g.geos)} 行=${g.rows} ` +
+        `坏行=${g.broken.length} 嵌套tr=${g.nestedRows} ${ok ? "OK" : "FAIL"}`);
+      if (!ok) fail++;
+    }
   }
 
   // 收尾：把关键内容抓一遍，确认不是空壳（空白页也能「无横溢」）。
