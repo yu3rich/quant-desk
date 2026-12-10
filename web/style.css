@@ -2887,13 +2887,18 @@ th.num,td.num,.num{text-align:right}
 .zt-scroll{max-height:520px;overflow:auto}
 .zt-broken{max-height:240px;overflow:auto}
 
-/* 可排序表头：整格是按钮，点击切升降。箭头用 CSS 画，不占正文宽度，
-   否则「连板 ↑」会比「连板」宽，一列宽度随排序状态跳。 */
-.zt-sort{display:inline-flex;align-items:center;gap:2px;background:none;border:0;
+/* 可排序表头：整格是按钮，点击切升降。箭头用 CSS 画，**绝对定位**不占正文宽度。
+   原来是 inline-flex + ::after，箭头虽然 opacity:0 但一直占着 6px + 2px gap，
+   于是表头文字比右对齐的数据还往左 8px —— 数字列一眼就看出表头没对齐。
+   改成绝对定位挂在按钮右侧，箭头落进 th 的 8px 右 padding 里，正文宽度不受影响。 */
+.zt-sort{display:inline-flex;align-items:center;position:relative;
+  background:none;border:0;
   padding:0;margin:0;font:inherit;color:inherit;cursor:pointer;white-space:nowrap}
 .zt-sort:hover{color:var(--ink)}
 .zt-sort:focus-visible{outline:2px solid var(--blue);outline-offset:2px;border-radius:4px}
-.zt-sort::after{content:"";width:0;height:0;border-left:3px solid transparent;
+.zt-sort::after{content:"";position:absolute;left:100%;top:50%;margin-left:2px;
+  transform:translateY(-50%);
+  width:0;height:0;border-left:3px solid transparent;
   border-right:3px solid transparent;border-bottom:4px solid currentColor;
   opacity:0;transition:opacity .12s}
 .zt-sort:hover::after{opacity:.35}

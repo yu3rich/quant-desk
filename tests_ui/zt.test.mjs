@@ -606,3 +606,50 @@ test("涨停池翻页：默认一页 20 条，翻页后序号接着走", async (
   }
 });
 
+test("表头与数据逐列同一种对齐：数字列在 th 和 td 上都标 num", () => {
+  // 表头在 index.html、数据行在 app.js —— 两边版本对不齐时列会整体错开，
+  // 而对齐方式对不齐更常见：th 默认 text-align:left，td.num 是 right，
+  // 于是表头字贴左边、数字贴右边，中间空一大截，看起来像「数据跑到别的列下面」。
+  // 这个 bug 在涨停池 6 列、板块效应 3 列、炸板 2 列上同时存在过。
+  const ctx = makePage({ api: EMPTY_API });
+  try {
+    paint(ctx);
+    const pairs = [
+      ["#ztTable", "涨停池"],
+      ["#ztSecTable", "板块效应"],
+      ["#ztBrokenTable", "炸板"],
+    ];
+    for (const [tbl, name] of pairs) {
+      const ths = [...ctx.doc.querySelectorAll(tbl + " thead th")];
+      const tr = ctx.doc.querySelector(tbl + " tbody tr");
+      assert.ok(tr, name + " 应该有数据行");
+      const tds = [...tr.children];
+      assert.equal(ths.length, tds.length,
+        name + " 表头 " + ths.length + " 列、数据 " + tds.length + " 列");
+      ths.forEach((th, i) => {
+        const h = th.classList.contains("num");
+        const d = tds[i].classList.contains("num");
+        assert.equal(h, d, name + " 第 " + (i + 1) + " 列「" +
+          th.textContent.trim() + "」表头是" + (h ? "右" : "左") +
+          "对齐、数据是" + (d ? "右" : "左") + "对齐");
+      });
+    }
+  } finally {
+    close(ctx);
+  }
+});
+
+test("样式锁：排序箭头不占正文宽度", () => {
+  // 原来箭头是 inline-flex 里的 ::after，opacity:0 但一直占着 6px + 2px gap，
+  // 表头文字就比右对齐的数据往左 8px —— 数字列一眼能看出来没对齐。
+  assert.match(css, /\.zt-sort\{[^}]*position:relative/,
+    "排序按钮要 relative，箭头才能挂到它右侧");
+  assert.match(css, /\.zt-sort::after\{[^}]*position:absolute/,
+    "箭头必须绝对定位，否则占着正文宽度");
+  assert.doesNotMatch(css, /\.zt-sort\{[^}]*gap:/,
+    "箭头不占位之后按钮里不该再留 gap");
+  // 对齐靠 class 约定，这两条规则缺一个整套约定就失效
+  assert.match(css, /[\n}]th\{[^}]*text-align:left/, "th 默认左对齐");
+  assert.match(css, /th\.num,td\.num,\.num\{text-align:right\}/, "num 右对齐");
+});
+

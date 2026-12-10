@@ -1873,9 +1873,9 @@
           <div class="scroll zt-scroll"><table class="pool-table t-left" id="ztSecTable">
             <thead><tr>
               <th>行业</th>
-              <th data-tip="该行业今日涨停家数">涨停</th>
-              <th data-tip="涨停家数 ÷ 该行业有行情的成分股数。占比高说明整条线在动，不只是个别票">占比</th>
-              <th data-tip="该行业今日成分股平均涨幅">均涨</th>
+              <th class="num" data-tip="该行业今日涨停家数">涨停</th>
+              <th class="num" data-tip="涨停家数 ÷ 该行业有行情的成分股数。占比高说明整条线在动，不只是个别票">占比</th>
+              <th class="num" data-tip="该行业今日成分股平均涨幅">均涨</th>
             </tr></thead>
             <tbody id="ztSecBody"></tbody>
           </table></div>
@@ -1886,7 +1886,7 @@
           <h3>炸板 <span class="hint" id="ztBrokenHint"></span></h3>
           <p class="cap">盘中摸到涨停价、收盘没封住。这批票最能说明分歧有多大。</p>
           <div class="scroll zt-broken"><table class="pool-table t-left" id="ztBrokenTable">
-            <thead><tr><th>代码</th><th>名称</th><th>最高涨幅</th><th>收盘涨幅</th></tr></thead>
+            <thead><tr><th>代码</th><th>名称</th><th class="num">最高涨幅</th><th class="num">收盘涨幅</th></tr></thead>
             <tbody id="ztBrokenBody"></tbody>
           </table></div>
           <div class="empty" id="ztBrokenEmpty" style="display:none">今天没有炸板。</div>
@@ -1915,15 +1915,15 @@
             <th>行业</th>
             <th><button type="button" class="zt-sort" data-sort="board"
               data-tip="含当日在内连续涨停的天数。首板是昨天没涨停、今天第一次涨停。点击切换升序/降序">连板</button></th>
-            <th data-tip="当日收盘涨幅。按板块限幅判定涨停（主板 10%、创业/科创 20%、ST 5%）">涨幅</th>
-            <th><button type="button" class="zt-sort" data-sort="pos20"
+            <th class="num" data-tip="当日收盘涨幅。按板块限幅判定涨停（主板 10%、创业/科创 20%、ST 5%）">涨幅</th>
+            <th class="num"><button type="button" class="zt-sort" data-sort="pos20"
               data-tip="昨天收盘处在这只票近 20 日收盘区间的哪个位置：0 是区间最低、100 是最高。低位首板上方套牢盘少；90 以上是高位加速，接力一失败就是连续跌停">位置</button></th>
-            <th data-tip="收盘时买一档的挂单金额，以及占流通市值的比例。只有「快照日期＝数据日」才有；看历史日这一列为空">封单</th>
-            <th><button type="button" class="zt-sort" data-sort="amount"
+            <th class="num" data-tip="收盘时买一档的挂单金额，以及占流通市值的比例。只有「快照日期＝数据日」才有；看历史日这一列为空">封单</th>
+            <th class="num"><button type="button" class="zt-sort" data-sort="amount"
               data-tip="当日成交额。连板高度相同时排在前面的是资金更认可的">成交额</button></th>
-            <th><button type="button" class="zt-sort" data-sort="turnover"
+            <th class="num"><button type="button" class="zt-sort" data-sort="turnover"
               data-tip="当日换手率。换手过高说明分歧大、接力盘多，不一定更好">换手</button></th>
-            <th><button type="button" class="zt-sort" data-sort="sector_zt"
+            <th class="num"><button type="button" class="zt-sort" data-sort="sector_zt"
               data-tip="这个行业今天有几只涨停。大于 1 说明是板块行为，不是个股独立行情">板块涨停</button></th>
           </tr></thead>
           <tbody id="ztBody"></tbody>
