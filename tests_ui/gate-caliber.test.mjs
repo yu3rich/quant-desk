@@ -152,3 +152,111 @@ test("稳稳通过：胶囊仍是绿色「通过」，不出现压线字样", ()
     close(ctx);
   }
 });
+
+/* ---------- 三态结论：待验证 ≠ 通过，也不等于未过 ----------
+   方案 P0-3 的 IF_RISK：校正后不显著时「不得保留 净超额 作为结论」。
+   但也不能判成「未过」—— 口径没有问题，只是证据薄，处置是继续攒样本。
+   所以胶囊、结论框、证据行三处都必须能区分出这第三种结果。 */
+
+function _resCal(m, gate) {
+  const r = _res(m);
+  r.gate = Object.assign({ pass: true, verdict: "Gate A 待验证：…",
+                           checks: [], warns: [], border_edges: [] }, gate);
+  return r;
+}
+
+test("三态：校正不过 → 胶囊「待验证」、结论框琥珀色，不是绿色通过", () => {
+  const ctx = makePage();
+  try {
+    const { doc, window } = ctx;
+    window.gtRender(_resCal({ net_excess: 0.707, ir: 0.98, breakeven_bp: 40.3, n: 30 },
+      { caliber: { state: "待验证", n_trials: 5, t_need: 2.58, t_adj: 1.0,
+                   dsr: 0.61, ir: 0.98, ir_adj: -1.08 } }));
+    const pill = doc.getElementById("gtPill");
+    assert.equal(pill.textContent, "Gate A 待验证");
+    assert.match(pill.className, /todo/, "琥珀色，与「通过」的绿色分开");
+    assert.match(doc.getElementById("gtVerdict").className, /wait/, "结论框也要是琥珀");
+    const ev = doc.getElementById("gtEvid").textContent;
+    assert.match(ev, /多重检验校正：未过/, "证据行要写明未过");
+    assert.match(ev, /5 组参数/, "要说清楚试了几组");
+    assert.match(ev, /门槛 t=2\.58/, "门槛要露出来");
+    assert.match(ev, /非重叠持仓期 30 个/, "期数必须和 t 并排 —— 30 期和 300 期的 t 不是一回事");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("三态：校正通过 → 仍是绿色「通过」，且写明试了几组", () => {
+  const ctx = makePage();
+  try {
+    const { doc, window } = ctx;
+    window.gtRender(_resCal({ net_excess: 0.9, ir: 2.4, breakeven_bp: 60, n: 60,
+                              t: 4.6, t_nw: 4.2 },
+      { caliber: { state: "通过", n_trials: 5, t_need: 2.58, t_adj: 4.2, dsr: 0.99 } }));
+    const pill = doc.getElementById("gtPill");
+    assert.equal(pill.textContent, "Gate A 通过");
+    assert.match(pill.className, /\byes\b/);
+    assert.match(doc.getElementById("gtEvid").textContent, /多重检验校正：通过/);
+  } finally {
+    close(ctx);
+  }
+});
+
+test("三态：旧存档没做校正 → 如实写「未做」，不假装通过也不假装未过", () => {
+  const ctx = makePage();
+  try {
+    const { doc, window } = ctx;
+    window.gtRender(_resCal({ net_excess: 0.5, ir: 0.9, breakeven_bp: 30, n: 30 },
+      { caliber: { state: "未校正", pass: null } }));
+    const ev = doc.getElementById("gtEvid").textContent;
+    assert.match(ev, /多重检验校正：未做（旧存档，需重跑）/);
+    assert.equal(doc.getElementById("gtPill").textContent, "Gate A 通过",
+      "没有校正数据时维持原结论（向后兼容），但证据行已经说清没做");
+  } finally {
+    close(ctx);
+  }
+});
+
+/* ---------- 样本外使用次数 ----------
+   反复跑样本外再改参数，样本外就变成样本内。项目原来完全没记这个数。 */
+
+test("样本外使用次数：露在证据行；超上限时明说已不再是无偏样本", () => {
+  const ctx = makePage();
+  try {
+    const { doc, window } = ctx;
+    window.eval("GATE.usage = { count: 4, limit: 3, over: true };");
+    window.gtRender(_resCal({ net_excess: 0.5, ir: 0.9, breakeven_bp: 30, n: 30 }, {}));
+    const ev = doc.getElementById("gtEvid").textContent;
+    assert.match(ev, /样本外已使用 4 次/);
+    assert.match(ev, /不再是无偏样本/, "超过上限必须把后果说出来，不能只报数字");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("样本外使用次数：没超上限时只说次数，不吓人", () => {
+  const ctx = makePage();
+  try {
+    const { doc, window } = ctx;
+    window.eval("GATE.usage = { count: 2, limit: 3, over: false };");
+    window.gtRender(_resCal({ net_excess: 0.5, ir: 0.9, breakeven_bp: 30, n: 30 }, {}));
+    const ev = doc.getElementById("gtEvid").textContent;
+    assert.match(ev, /样本外已使用 2 次/);
+    assert.match(ev, /上限 3 次/);
+    assert.doesNotMatch(ev, /不再是无偏样本/);
+  } finally {
+    close(ctx);
+  }
+});
+
+test("样本外使用次数：没有计数数据时整条不出现，不写「0 次」", () => {
+  const ctx = makePage();
+  try {
+    const { doc, window } = ctx;
+    window.eval("GATE.usage = null;");
+    window.gtRender(_resCal({ net_excess: 0.5, ir: 0.9, breakeven_bp: 30, n: 30 }, {}));
+    assert.doesNotMatch(doc.getElementById("gtEvid").textContent, /样本外已使用/);
+  } finally {
+    close(ctx);
+  }
+});

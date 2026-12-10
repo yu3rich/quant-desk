@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 
 import screener
+import stattest
 
 from paths import BASE, DATA
 SCREEN_DIR = BASE / "data" / "screen"
@@ -103,6 +104,52 @@ def _prep_infer(df: pd.DataFrame, meta: dict) -> pd.DataFrame:
 # 训练互斥：界面「训练模型」与流水线「重训模型」可能同时触发。两次训练交错写
 # model.txt / model.json 时，可能出现「权重来自 A、口径说明来自 B」且不会报错。
 TRAIN_LOCK = threading.Lock()
+
+
+def weights() -> dict:
+    """模型实际给每个因子的权重（gain 归一化）—— 给界面用。
+
+    为什么要单开一个入口：因子体检页列了 24 个因子的 IC / ICIR / 十分位，
+    看起来像「24 个信号在共同起作用」。而实测 gain 里 turnover 占 28.6%、
+    前三名合计 44.8%，剩下 21 个因子平均每人 2.6%。**界面不写这一层，
+    等于替模型撒谎** —— 读者会以为 24 个因子的权重差不多。
+
+    这是**模型权重**，不是**因子有效性**：一个 IC 很高但与别的因子高度共线的
+    因子，权重可能很小（它的信息被先入树的因子吃掉了）。所以必须和 IC 分开放。
+    """
+    m = _meta()
+    imp = m.get("feature_importance") or {}
+    if not imp:
+        return {"ok": False,
+                "error": "还没有训练好的模型（data/screen/model.json 里没有 "
+                         "feature_importance），先在选股工作台训一次"}
+    names = {x["key"]: x.get("name", x["key"]) for x in screener.FEATURES}
+    groups = {x["key"]: x.get("group", "") for x in screener.FEATURES}
+    rows = [{"key": k, "name": names.get(k, k), "group": groups.get(k, ""),
+             "w": round(float(v), 4)} for k, v in imp.items()]
+    rows.sort(key=lambda r: -r["w"])
+    met = m.get("metrics") or {}
+    tot = sum(r["w"] for r in rows) or 1.0
+    # 集中度三个读数：第一名、前三名、前八名。单看第一名会漏掉「前三合计近半」
+    # 这种更严重的集中；只看前八又会把「第一名独大」摊薄。
+    return {
+        "ok": True,
+        "trained": m.get("trained") or "",
+        "engine": m.get("engine") or "",
+        "best_iteration": m.get("best_iteration"),
+        "n_estimators": (m.get("params") or {}).get("n_estimators"),
+        "feature_version": m.get("feature_version"),
+        "n_features": len(rows),
+        "rows": rows,
+        "top1": rows[0]["w"] if rows else None,
+        "top3": round(sum(r["w"] for r in rows[:3]) / tot, 4) if rows else None,
+        "top8": round(sum(r["w"] for r in rows[:8]) / tot, 4) if rows else None,
+        "ic": met.get("ic_mean"), "ic_ir": met.get("ic_ir"),
+        "ic_t": met.get("ic_t"), "ic_t_nw": met.get("ic_t_nw"),
+        "ic_nw_lag": met.get("ic_nw_lag"),
+        "rows_train": m.get("rows_train"), "rows_valid": m.get("rows_valid"),
+        "dataset": m.get("dataset") or {},
+    }
 
 
 def train(params: dict | None = None, only_keys: list[str] | None = None) -> dict:
@@ -241,6 +288,14 @@ def _train_impl(params: dict | None = None, only_keys: list[str] | None = None) 
             daily_ic.append(float(v))
     ic_mean = round(float(np.mean(daily_ic)), 4) if daily_ic else None
     ic_std = round(float(np.std(daily_ic, ddof=1)), 4) if len(daily_ic) > 1 else None
+    # IC 序列的显著性：朴素 t = ic_ir × √n 把每一期当独立观测，但标签跨 horizon 天、
+    # 采样间隔 step 天 —— 相邻两期的 IC 用的是重叠的未来收益，序列必然正自相关。
+    # 选模型时看的就是这个 t，所以它必须先扣掉自相关；否则「验证集 IC 显著」
+    # 有很大一部分只是「标签重叠了」。
+    _ic_lag = stattest.nw_lag(horizon, step)
+    _ic_t = (float(ic_mean) / float(ic_std) * math.sqrt(len(daily_ic))
+             if (ic_mean is not None and ic_std) else None)
+    _ic_t_nw = stattest.nw_t(daily_ic, lag=_ic_lag) if len(daily_ic) >= 3 else None
     metrics = {
         "ic": _corr(vdf["pred"], vdf["y_excess"]),
         "rank_ic": _rank_corr(vdf["pred"], vdf["y_excess"]),
@@ -253,6 +308,11 @@ def _train_impl(params: dict | None = None, only_keys: list[str] | None = None) 
         "ic_periods": len(daily_ic),
         "ic_mean": ic_mean, "ic_std": ic_std,
         "ic_ir": (round(ic_mean / ic_std, 2) if (ic_mean is not None and ic_std) else None),
+        # 两条 t 都报：只给朴素 t 会让人以为「多攒几期就显著」，只给调整后 t
+        # 又看不到差了多少。ic_nw_lag 写明按几阶调整，便于判断口径对不对。
+        "ic_t": round(_ic_t, 2) if _ic_t is not None else None,
+        "ic_t_nw": round(float(_ic_t_nw), 2) if _ic_t_nw is not None else None,
+        "ic_nw_lag": int(_ic_lag),
         "ic_pos_ratio": (round(sum(1 for v in daily_ic if v > 0) / len(daily_ic), 3)
                          if daily_ic else None),
         "ic_last10": [round(v, 3) for v in daily_ic[-10:]],
@@ -329,9 +389,13 @@ def _train_impl(params: dict | None = None, only_keys: list[str] | None = None) 
             "params": p, "metrics": metrics, "feature_importance": importance,
             "features": keys, "feature_version": ds_fv,
             "neutral": ds_neutral, "label_mode": dsm.get("label_mode", "market"),
+            # 训练池出身必须跟着模型走。原来这里只白名单了窗口与行数，
+            # scope=pit 与 pit_dropped 被丢掉 —— 于是 model.json 自己说不清
+            # 「我是不是 PIT 训练的」，README 只好靠人工记忆写，写错了也查不出来。
             "dataset": {k: dsm.get(k) for k in
                         ("horizon", "step", "start", "end", "date_max", "rows",
                          "symbols", "neutral", "label_mode", "feature_version",
+                         "scope", "pit", "pit_dropped", "codes_after_pit",
                          "generated")},
             "dataset_generated": dsm.get("generated", ""),
             "target": dsm.get("label", "未来 N 日超额收益（%）"),

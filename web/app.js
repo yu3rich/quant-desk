@@ -8710,7 +8710,11 @@ function hubCapitalUi(d) {
   if (note) {
     if (st.error) note.textContent = "上次同步出错：" + st.error;
     else if (!d.total) note.textContent = "还没有资金流数据：点「同步近 25 日」拉一次（约 40 秒 / 25 个交易日）。";
-    else note.textContent = "因子：" + ((d.factors || []).map((x) => x.name).join("、") || "—") +
+    // 「已入库 N 行 / 未接入模型」必须直接写在状态里，不能等人去点那个开关才知道 ——
+    // 点开才发现的错误，在没点开的时候看起来就是「一切正常」。
+    else note.textContent = "已入库 " + Number(d.total || 0).toLocaleString() +
+      " 行 · 未接入模型（开关被守卫拒绝，不是坏了）。因子：" +
+      ((d.factors || []).map((x) => x.name).join("、") || "—") +
       "。2026-12 体检结论：不进模型。6 个里只有融资类两个覆盖率过 90%，" +
       "龙虎榜 12%、大宗 9%，北向自 2024-08 起交易所停止披露个股每日持股、取不到数；" +
       "样本仅 27~29 期，大宗类 |t| 看着显著，但截面只剩约 27 只票，是小样本假象；" +
@@ -8857,6 +8861,63 @@ async function fcLoad(force) {
   fcRender(r);
 }
 
+/** 模型实际权重：24 个因子里模型真正在用哪几个。
+ *
+ * 为什么必须有这一块：下面那张表列了 24 个因子的 IC / ICIR / 十分位，读起来
+ * 像「24 个信号在共同起作用」；而实测第一名独占 28.6%、前三合计 44.8%，
+ * 剩下 21 个平均每人 2.6%。界面不写这一层，等于替模型撒谎。
+ *
+ * 必须与「因子有效性」严格分开：IC 很高但与别的因子高度共线的因子，
+ * 权重可能很小（信息被先入树的因子吃掉了）。两个数并排出现却不解释，
+ * 读者会以为其中一个是错的 —— 所以标题里直接写明这是权重不是有效性。
+ */
+function fcModelW(m) {
+  const el = $("#fcModelW");
+  if (!el) return;
+  if (!m || !m.ok) {
+    el.innerHTML = '<div class="fc-mw-hd">模型实际权重' +
+      '<span class="dim">　' + esc((m && m.error) || "读不到模型") + "</span></div>";
+    return;
+  }
+  const all = m.rows || [];
+  const show = all.slice(0, 8);
+  const restW = all.slice(8).reduce((a, x) => a + (Number(x.w) || 0), 0);
+  // 条形宽度用 CSS 变量传；这里不写任何字号（字号只能来自 --fs-*）。
+  const bar = (name, key, w) =>
+    '<div class="fc-mw-row">' +
+      '<span class="fc-mw-n" data-tip="' + esc(key) + '">' + esc(name) + "</span>" +
+      '<i class="fc-mw-b"><b style="--w:' + (Number(w) * 100).toFixed(1) + '%"></b></i>' +
+      '<span class="fc-mw-v">' + (Number(w) * 100).toFixed(1) + "%</span>" +
+    "</div>";
+  const top3 = m.top3 != null ? (Number(m.top3) * 100).toFixed(1) + "%" : "—";
+  // 单因子主导：> 20% 就不是「多因子模型」了，风险集中在一个信号上
+  const hot = m.top1 != null && Number(m.top1) >= 0.2;
+  const meta = "训于 " + esc(m.trained || "—") +
+    (m.engine ? " · " + esc(m.engine) : "") +
+    (m.best_iteration != null
+      ? " · 早停于第 " + m.best_iteration + "/" + (m.n_estimators || "?") + " 棵" : "") +
+    (m.ic != null ? " · 验证集 IC " + Number(m.ic).toFixed(4) : "") +
+    (m.ic_t_nw != null ? "（调整后 t " + Number(m.ic_t_nw).toFixed(2) + "）" : "");
+  el.innerHTML =
+    '<div class="fc-mw-hd">模型实际权重' +
+      '<span class="dim">　gain 归一化 · 这是模型给了多少权重，不是因子有效性</span>' +
+      '<span class="fc-mw-meta">' + meta + "</span></div>" +
+    '<div class="fc-mw-bars">' + show.map((x) => bar(x.name, x.key, x.w)).join("") +
+      (restW > 0
+        ? '<div class="fc-mw-row fc-mw-rest" data-tip="其余 ' + (all.length - 8) +
+          " 个因子合计只有 " + (restW * 100).toFixed(1) + "%\">" +
+          '<span class="fc-mw-n">其余 ' + (all.length - 8) + " 个</span>" +
+          '<i class="fc-mw-b"><b style="--w:' + (restW * 100).toFixed(1) + '%"></b></i>' +
+          '<span class="fc-mw-v">' + (restW * 100).toFixed(1) + "%</span></div>" : "") +
+    "</div>" +
+    '<p class="fc-mw-note' + (hot ? " hot" : "") + '">前三个因子合计 <b>' + top3 + "</b>。" +
+      (hot
+        ? "第一名已经接近 30% —— 这不是「24 因子模型」，风险集中在一个信号上；" +
+          "风格切换时最容易集体失效。"
+        : "集中度尚可。") +
+      "（权重小不等于因子无效：IC 高但与前面因子共线的，信息已被先入树的因子吃掉。）</p>";
+}
+
 function fcRender(r) {
   const pill = $("#fcPill");
   if (pill) {
@@ -8874,7 +8935,17 @@ function fcRender(r) {
   if (body) {
     body.innerHTML = (r.rows || []).map((x) => {
       const on = x.key === FC.sel;
-      const tBad = x.t != null && Math.abs(Number(x.t)) >= 2;
+      // 显著性判据只用**调整后**的 t：朴素 t 是在重叠标签上算的（持有 5 日、
+      // 日频采样 → 相邻两期重叠 4 天），拿它当判据会把一堆噪声当信号。
+      // 没有调整值时**不判**（旧缓存），而不是退回朴素 t —— 宁可不标，不能错标。
+      const tBad = x.t_nw != null && Math.abs(Number(x.t_nw)) >= 2;
+      // data-tip 里只能用纯文本：fcFmt 在 null 时返回一段带双引号的 HTML，
+      // 塞进属性会把 <td data-tip="..."> 提前闭合，整个表格结构就散了。
+      const plain = (v, d) => (v == null || v !== v) ? "" : Number(v).toFixed(d);
+      const tTip = "朴素 t " + plain(x.t, 2) +
+        (x.t_nw == null ? "（未能做自相关调整）"
+          : " · 调整后 t " + plain(x.t_nw, 2) +
+            (x.nw_lag ? "（按 " + x.nw_lag + " 阶调整）" : ""));
       const acBad = x.autocorr != null && Number(x.autocorr) < 0.5;
       const tvBad = x.turnover != null && Number(x.turnover) > 0.5;
       return '<tr class="fc-row' + (on ? " on" : "") + '" data-fc="' + esc(x.key) + '">' +
@@ -8888,7 +8959,12 @@ function fcRender(r) {
         '<td class="fc-g">' + esc(x.group || "—") + "</td>" +
         '<td class="' + signCls(Number(x.ic) || 0) + '">' + fcFmt(x.ic, 3) + "</td>" +
         "<td>" + fcFmt(x.icir, 3) + "</td>" +
-        '<td class="' + (tBad ? "fc-hl" : "") + '" data-tip="|t|>2 才算统计显著">' + fcFmt(x.t, 2) + "</td>" +
+        // 一格里两行：主 t 与调整后 t。不拆成两列 —— 体检表已有 11 列，
+        // 再加一列在 1180 档要横向滚动，而这两条本来就是同一个数的两种口径。
+        '<td class="' + (tBad ? "fc-hl" : "") + '" data-tip="' + esc(tTip) + '">' +
+          fcFmt(x.t, 2) +
+          (x.t_nw == null ? "" : '<i class="fc-tnw">' + fcFmt(x.t_nw, 2) + "</i>") +
+        "</td>" +
         "<td>" + (x.pos == null ? '<span class="dim">—</span>' : Number(x.pos).toFixed(0) + "%") + "</td>" +
         '<td class="' + signCls(Number(x.ls) || 0) + '">' + fcSigned(x.ls, 2) + "</td>" +
         '<td class="' + (tvBad ? "fc-hl" : "") + '">' + (x.turnover == null ? '<span class="dim">—</span>'
@@ -8898,6 +8974,7 @@ function fcRender(r) {
         "<td>" + fcSpark(x.deciles) + "</td></tr>";
     }).join("");
   }
+  fcModelW(r.model);
   const note = $("#fcNote");
   if (note) note.textContent = r.note || "—";
   fcDrawAll();
@@ -9391,7 +9468,7 @@ function pkRerankAbRender(r, boxId) {
    这一页不回答「回放赚了多少」，只回答「换到没见过的日期、扣完成本，超额还在不在」。
    所以所有数字都带口径：每期净超额（相对同池等权）、IR、盈亏平衡滑点、窗口翻转数。
    跑一次是后台任务（5 个窗口重训），前台只轮询进度，不锁页面。 */
-const GATE = { timer: null, res: null, data: null, running: false };
+const GATE = { timer: null, res: null, data: null, running: false, usage: null };
 
 function gtN(v, d) {
   return (v == null || !Number.isFinite(Number(v))) ? "—" : numText(v, d);
@@ -9439,16 +9516,22 @@ function gtIdle(st) {
 }
 function gtRender(res) {
   const g = res.gate || {}, m = (res.main && res.main.metrics) || {};
+  const cal = g.caliber || {};
+  // 三态而不是两态：口径没硬伤、但证据不够（多重检验校正不过）是第三种结果，
+  // 和「未过」的处置完全不同 —— 前者继续攒样本，后者回去修数据。
+  const pend = cal.state === "待验证";
   const pill = $("#gtPill");
   if (pill) {
     // 压线通过必须和稳稳通过长得不一样：两者结论文字已经分开了，胶囊还写「通过」
     // 的话，扫一眼只看到绿色胶囊的人会当成「模型很好」。
-    pill.textContent = g.pass ? (g.borderline ? "Gate A 压线通过" : "Gate A 通过") : "Gate A 未过";
-    pill.className = "pill " + (g.pass ? (g.borderline ? "todo" : "yes") : "up");
+    pill.textContent = !g.pass ? "Gate A 未过"
+      : pend ? "Gate A 待验证"
+      : (g.borderline ? "Gate A 压线通过" : "Gate A 通过");
+    pill.className = "pill " + (!g.pass ? "up" : (pend || g.borderline) ? "todo" : "yes");
   }
   const v = $("#gtVerdict");
   if (v) {
-    v.className = "gt-verdict " + (g.pass ? "ok" : "bad");
+    v.className = "gt-verdict " + (!g.pass ? "bad" : pend ? "wait" : "ok");
     // 相对指数的净超额必须双口径并列：组合用后复权价（含分红），价格指数不含分红。
     // 只写价格指数那个数，会被读成 alpha；而两个数的差正是股息被算成能力的部分。
     const neI = m.net_excess_index, neT = m.net_excess_index_tr;
@@ -9500,8 +9583,32 @@ function gtEvid(res, g, m) {
     bits.push("t " + gtN(m.t, 2) +
       (m.t_nw != null ? "（自相关调整后 " + gtN(m.t_nw, 2) + "）" : ""));
   }
+  // 期数必须和 t 并排：t=1.07 配 30 期和配 300 期是两种完全不同的证据强度，
+  // 只报 t 会让人以为「这个数就是这么不可靠」，其实是「样本还没攒够」。
+  if (m.n != null) bits.push("非重叠持仓期 " + gtN(m.n, 0) + " 个");
+  const cal = g.caliber || {};
+  if (cal.state === "待验证" || cal.state === "通过") {
+    // 缺的项直接不写，不拿「—」占位：一行里摆三个破折号，读者会以为是渲染坏了。
+    const parts = [gtN(cal.n_trials, 0) + " 组参数", "门槛 t=" + gtN(cal.t_need, 2)];
+    if (cal.t_adj != null) parts.push("调整后 t=" + gtN(cal.t_adj, 2));
+    if (cal.dsr != null) parts.push("DSR " + gtN(cal.dsr, 3));
+    bits.push("多重检验校正：" + (cal.state === "通过" ? "通过" : "未过") +
+      "（" + parts.join("，") + "）");
+  } else {
+    // 旧存档里没有 caliber 字段：如实说「没做」，不能让这一条整块消失 ——
+    // 消失会被读成「已经校正过且没问题」。
+    bits.push("多重检验校正：未做（旧存档，需重跑）");
+  }
   if (m.ci_lo != null && m.ci_hi != null) {
     bits.push("95% bootstrap 区间 " + gtS(m.ci_lo, 3) + " ~ " + gtS(m.ci_hi, 3) + "%/期");
+  }
+  // 样本外使用次数：这是纪律项，不是业绩项。超过上限不代表「多跑几次更稳」，
+  // 而是「这段数据已经不再陌生」—— 所以要在这一行直接说出来。
+  const u = GATE.usage || {};
+  if (u.count) {
+    bits.push("样本外已使用 " + u.count + " 次" +
+      (u.over ? "（超上限 " + u.limit + " 次，已不再是无偏样本）"
+              : "（上限 " + u.limit + " 次）"));
   }
   const ck = g.checks || [];
   if (ck.length) bits.push("条件通过 " + ck.filter((c) => c.ok).length + "/" + ck.length);
@@ -9653,6 +9760,7 @@ function gtPoll(on) {
       GATE.timer = null;
       GATE.running = false;
       sysTaskEnd("gate-wf");
+      GATE.usage = r.usage || GATE.usage;
       if (r.result && r.result.ok) {
         GATE.res = r.result;
         gtRender(r.result);
@@ -9669,12 +9777,99 @@ function gtPoll(on) {
   tick();
   GATE.timer = setInterval(tick, 3000);
 }
+/* ---------------- 容量测算 ----------------
+   绩效读数都有「在多大资金上成立」这个前提。不写这一层，+0.7%/期 会被读成
+   与资金无关的常数；而冲击成本随规模按平方根上升，超过某个规模就把超额吃光。
+   两个口径必须并列：参与率 10% 的规模往往比「冲击吃光盈亏平衡滑点」大一个
+   量级 —— 后者才是真正上限，只报前者会把容量高估一个数量级。 */
+function capMoney(v) {
+  const n = Number(v);
+  if (!isFinite(n) || n <= 0) return "—";
+  if (n >= 1e8) return (n / 1e8).toFixed(2).replace(/\.?0+$/, "") + " 亿";
+  if (n >= 1e4) return Math.round(n / 1e4) + " 万";
+  // 小于一万不能只给数字：容量上限真的掉到 6 万以下时，「59850」会让人
+  // 以为是五万多而不是「不到一个整万」。带单位才没有歧义。
+  return Math.round(n) + " 元";
+}
+function capRender(r) {
+  const kp = $("#capKpis"), note = $("#capNote");
+  if (!r || !r.ok) {
+    if (kp) kp.innerHTML = "";
+    if (note) note.textContent = "算不出来：" + ((r && r.error) || "未知错误") +
+      "（容量要用最近一次选股的候选成交额，先去选股工作台跑一次）";
+    return;
+  }
+  const kpi = (k, n, s) => '<div class="kpi"><div class="k">' + k + '</div><div class="n">' +
+    n + '</div><div class="s">' + s + "</div></div>";
+  if (kp) {
+    kp.innerHTML =
+      kpi("真正容量上限", capMoney(r.be_scale),
+        "冲击吃光盈亏平衡滑点（" + gtN(r.breakeven_bp, 1) + " bp）时的规模") +
+      kpi("不显著冲击上限", capMoney(r.cap_total),
+        "单票参与率 10% 时 · 偏乐观，不是可交易上限") +
+      kpi("目标规模占比", r.ratio == null ? "—" : (r.ratio * 100).toFixed(1) + "%",
+        "占真正上限 · 评估「" + (r.level || "未知") + "」");
+  }
+  const el = $("#capChart");
+  if (el && r.curve && r.curve.length) {
+    chart("capChart").setOption({
+      tooltip: {
+        trigger: "axis",
+        formatter: (ps) => {
+          const c = r.curve[ps[0].dataIndex] || {};
+          return capMoney(c.scale) + "　参与率 " + ((c.particip || 0) * 100).toFixed(2) +
+            "%　冲击 " + gtN(c.impact_bp, 1) + " bp" + (c.over ? "（超过盈亏平衡）" : "");
+        },
+      },
+      grid: { left: 56, right: 20, top: 30, bottom: 28 },
+      xAxis: { type: "category", data: r.curve.map((c) => capMoney(c.scale)),
+        name: "目标规模", nameTextStyle: { color: "#8a939f", fontSize: 10 },
+        axisLabel: { color: "#8a939f", fontSize: 10 } },
+      yAxis: { type: "value", name: "冲击 bp",
+        nameTextStyle: { color: "#8a939f", fontSize: 10 },
+        axisLabel: { color: "#8a939f", fontSize: 10 },
+        splitLine: { lineStyle: { color: "#eef1f5" } } },
+      series: [{
+        type: "line", data: r.curve.map((c) => c.impact_bp),
+        showSymbol: true, symbolSize: 5,
+        lineStyle: { width: 2, color: "#1c5fd8" }, itemStyle: { color: "#1c5fd8" },
+        // 盈亏平衡线：曲线与它的交点就是「再大就不划算」的规模。
+        // 用琥珀而不是红：这是阈值线，不是亏损。
+        markLine: r.breakeven_bp == null ? undefined : {
+          silent: true, symbol: "none",
+          data: [{ yAxis: r.breakeven_bp,
+            label: { formatter: "盈亏平衡 " + gtN(r.breakeven_bp, 1) + " bp",
+                     position: "insideEndTop", color: "#b8790c", fontSize: 10 },
+            lineStyle: { color: "#b8790c", type: "dashed" } }],
+        },
+      }],
+    }, true);
+  }
+  if (note) {
+    // 结论在前、口径在后：读者先要「这个规模行不行」，再关心它怎么算的。
+    // 两句都保留 —— 只给结论会被当成拍出来的；只给口径又要人自己下判断。
+    note.innerHTML = (r.verdict ? "<b>" + esc(r.verdict) + "</b>　" : "") +
+      esc(r.note || "") + (r.as_of ? esc("（成交额截至 " + r.as_of + "）") : "");
+  }
+}
+async function capLoad(btn) {
+  const target = Number((($("#capTarget") || {}).value) || 200000);
+  const work = async () => {
+    let r;
+    try { r = await api("/api/review/capacity?target=" + target); }
+    catch (e) { r = { ok: false, error: String(e) }; }
+    capRender(r);
+  };
+  return btn ? withBusy(btn, work) : work();
+}
+
 async function gtLoad() {
   let r;
   try { r = await api("/api/review/walk-forward"); }
   catch (e) { return; }
   if (!r || !r.ok) return;
   GATE.data = r.data || {};
+  GATE.usage = r.usage || null;
   if (r.state && r.state.running) {
     GATE.running = true;
     gtProgress(r.state);
@@ -9686,6 +9881,8 @@ async function gtLoad() {
     gtIdle(r.state);
   }
   gtExpLoad();
+  // 容量与回测参数无关（只看候选票的成交额），所以单独拉、每次都拉最新的。
+  capLoad();
 }
 async function gtRun(btn) {
   const work = async () => {
@@ -10933,6 +11130,9 @@ function bind() {
   if ($("#btnPkRerankAb")) $("#btnPkRerankAb").addEventListener("click", (e) => pkRerankAbRun(e.currentTarget));
   // 验收门槛（Gate A）
   if ($("#btnGateRun")) $("#btnGateRun").addEventListener("click", (e) => gtRun(e.currentTarget));
+  // 容量：换目标规模要重算（占比和冲击都随目标变），但成交额盘不变时不必拉盘
+  if ($("#btnCapRun")) $("#btnCapRun").addEventListener("click", (e) => capLoad(e.currentTarget));
+  if ($("#capTarget")) $("#capTarget").addEventListener("change", () => capLoad());
   if ($("#btnGateExp")) $("#btnGateExp").addEventListener("click", (e) => withBusy(e.currentTarget, gtExpLoad));
   // 选股页的空头辩护
   if ($("#btnBearRun")) $("#btnBearRun").addEventListener("click", (e) => bearRun(e.currentTarget));

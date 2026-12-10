@@ -35,6 +35,7 @@ import pandas as pd
 import listing
 import review
 import screener
+import stattest
 import store
 
 from paths import BASE, DATA
@@ -44,7 +45,13 @@ DECILES = 10
 
 # 口径/排序/文案一改，旧缓存就不能再用 —— 否则页面会显示上一版的结论，
 # 而且用户完全看不出来。改逻辑时把这个数字 +1。
-CACHE_VERSION = 2
+# v3：每行加了 t_nw / nw_lag（Newey-West 调整后的 t）。**改了输出结构必须升版本** ——
+# 缓存键里带 CACHE_VERSION 就是为了这个。不升的话旧槽位仍然命中，页面拿到的是
+# 没有 t_nw 的旧结构，而它看起来完全正常（只是少一列），没人会发现。
+# v4：截面不足 30 只时不再返回「全是 —」的表，改为 ok=false + 原因自证。
+# 旧槽位里存着那一版垃圾结果（limit=50 时 126 个交易日、24 行全空），不升版本
+# 的话它照样会被命中，页面看起来一模一样地「空」，守卫等于没写。
+CACHE_VERSION = 4
 
 
 def _cache_key(days: int, step: int, horizon: int, limit: int,
@@ -222,12 +229,44 @@ def _autocorr(df: pd.DataFrame, keys: list[str]) -> dict[str, float]:
     return out
 
 
-def _ic_table(df: pd.DataFrame, keys: list[str]) -> dict[str, dict]:
+def _no_ic(ics: dict, df: pd.DataFrame) -> str | None:
+    """全部因子都算不出 IC 时，返回一句能自证原因的话；正常时返回 None。
+
+    为什么要拦：`_ic_table` 里 `len(sub) < 30` 就跳过当期，于是样本池小到
+    每个交易日的截面不足 30 只时，**每一个因子**的 IC 都是 None。页面不会报错，
+    它会把 30 行渲染成整片「—」，而读者看到的是「这批因子全无效」——
+    真正的意思是「这个池子不够宽，一个都没算」。两种读法的处置完全相反：
+    前者要删因子，后者只要把 limit 调大。所以宁可不给表，也要说清是样本不够。
+    """
+    vals = [v for v in (ics or {}).values() if v]
+    if not vals or any(v.get("ic") is not None for v in vals):
+        return None
+    try:
+        widths = df.groupby("date").size()
+        w = int(widths.max()) if len(widths) else 0
+        n = int(len(widths))
+    except Exception:                                   # noqa: BLE001
+        return None
+    return ("有效截面不足：%d 个交易日里最大截面只有 %d 只票（算 RankIC 要求每期 ≥30 只），"
+            "一个因子都没算出来。把 limit 调大（页面默认 300）或拉长 days。"
+            "—— 这不是「这些因子全无效」，是「这个池子不够宽」。" % (n, w))
+
+
+def _ic_table(df: pd.DataFrame, keys: list[str],
+              horizon: int = 5, step: int = 1) -> dict[str, dict]:
     """逐期截面 RankIC 及其汇总。
 
     用「先 rank 再皮尔逊」算 spearman：比 scipy 依赖少，且能一次算完 24 列
     （corrwith 是向量化的），120 期 × 24 因子在 1 秒内跑完。
+
+    两条 t：
+      · t    = ICIR × √期数，把每一期当独立观测 —— **重叠标签下它是虚高的**
+      · t_nw = 按 nw_lag(horizon, step) 阶做 Newey-West 调整后的 t
+
+    horizon=5 / step=1 时日频采样、标签跨 5 天，相邻两期重叠 4 天，
+    所以 t_nw 才是该拿来判「这个因子有没有用」的那条。
     """
+    lag = stattest.nw_lag(horizon, step)
     series: dict[str, list[tuple[str, float]]] = {k: [] for k in keys}
     for date, sub in df.groupby("date"):
         if len(sub) < 30:
@@ -243,13 +282,17 @@ def _ic_table(df: pd.DataFrame, keys: list[str]) -> dict[str, dict]:
         arr = np.array([v for _, v in series[k]], dtype=float)
         if len(arr) < 3:
             out[k] = {"n": len(arr), "ic": None, "icir": None, "t": None,
+                      "t_nw": None, "nw_lag": lag,
                       "pos": None, "series": []}
             continue
         mean, std = float(arr.mean()), float(arr.std(ddof=1))
         icir = mean / std if std > 1e-9 else 0.0
+        tnw = stattest.nw_t(arr, lag=lag)
         out[k] = {"n": int(len(arr)), "ic": round(mean, 4),
                   "icir": round(icir, 3),
                   "t": round(icir * np.sqrt(len(arr)), 2),
+                  "t_nw": round(float(tnw), 2) if tnw is not None else None,
+                  "nw_lag": int(lag),
                   "pos": round(float((arr > 0).mean()) * 100, 1),
                   "ic_std": round(std, 4),
                   "series": [{"d": d, "v": round(v, 4)} for d, v in series[k]]}
@@ -321,7 +364,10 @@ def checkup(days: int = 120, step: int = 1, horizon: int = 5, limit: int = 300,
     extra = list(extra or [])
     if with_cap and not extra:
         extra = _capital_rows(limit, days, step, horizon)
-    ics = _ic_table(df, keys)
+    ics = _ic_table(df, keys, horizon, step)
+    void = _no_ic(ics, df)
+    if void:
+        return {"ok": False, "error": void}
     dec = _decile_table(df, keys)
     turn = _top_turnover(df, keys)
     auto = _autocorr(df, keys)
@@ -339,6 +385,7 @@ def checkup(days: int = 120, step: int = 1, horizon: int = 5, limit: int = 300,
             "key": k, "name": f.get("name", k), "group": f.get("group", ""),
             "desc": f.get("desc", ""), "model_only": bool(f.get("model_only")),
             "ic": ic.get("ic"), "icir": ic.get("icir"), "t": ic.get("t"),
+            "t_nw": ic.get("t_nw"), "nw_lag": ic.get("nw_lag"),
             "pos": ic.get("pos"), "n": ic.get("n"),
             "deciles": d, "ls": ls,
             "turnover": turn.get(k), "autocorr": auto.get(k),
@@ -367,7 +414,10 @@ def checkup(days: int = 120, step: int = 1, horizon: int = 5, limit: int = 300,
         "rows": rows,
         "corr": _corr_matrix(df, keys),
         "note": "IC 为逐期截面 spearman，单位是相关系数（0.03 已属可用）；"
-                "ICIR = IC 均值 / 标准差，t = ICIR×√期数，|t|>2 才算统计显著；"
+                "ICIR = IC 均值 / 标准差。两条 t 并列：t = ICIR×√期数（把每期当独立"
+                "观测，标签重叠时虚高）、t_nw = 按重叠阶数做 Newey-West 调整后的 t。"
+                "判断显著性看 t_nw，|t_nw|>2 才算；两条差得多说明「显著」主要来自"
+                "标签重叠，不是来自样本；"
                 "分位换手是 Top10% 成分相邻两期的变动比例，换手越高越吃成本；"
                 "秩自相关 <0.5 的因子必须配换手上限，否则超额只是纸面。"
                 "期数少于 30 或覆盖率低于 30% 的因子排在末尾——它们能刷出很高的 IC，"
@@ -433,7 +483,7 @@ def _capital_rows(limit: int = 300, days: int = 120, step: int = 1,
         keys = [x["key"] for x in capital.CAP_FACTORS if x["key"] in df.columns]
         if not keys:
             return []
-        ics = _ic_table(df, keys)
+        ics = _ic_table(df, keys, horizon, step)
         dec = _decile_table(df, keys)
         turn = _top_turnover(df, keys)
         auto = _autocorr(df, keys)
@@ -449,6 +499,7 @@ def _capital_rows(limit: int = 300, days: int = 120, step: int = 1,
             out.append({"key": k, "name": m.get("name", k), "group": "资金流",
                         "desc": m.get("desc", ""), "model_only": True,
                         "ic": ic.get("ic"), "icir": ic.get("icir"), "t": ic.get("t"),
+                        "t_nw": ic.get("t_nw"), "nw_lag": ic.get("nw_lag"),
                         "pos": ic.get("pos"), "n": ic.get("n"),
                         "deciles": d, "ls": ls, "turnover": turn.get(k),
                         "autocorr": auto.get(k), "cover": cov.get(k),

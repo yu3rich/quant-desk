@@ -641,6 +641,9 @@ details.mini[open] > summary::before{content:"▾ "}
 .chart{width:100%;height:320px}
 .chart.tall{height:440px}
 .chart.mid{height:270px}
+/* 容量曲线：十档规模、一条阈值线，比 gtChart 那种多条净值线简单得多，
+   270 太高会白占一屏；220 刚好能看清交点位置。 */
+.chart.cap-chart{height:220px}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
   gap:var(--grid-g)}
 
@@ -2596,6 +2599,43 @@ input[type=date]:focus::-webkit-calendar-picker-indicator{opacity:1}
 .fc-hl{color:var(--amber);background:var(--amber-soft);border-radius:4px}
 .fc-spark{display:block;color:var(--ink3)}
 .fc-row.on .fc-spark{color:var(--blue)}
+/* t 值一格两行：上面朴素 t、下面调整后 t。调整后那条字号更小、颜色更淡 ——
+   它是真正的判据，但视觉上要让位给主数，否则一格里两个同权重的数字会看花。 */
+.fc-tnw{display:block;font-style:normal;font-size:var(--fs-1);color:var(--ink3);
+  font-variant-numeric:tabular-nums;margin-top:-1px}
+
+/* 模型实际权重：体检表上方的一条。它回答的是「24 个因子里模型真在用哪几个」，
+   与下面的 IC 表是两件事，所以视觉上分成独立一块，不并进表格。 */
+.fc-mw{margin:0 0 8px;padding:12px;border:1px solid var(--line2);border-radius:9px;
+  background:var(--inset)}
+.fc-mw-hd{font-size:var(--fs-2);font-weight:650;color:var(--ink);line-height:1.6;
+  display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px}
+.fc-mw-hd .dim{font-weight:400}
+.fc-mw-meta{flex:1 1 auto;text-align:right;font-size:var(--fs-1);color:var(--ink3);
+  font-variant-numeric:tabular-nums}
+/* 两栏排布：24 个因子里只列前 8 + 其余合计，单列会拉到半屏高 */
+.fc-mw-bars{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:2px 24px;margin-top:8px}
+.fc-mw-row{display:flex;align-items:center;gap:8px;min-width:0}
+.fc-mw-n{flex:0 0 auto;width:104px;font-size:var(--fs-2);color:var(--ink2);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 条形：底槽固定宽度，填充宽度由 JS 通过 --w 传入（布局用 CSS 变量，
+   不在 JS 里写像素）；min-width 保证极小权重也看得见有一条。 */
+.fc-mw-b{flex:1 1 auto;min-width:0;height:6px;border-radius:3px;background:var(--line2);
+  display:block;overflow:hidden}
+.fc-mw-b b{display:block;height:100%;width:var(--w,0);min-width:2px;border-radius:3px;
+  background:var(--blue)}
+.fc-mw-v{flex:0 0 46px;text-align:right;font-size:var(--fs-1);color:var(--ink3);
+  font-variant-numeric:tabular-nums}
+/* 其余 21 个合计：灰条，不是「又一个因子」，避免被当成排名里的最后一名 */
+.fc-mw-rest .fc-mw-n,.fc-mw-rest .fc-mw-v{color:var(--ink3)}
+.fc-mw-rest .fc-mw-b b{background:var(--ink3);opacity:.55}
+.fc-mw-note{font-size:var(--fs-1);color:var(--ink2);line-height:1.7;margin:8px 0 0}
+.fc-mw-note b{color:var(--ink);font-weight:650;font-variant-numeric:tabular-nums}
+/* 集中度超标才标琥珀：这是「风险集中」不是「功能坏了」，红会读过头。
+   深琥珀沿用全站已有的 #6b4a08（.scr-warn 用的就是它），不新造近似色。 */
+.fc-mw-note.hot{background:var(--amber-soft);border-radius:6px;padding:8px;
+  color:#6b4a08}
 
 /* ---------- 空头辩护 ---------- */
 .bear-body{margin-top:8px}

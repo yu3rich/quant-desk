@@ -35,6 +35,7 @@ import pandas as pd
 import bench
 import listing
 import screener
+import stattest
 import store
 
 from paths import BASE, DATA
@@ -1378,9 +1379,109 @@ def rerank_ab(limit: int = 40, topn: int = 10, horizons=(5, 10)) -> dict:
 # ==========================================================================
 
 WF_PATH = screener.SCREEN_DIR / "walk_forward.json"
+# 样本外使用次数。单独一个文件，不塞进 walk_forward.json —— 那个文件每次跑都被
+# 整个覆盖，计数放进去会被清零，而这正是「看了几次」唯一要记住的东西。
+WF_USE_PATH = screener.SCREEN_DIR / "walk_forward_usage.json"
+WF_USE_LIMIT = 3
+_USE_LOCK = threading.Lock()
 WF_STATE = {"running": False, "step": "", "pct": 0, "started": "", "finished": "",
             "error": "", "params": {}, "result": None}
 _WF_LOCK = threading.Lock()
+
+
+def _usage_seed() -> dict | None:
+    """第一次建账时，用实验记录表里的历史条数当起点。
+
+    不这么做的话计数器从 0 开始，界面会显示「这段样本外还没被用过」——
+    而实际上它已经被跑了至少 4 次（`experiments` 表里 2026-12-01 到 12-02
+    就有 4 条 walk_forward）。**一个从 0 开始的计数器比没有计数器更危险**：
+    它会让人以为纪律还在。
+    """
+    try:
+        import store
+        r = store.conn().execute(
+            "SELECT COUNT(*), MAX(created) FROM experiments WHERE kind='walk_forward'"
+        ).fetchone()
+        n = int(r[0] or 0)
+        if n <= 0:
+            return None
+        return {"count": n, "last": (r[1] or ""),
+                "seed_from": "experiments 表里 walk_forward 的历史条数"}
+    except Exception:
+        return None
+
+
+def wf_usage() -> dict:
+    """样本外数据被用了几次。
+
+    为什么必须计数：反复跑样本外、看结果、改参数、再跑，样本外就变成了样本内 ——
+    它不再是「没见过的数据」，而是「调参的依据」。到那一步，所有「样本外
+    超额」都只是在描述一段已经被看过无数遍的历史。
+
+    项目原来完全没记这个数，所以「这已经是第几次看样本外」谁都答不上来。
+    上限 3 次是纪律值（backtest-engineer 的硬性要求）：前 3 次当作独立验证，
+    超过就说明这段样本外已经被择优过程污染了。
+    """
+    d = {}
+    try:
+        d = json.loads(WF_USE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        d = {}
+    if not d:
+        seed = _usage_seed()
+        if seed:
+            with _USE_LOCK:
+                d = seed
+                try:
+                    tmp = WF_USE_PATH.with_suffix(".json.tmp")
+                    tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+                    os.replace(tmp, WF_USE_PATH)
+                except Exception:
+                    pass
+    n = int(d.get("count") or 0)
+    over = n > WF_USE_LIMIT
+    return {"count": n, "limit": WF_USE_LIMIT, "over": over,
+            "last": d.get("last") or "",
+            "seed_from": d.get("seed_from") or "",
+            "runs": (d.get("runs") or [])[-40:],
+            "note": ("这段样本外已被使用 %d 次%s。"
+                     % (n, "，超过纪律上限 %d 次" % WF_USE_LIMIT if over else "")) +
+                    ("反复用它调参会让它变成样本内：后面的「样本外超额」不再是对未来的"
+                     "无偏估计。" if over else "再跑就要计入下一次。")}
+
+
+def _wf_usage_bump(res: dict) -> dict:
+    """每次成功跑完 +1，并把关键读数留档（只留数字，不留过程）。
+
+    留档是为了回答「第 2 次跑比第 1 次好了多少」—— 如果每次改参数后样本外都
+    小幅上升，那本身就是「在被优化」的证据，比任何单次读数都更能说明问题。
+    """
+    with _USE_LOCK:
+        try:
+            d = json.loads(WF_USE_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            d = {}
+        n = int(d.get("count") or 0) + 1
+        m = ((res.get("main") or {}).get("metrics") or {})
+        runs = list(d.get("runs") or [])[-39:]
+        runs.append({
+            "n": n, "at": res.get("created") or "",
+            "main_key": res.get("main_key"),
+            "oos_days": res.get("oos_days"),
+            "net_excess": m.get("net_excess"), "ir": m.get("ir"),
+            "t_nw": m.get("t_nw"),
+            "t_need": ((m.get("multi") or {}).get("t_need")),
+            "gate": ((res.get("gate") or {}).get("pass")),
+            "caliber": ((res.get("gate") or {}).get("caliber") or {}).get("state"),
+        })
+        d = {"count": n, "last": res.get("created") or "", "runs": runs}
+        try:
+            tmp = WF_USE_PATH.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, WF_USE_PATH)
+        except Exception:
+            pass
+    return wf_usage()
 
 
 def _wf_prog(step: str, pct: float) -> None:
@@ -1437,41 +1538,25 @@ def _bootstrap_ci(x, n_boot: int = 2000, seed: int = 7):
 
 
 def _nw_t(x, lag: int | None = None):
-    """Newey-West（Bartlett 核）调整后的 t 值。
+    """Newey-West 调整后的 t 值 —— 实现已移到 stattest.nw_t，这里只保留入口。
 
-    朴素 t = mean/se 把每一期当成独立观测。但持仓期有重叠、窗口之间又挨着，
-    超额序列存在正自相关 —— 正自相关会让真实标准误比朴素估计大，朴素 t 被高估。
-
-    注意：**只有自相关为正时 NW-t 才更小**。样本里各阶自协方差之和为负（白噪声
-    里也会出现，n=300 时不算罕见）时，NW 的标准误反而更小、t 更大。所以这里不能
-    写成「一定 ≤ 朴素 t」—— 那是个会被白噪声打破的断言。正确用法是把两条 t 都
-    报出来：NW 明显更小，说明「显著」主要来自自相关，不是来自样本。
+    搬走的原因：同一套口径要用在因子体检的 RankIC 序列、模型验证集的 IC 序列、
+    样本外的净超额序列三处。三处各写一份的后果是只有样本外那一处做了调整，
+    而**选模型**用的验证集 IC 一直是朴素 t（重叠标签下虚高）。
+    测试仍然打 `review._nw_t`，所以名字不变，内部转调。
     """
-    a = np.asarray(list(x), dtype=float)
-    n = len(a)
-    if n < 3:
-        return None
-    mu = float(a.mean())
-    e = a - mu
-    if lag is None:
-        # Newey-West(1994) 的经验带宽
-        lag = max(1, int(round(4.0 * (n / 100.0) ** (2.0 / 9.0))))
-    lag = max(0, min(int(lag), n - 1))
-    var = float(np.dot(e, e) / n)
-    for k in range(1, lag + 1):
-        w = 1.0 - k / (lag + 1.0)
-        var += 2.0 * w * float(np.dot(e[k:], e[:-k]) / n)
-    if var <= 0:
-        return None
-    se = float(np.sqrt(var / n))
-    return (mu / se) if se > 0 else None
+    return stattest.nw_t(x, lag)
 
 
-def _wf_metrics(periods: list[dict], hold: int) -> dict:
+def _wf_metrics(periods: list[dict], hold: int, n_trials: int = 1) -> dict:
     """非重叠持仓期的样本外指标（全部为 % 口径）。
 
     IR 用「每期净超额」的均值/标准差 × √(每年期数)，periods 取 250 交易日，
     与 bench.metrics 的日频口径不同 —— 这里的一期就是 hold 个交易日。
+
+    n_trials 是**已尝试过的参数组合总数**（含没有报告的那些）。它只影响
+    `multi` 这一段：多重检验的目标是回答「从 N 组里挑最好的那组，这个 IR
+    还算不算证据」。不改任何绩效读数，只补一个校正后的门槛。
     """
     n = len(periods)
     if n < 3:
@@ -1482,7 +1567,7 @@ def _wf_metrics(periods: list[dict], hold: int) -> dict:
                 "bench_tr_ann": None, "net_excess_index_tr": None,
                 "ir_index_tr": None, "n_index_tr": 0,
                 "breakeven_bp_index": None, "breakeven_bp_index_tr": None,
-                "ci_lo": None, "ci_hi": None, "t_nw": None}
+                "ci_lo": None, "ci_hi": None, "t_nw": None, "multi": None}
     ex = np.array([p["net_excess"] for p in periods], dtype=float)
     gex = np.array([p["gross_excess"] for p in periods], dtype=float)
     net = np.array([p["net"] for p in periods], dtype=float) / 100.0
@@ -1543,6 +1628,7 @@ def _wf_metrics(periods: list[dict], hold: int) -> dict:
             "ci_lo": round(ci_lo, 3) if ci_lo is not None else None,
             "ci_hi": round(ci_hi, 3) if ci_hi is not None else None,
             "t_nw": round(float(t_nw), 3) if t_nw is not None else None,
+            "multi": stattest.multi_trial_report(ex.tolist(), n_trials),
             "win_rate": round(float(np.mean(ex > 0)) * 100, 1),
             "net_ann": ann(net), "ew_ann": ann(ew), "top_ann": ann(top),
             "bench_ann": ann(bn),
@@ -1627,6 +1713,55 @@ def _gate_a(res: dict, slip_bp: float) -> dict:
         chk("参数邻域不翻转", False, "未计算（邻域变体全失败）", "≥ 75%")
     passed = all(c["ok"] for c in checks)
 
+    # ---- 多重检验校正：从 N 组参数里挑出最好的那组，t 门槛必须抬高 ----
+    #
+    # 这一步**不进 checks**。理由：checks 的 6 项问的是「数据口径有没有硬伤」，
+    # 而校正问的是「这个结论有多大概率是挑选出来的」。两件事的处置不同 ——
+    # 口径有硬伤要回去修数据；证据不足是「再攒样本」，不是「数据坏了」。
+    # 混进 checks 会让 Gate A 直接判死，而页面就再也看不出「口径是对的、
+    # 只是证据还薄」这个区别了。
+    multi = m.get("multi") or {}
+    n_tr = int(multi.get("n_trials") or res.get("n_trials") or 1)
+    t_adj = multi.get("t_adj")
+    t_need = multi.get("t_need")
+    ir_adj = None
+    # 用调整后的 t 当基准；没有（旧存档）就退回朴素 t。这里不能引用后面的 tval
+    # —— 它定义在下面的告警段，顺序在本次插入点之后。
+    tbase = t_adj if t_adj is not None else m.get("t")
+    if ir is not None and tbase not in (None, 0) and t_need is not None:
+        # 校正后的 IR 下界：把多重检验门槛从 t 里扣掉，剩下的才算超越运气的部分。
+        # t 恰好等于门槛时 IR 归零，超过门槛才开始为正 —— 所以这里是线性扣减，
+        # 一个刻意保守的派生量，不是标准统计量（标准量是下面的 DSR）。
+        ir_adj = (float(ir) * (float(tbase) - float(t_need)) / float(tbase)
+                  if float(tbase) > 0 else -abs(float(ir)))
+    dsr = (multi.get("dsr") or {})
+    dsr_p = dsr.get("dsr")
+    # 三态：通过 / 待验证。0.95 是 DSR 的常用门槛（「有 95% 把握夏普为正」）。
+    caliber_ok = (dsr_p is not None and float(dsr_p) >= 0.95
+                  and (ir_adj is None or ir_adj >= 0.5))
+    if multi:
+        caliber = {
+            "n_trials": n_tr, "t": multi.get("t"), "t_adj": t_adj,
+            "t_need": t_need, "ir": ir, "ir_adj": (round(ir_adj, 2)
+                                                   if ir_adj is not None else None),
+            "dsr": dsr_p, "dsr_detail": dsr or None,
+            "n": multi.get("n"), "pass": bool(caliber_ok),
+            "state": "通过" if caliber_ok else "待验证",
+            "note": ("本次跑了 %d 组参数（%s）。从 %d 组里挑最好的那组报告，等于做了 %d 次"
+                     "检验，单次门槛要从 t=%.2f 抬到 t=%.2f。"
+                     % (n_tr,
+                        "、".join("Top%d/持有%d" % (x["topn"], x["hold"])
+                                 for x in (res.get("trial_log") or [])[:5]) or "—",
+                        n_tr, n_tr, stattest.bonferroni_t(1), t_need or 0.0)),
+        }
+    else:
+        # 旧存档没有 multi：不能编一个「已校正」出来，如实说没做。
+        caliber = {"n_trials": None, "t": m.get("t"), "t_adj": None, "t_need": None,
+                   "ir": ir, "ir_adj": None, "dsr": None, "dsr_detail": None,
+                   "n": m.get("n"), "pass": None, "state": "未校正",
+                   "note": "未校正：这份存档产生于加入多重检验校正之前，没有登记试验次数；"
+                           "要拿到校正后的结论需要重跑一次样本外验收。"}
+
     # 逐窗口明细：只给「3/5 个窗口为正」这种汇总，读者没法核对是哪两个翻的，
     # 也没法判断「为正」是 +0.5%/期还是 +0.01%/期。
     windows_detail = [{
@@ -1699,24 +1834,46 @@ def _gate_a(res: dict, slip_bp: float) -> dict:
     if ci_lo is not None and ci_hi is not None and ci_lo <= 0 <= ci_hi:
         warns.append("净超额的 95%% bootstrap 区间是 [%+.3f, %+.3f]%%/期，跨过 0："
                      "点估计为正，但样本还分不清它和 0。" % (ci_lo, ci_hi))
+    # 多重检验校正不通过时，结论段必须自己说出来。
+    # 这一条**不能只放进 warns** —— 告警会被折叠、会被当成「附注」，而它改变的是
+    # 结论的强度：从「这个策略有超额」变成「还不能排除它是挑出来的」。
+    if multi and not caliber_ok:
+        warns.append("多重检验：%d 组参数里挑最好的那组报告，单次门槛应从 t=%.2f 抬到 t=%.2f；"
+                     "实测调整后 t=%s、DSR=%s（< 0.95）。校正后不显著，"
+                     "%+.3f%%/期 不能当作已确认的能力引用。"
+                     % (n_tr, stattest.bonferroni_t(1), t_need or 0.0,
+                        ("%.2f" % t_adj) if t_adj is not None else "—",
+                        ("%.3f" % float(dsr_p)) if dsr_p is not None else "—",
+                        ne if ne is not None else 0.0))
+
     if passed:
-        head = "Gate A 边界通过" if borderline else "Gate A 通过"
-        body = ("：样本外扣成本净超额为正且稳定，可以进第 1 层事件回测")
-        if borderline:
-            body += "。注意这是压线通过（%s），不是「模型很好」" % "；".join(edges)
-        if warns:
-            head += "（附 %d 条告警）" % len(warns)
-        verdict = head + body
+        if caliber["state"] == "待验证":
+            # 口径没硬伤，但证据不足 —— 与「未过」是两件事，所以词不一样。
+            verdict = ("Gate A 待验证：数据口径六项都过，但未通过多重检验校正"
+                       "（%d 组参数挑最好的那组，门槛 t=%.2f，调整后 t=%s、DSR=%s）。"
+                       "结论按「待验证」对待：可以继续攒样本，不把净超额当已确认的能力，"
+                       "也不据此放大仓位。"
+                       % (n_tr, t_need or 0.0,
+                          ("%.2f" % t_adj) if t_adj is not None else "—",
+                          ("%.3f" % float(dsr_p)) if dsr_p is not None else "—"))
+        else:
+            head = "Gate A 边界通过" if borderline else "Gate A 通过"
+            body = ("：样本外扣成本净超额为正且稳定，可以进第 1 层事件回测")
+            if borderline:
+                body += "。注意这是压线通过（%s），不是「模型很好」" % "；".join(edges)
+            if warns:
+                head += "（附 %d 条告警）" % len(warns)
+            verdict = head + body
     else:
         verdict = ("Gate A 未过：停在第 0 层，继续修数据口径或换假设，"
                    "不建回测引擎、不接券商")
     return {"pass": passed, "borderline": borderline, "border_edges": edges,
             "checks": checks, "warns": warns, "windows_detail": windows_detail,
-            "verdict": verdict}
+            "caliber": caliber, "verdict": verdict}
 
 
 def walk_forward(train_days: int = 250, test_days: int = 60, step: int = 0,
-                 windows: int = 5, topn: int = 20, hold: int = 10,
+                 windows: int = 10, topn: int = 20, hold: int = 10,
                  pool: int = 300, slippage_bp: float = 5.0, horizon: int = 10,
                  neutral_mode: str = "none", funnel: bool = True,
                  variants: list[dict] | None = None,
@@ -1730,12 +1887,18 @@ def walk_forward(train_days: int = 250, test_days: int = 60, step: int = 0,
                 否则就是拿测试期的未来收益训练（P1-5 的 purge 被压到 1 期就是这个问题）。
     测试期内信号日按 hold 间隔取，持仓不重叠。
     """
-    t0 = time.time()
+    # 计时变量不能叫 t0：下面逐期取全收益基准价时用了 `t0, t1 = bpx_tr.get(...)`，
+    # 同名会把起点覆盖成某一天的价格，最后 `time.time() - t0` 算出来的是一个
+    # 十亿量级的「耗时」（实测 1796880008.8 秒），页面照常显示，看不出错。
+    t_start = time.time()
     train_days = max(120, min(int(train_days), 750))
     test_days = max(20, min(int(test_days), 250))
     step = int(step or test_days)
     step = max(10, min(step, 500))
-    windows = max(1, min(int(windows), 8))
+    # 上限 10 而不是 8：样本外期数直接决定 t 值的标准误。30 期时 IR 0.98 的
+    # t 只有 1.07 —— 不是模型不行，是期数不够。日历从 2018 年就有，
+    # 250 + 10×60 = 850 天完全装得下；再加就要 1500 天，代价开始大于收益。
+    windows = max(1, min(int(windows), 10))
     topn = max(5, min(int(topn), 50))
     hold = max(2, min(int(hold), 40))
     pool = max(80, min(int(pool), 800))
@@ -2038,13 +2201,17 @@ def walk_forward(train_days: int = 250, test_days: int = 60, step: int = 0,
 
     # ---- 汇总 ----
     main_key = "%d_%d" % (topn, hold)
+    # 登记的试验次数 = 本次跑过的参数组合数。这是**挑选前的**口径，不能事后按
+    # 「哪个跑出来了」去数 —— 没跑出来的变体也是尝试过的一次。
+    n_trials = max(1, len(vlist))
+    trial_log = [{"topn": v["topn"], "hold": v["hold"]} for v in vlist]
     variants_out: dict[str, dict] = {}
     for vk, vd in per_var.items():
         if not vd["periods"]:
             continue
         variants_out[vk] = {"label": "Top%d / 持有 %d 日" % (vd["topn"], vd["hold"]),
                             "topn": vd["topn"], "hold": vd["hold"],
-                            "metrics": _wf_metrics(vd["periods"], vd["hold"]),
+                            "metrics": _wf_metrics(vd["periods"], vd["hold"], n_trials),
                             "segments": _wf_segments(vd["periods"], vd["hold"]),
                             "windows": vd["windows"], "periods": vd["periods"]}
     if main_key not in variants_out:
@@ -2096,12 +2263,16 @@ def walk_forward(train_days: int = 250, test_days: int = 60, step: int = 0,
                          "periods": main["metrics"].get("n_index_tr", 0)}},
         "windows": win_out,
         "main_key": main_key,
+        # 参数搜索登记：本次试过哪些组合、一共几次。事件记录（recorder）里也写一份，
+        # 事后才能回答「这个结论是在试过多少次之后得到的」。
+        "trial_log": trial_log,
+        "n_trials": n_trials,
         "main": {"key": main_key, "label": main["label"], "metrics": main["metrics"],
                  "segments": main["segments"], "windows": main["windows"]},
         "variants": variants_out,
         "surface": surface,
         "curve": curve,
-        "elapsed": round(time.time() - t0, 1),
+        "elapsed": round(time.time() - t_start, 1),
         "note": ("样本外滚动重训：每个窗口只用窗口之前的数据训练，训练标签兑现日早于测试期"
                  "起点 %d 个交易日；测试期信号日按持有期间隔取，持仓不重叠。"
                  "成本口径：固定 %.2f%% + 单边滑点 %.0f bp × 2。"
@@ -2109,8 +2280,194 @@ def walk_forward(train_days: int = 250, test_days: int = 60, step: int = 0,
                  % (embargo, bench.FIXED_COST * 100, slip)),
     }
     res["gate"] = _gate_a(res, slip)
+    # 计数器在 gate 之后 +1：想记下的是「这一次的结论是怎么来的」，所以要把
+    # caliber 状态一起留档。失败的不计 —— 没跑出结果就没有「看过样本外」这件事。
+    try:
+        res["usage"] = _wf_usage_bump(res)
+    except Exception:
+        res["usage"] = None
     res["surface"] = surface
     return res
+
+
+def _money(v) -> str:
+    """金额说人话：6 万、2.40 亿。
+
+    不能一律用「%.2f 亿」—— 盈亏平衡滑点掉到 2.9bp 时容量上限只有 6 万，
+    那样会写成「0.00 亿」，读者会以为是 0，而它其实是「小到没法装钱」。
+    这两个意思完全不同。
+    """
+    if v is None:
+        return "—"
+    try:
+        v = float(v)
+    except Exception:
+        return "—"
+    if v >= 1e8:
+        return "%.2f 亿" % (v / 1e8)
+    if v >= 1e4:
+        return "%.0f 万" % (v / 1e4)
+    return "%.0f 元" % v
+
+
+def capacity(topn: int = 0, target: float = 0, days: int = 20) -> dict:
+    """容量测算：这套策略能装多少钱，装到多少开始吃自己的冲击成本。
+
+    方案 P1-6 要回答三件事，缺一个都会被误读：
+      ① 单票日均成交额 —— 决定单只最多买多少。用 **25 分位**而不是均值：
+         组合里有小票，均值会被几只大票拉高，而约束永远来自最小的那几只。
+      ② 参与率 10% 的容量上限 —— 「不产生显著冲击」的常用线。
+      ③ 目标规模下的冲击成本 —— 要能和**盈亏平衡滑点**放在一起看：
+         只有当冲击吃掉盈亏平衡滑点的相当一部分时，规模才真的是约束。
+
+    冲击模型（平方根定律）：impact = k · σ_daily · √(Q / V)
+      k=0.5 是 A 股经验值（文献区间 0.3~1.0）；
+      σ 用持仓票日收益标准差的中位数 —— 拿指数波动会低估小票的冲击。
+      买卖各一次，所以双边 ×2。
+
+    **这是估算不是实测。** 真实冲击还要看盘口深度、下单节奏与市场状态；
+    这里给的是量级判断 —— 容量是 10 亿还是 1000 万，差几个数量级时估算够用。
+    """
+    con = store.conn()
+    day = store.data_day()
+    if not day:
+        return {"ok": False, "error": "还没有日线数据"}
+    days = max(5, min(int(days or 20), 60))
+    target = max(0.0, float(target or 0))
+    # 成分：最近一次落盘的候选。没有候选就用空 —— 不要凭空造一组票出来。
+    codes: list[str] = []
+    batch = {}
+    try:
+        for b in (picks_log(limit=1).get("batches") or [])[:1]:
+            batch = b
+            codes = [str(x["code"]) for x in (b.get("picks") or [])]
+    except Exception:
+        codes = []
+    if topn:
+        codes = codes[:max(1, int(topn))]
+    n = len(codes)
+    if n < 5:
+        return {"ok": False, "error": "最近一次选股的候选不足 5 只（当前 %d 只），"
+                                      "先去选股工作台跑一次再算容量" % n}
+    ph = ",".join("?" * n)
+    rows = con.execute(
+        "SELECT code, date, pct, amount FROM bars WHERE code IN (%s) AND date<=? "
+        "ORDER BY code, date DESC" % ph, codes + [day]).fetchall()
+    by: dict[str, list] = {}
+    for c, d, p, a in rows:
+        if len(by.setdefault(c, [])) >= days:
+            continue
+        if a and a > 0:
+            by[c].append((float(a), float(p) if p is not None else 0.0))
+    amts, sigmas = [], []
+    for c in codes:
+        v = by.get(c) or []
+        if len(v) < 5:
+            continue
+        amts.append(float(np.mean([x[0] for x in v])))
+        sigmas.append(float(np.std([x[1] for x in v], ddof=1)) / 100.0)
+    if len(amts) < 5:
+        return {"ok": False, "error": "候选票的近期成交额数据不足（%d/%d 只有足够行情）"
+                                      % (len(amts), n)}
+    amt_med = float(np.median(amts))
+    amt_p25 = float(np.percentile(amts, 25))
+    sig = float(np.median(sigmas))
+    K = 0.5
+    # 容量上限：按 25 分位的成交额、10% 参与率算。
+    # n 只票各买一份，所以总额是 n 倍 —— 各票成交额不同，这是「每只都停在
+    # 10%」的规模，实际会更早被最差的那只卡住，所以这个上限是乐观的。
+    cap_per = amt_p25 * 0.10
+    cap_total = cap_per * n
+
+    def impact_bp(scale: float, part: float):
+        if part <= 0:
+            return 0.0
+        # 单边冲击（bp）×2：建仓一次、离场一次
+        # 转成 float：np.float64 在 jsonify 里虽然能过（它是 float 子类），
+        # 但落盘和再读回来时会变成字符串，前端拿到 "5.3" 做算术就静默出错。
+        return float(round(K * sig * float(np.sqrt(part)) * 10000.0 * 2, 2))
+
+    if target <= 0:
+        target = 200000.0
+    part_t = (target / n) / amt_p25 if amt_p25 else 0.0
+    imp_t = impact_bp(target, part_t)
+    # 盈亏平衡滑点：冲击吃掉它多少，才是「规模是否成约束」的真判据。
+    # 先读出来 —— 下面要用它反解容量。
+    be = None
+    try:
+        be = ((load_wf().get("main") or {}).get("metrics") or {}).get("breakeven_bp")
+    except Exception:
+        be = None
+    # 两个容量口径，必须都给，因为它们回答的是不同的问题：
+    #   cap_total  = 参与率 10% 时的规模（「不对市场造成显著冲击」的行业惯用线）
+    #   be_scale   = 冲击成本刚好等于盈亏平衡滑点时的规模（「这套策略自己还能装多少钱」）
+    # 后者通常比前者小一个量级 —— 真正卡住你的是后者。只报前者会把容量高估。
+    be_scale = None
+    if be and float(be) > 0 and sig > 0 and amt_p25 > 0:
+        # impact_bp(S) = K·σ·√((S/n)/p25)·10000·2，令其等于 be 反解 S
+        z = float(be) / (K * sig * 10000.0 * 2.0)
+        be_scale = n * amt_p25 * z * z
+    # 分档用更严格的那个口径：规模占「自付成本容量」多少
+    base = be_scale if be_scale else cap_total
+    ratio = (target / base) if base else None
+    # 分档按方案的门槛：< 30% 一般；30%~50% 较大；> 50% 重大
+    if ratio is None:
+        level = "未知"
+    elif ratio < 0.3:
+        level = "一般"
+    elif ratio <= 0.5:
+        level = "较大"
+    else:
+        level = "重大"
+    # 冲击曲线：从 10 万到 100 亿，读者能看出「到什么规模开始不划算」
+    curve = []
+    for scale in (1e4, 5e4, 1e5, 5e5, 1e6, 5e6, 1e7, 5e7, 1e8, 5e8):
+        p = (scale / n) / amt_p25 if amt_p25 else 0.0
+        curve.append({"scale": scale, "particip": round(p, 4),
+                      "impact_bp": impact_bp(scale, p),
+                      "over": bool(be and float(be) > 0
+                                   and impact_bp(scale, p) > float(be))})
+    eat = (round(imp_t / float(be) * 100, 1) if (be and float(be) > 0) else None)
+    return {
+        "ok": True, "as_of": day, "n": n, "days": days,
+        "batch_as_of": (batch.get("as_of") or batch.get("last_date") or ""),
+        "target": round(target, 0),
+        "amt_med": round(amt_med, 0), "amt_p25": round(amt_p25, 0),
+        "sigma": round(sig, 4), "k": K,
+        "particip": round(part_t, 4),
+        "impact_bp": imp_t, "impact_bp_oneway": round(imp_t / 2.0, 2),
+        "cap_per_stock": round(cap_per, 0), "cap_total": round(cap_total, 0),
+        "be_scale": round(be_scale, 0) if be_scale is not None else None,
+        "ratio": round(ratio, 4) if ratio is not None else None,
+        "level": level, "breakeven_bp": be, "be_eaten_pct": eat,
+        "curve": curve,
+        "note": ("按最近一次候选（%d 只）的近 %d 日成交额估算。单票用 25 分位成交额"
+                 "（组合的约束来自最小的那几只，用均值会被大票拉高）；"
+                 "冲击用平方根模型 k=%.1f、双边计。" % (n, days, K)) +
+                ("两个容量口径：参与率 10%% 时约 %s；冲击吃掉全部盈亏平衡滑点"
+                 "（%.1f bp）时约 %s —— 后者才是真正的上限。"
+                 % (_money(cap_total), float(be), _money(be_scale))
+                 if (be and be_scale) else
+                 "参与率 10%% 时约 %s（还没有盈亏平衡滑点可反解真正上限）。"
+                 % _money(cap_total)) +
+                (("目标规模 %s 占真正上限的 %.1f%%，冲击吃掉盈亏平衡滑点的 %.0f%%。"
+                  % ("%.0f 万" % (target / 1e4),
+                     (ratio or 0) * 100, eat or 0))
+                 if ratio is not None and eat is not None else
+                 "目标规模 %s。" % ("%.0f 万" % (target / 1e4))),
+        # 结论单独一个字段，不混在口径说明里：口径说明会越长越杂，
+        # 而「这个规模到底行不行」是要一眼看到的。前端把两句分开显示，
+        # 测试也才能分别断言「结论与 level 一致」和「口径讲清了」。
+        "verdict": ("规模已经是约束：冲击吃掉了大部分盈亏平衡滑点，"
+                    "绩效读数不能外推到更大的资金。"
+                    + ("（真正上限 %s 比目标规模还小 —— 当前成本结构下这套策略"
+                       "几乎装不下钱，先解决成本再谈容量。）" % _money(be_scale)
+                       if (be_scale and target > be_scale) else "")
+                    if level == "重大"
+                    else "规模不构成主要约束。" if level == "一般"
+                    else "规模开始影响绩效，扩规模前要重算。" if level == "较大"
+                    else "缺盈亏平衡滑点，判不了规模是否成约束。"),
+    }
 
 
 def _wf_job(kw: dict) -> None:

@@ -2457,8 +2457,16 @@ def factors_api():
         force = str(b.get("force") or "") in ("1", "true", "True")
         with_cap = str(b.get("capital") or "1") in ("1", "true", "True", "")
         # 资金流因子交给 checkup 在缓存未命中时才算，别在这里预计算
-        return jsonify(factors.checkup(days=days, step=step, horizon=horizon,
-                                       limit=limit, force=force, with_cap=with_cap))
+        r = factors.checkup(days=days, step=step, horizon=horizon,
+                            limit=limit, force=force, with_cap=with_cap)
+        # 模型实际权重**不进缓存**：checkup 的缓存键不含模型版本，写进去的话
+        # 重训之后页面还在显示旧权重，而那个数看起来完全正常，没人会发现。
+        # 这个文件很小（几十 KB），每次读一遍没有性能问题。
+        try:
+            r["model"] = mlmodel.weights()
+        except Exception as e:                       # noqa: BLE001
+            r["model"] = {"ok": False, "error": str(e)[:160]}
+        return jsonify(r)
     except Exception as e:
         return fail(e)
 
@@ -2609,13 +2617,16 @@ def review_walk_forward():
         if request.method == "GET":
             st = review.wf_state()
             res = {} if st.get("running") else review.load_wf()
+            # 使用次数单独给：它不属于某一次结果，而是「这段样本外被看了几次」，
+            # 所以不能塞进 res（res 每次跑都被覆盖，计数会被清零）。
             return jsonify({"ok": True, "state": st, "result": res,
+                            "usage": review.wf_usage(),
                             "data": recorder.data_detail()})
         b = request.get_json(silent=True) or {}
         kw = {
             "train_days": int(b.get("train_days") or 250),
             "test_days": int(b.get("test_days") or 60),
-            "windows": int(b.get("windows") or 5),
+            "windows": int(b.get("windows") or 10),
             "topn": int(b.get("topn") or 20),
             "hold": int(b.get("hold") or 10),
             "pool": int(b.get("pool") or 300),
@@ -2625,6 +2636,24 @@ def review_walk_forward():
             "funnel": b.get("funnel", True) not in (False, 0, "0", "false", "False"),
         }
         return jsonify(review.walk_forward_async(**kw))
+    except Exception as e:
+        return fail(e)
+
+
+@app.route("/api/review/capacity")
+def review_capacity():
+    """容量测算：这套策略能装多少钱。
+
+    单独一个接口而不是塞进 walk_forward：容量取决于「最近一次候选的成交额」，
+    与回测参数无关，每次看都应该是最新的。塞进回测结果里的话，改了持仓就得
+    重跑几分钟的回测才能刷新一个只依赖成交额的数。
+    """
+    try:
+        a = request.args
+        return jsonify(review.capacity(
+            topn=int(a.get("topn") or 0),
+            target=float(a.get("target") or 0),
+            days=int(a.get("days") or 20)))
     except Exception as e:
         return fail(e)
 

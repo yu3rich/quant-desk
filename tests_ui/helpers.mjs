@@ -76,9 +76,13 @@ export function makePage(opts = {}) {
   // ---- 桩件：图表 ----
   const charts = [];
   window.echarts = {
-    init: () => {
+    init: (el) => {
+      // 记录 el.id 与最后一次 setOption：容量卡这类用例要断言「画上去了什么」，
+      // 只数实例个数是不够的（实例存在但选项是空的和没画一样）。
       const inst = {
-        setOption: () => {},
+        el: (el && el.id) || "",
+        options: null,
+        setOption: (o) => { inst.options = o; },
         clear: () => {},
         dispose: () => {},
         resize: () => {},

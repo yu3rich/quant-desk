@@ -172,6 +172,45 @@ def test_snapshot_history():
           "电科网安在池子里且是 4 板")
 
 
+def test_hist_no_lookahead():
+    """看历史日的连板，不能用那天之后的行情。
+
+    这是一条**真发生过**的 bug：`_days()` 取的是「最近 N 个交易日」，末尾永远
+    是最新数据日。不按 `day` 截断的话，看 12-08 的连板时会从 12-09 往前数 ——
+    电科网安 12-03/04/07/08 是 4 板，因为 12-09 又涨停被显示成 5 板；而 12-09
+    没涨停的票直接从「必涨」位置 break，连板数被算成 0（ladder 里冒出 board=0）。
+    整片梯队、最高板、晋级率都错，页面却看起来完全正常。
+    """
+    print("\n[历史日的连板看不到之后的行情]")
+    a = ztboard.snapshot("2026-12-08")
+    b = ztboard.snapshot("2026-12-09")
+    if not (a.get("ok") and b.get("ok")):
+        check(False, "取不到历史日：" + str(a.get("error") or b.get("error")))
+        return
+    # 电科网安 12-09 又涨停 → 12-08 是 4 板、12-09 是 5 板。
+    # 两个数必须不同：相同就说明 12-08 那次看到了 12-09 的涨幅。
+    ba = next((x["board"] for x in a["list"] if x["code"] == "002268"), None)
+    bb = next((x["board"] for x in b["list"] if x["code"] == "002268"), None)
+    check(ba == 4 and bb == 5,
+          "同一只票在两个日期差一板（12-08=%s、12-09=%s）" % (ba, bb))
+    # 涨停池里的票当天必然涨停，连板数至少 1 —— 出现 0 就是回溯窗口没截断
+    check(all(x["board"] >= 1 for x in a["list"]), "涨停池里不存在 board=0")
+    check(all(l["board"] >= 1 for l in a["ladder"]),
+          "梯队档位从 1 起，不出现 0 板：%s" % a["ladder"])
+    check(a["mood"]["max_board"] < b["mood"]["max_board"],
+          "12-08 最高 %s 板 < 12-09 最高 %s 板"
+          % (a["mood"]["max_board"], b["mood"]["max_board"]))
+    # 逐票核对：12-08 每一只的连板数，都不能把 12-09 算进去
+    p8 = {x["code"]: x["board"] for x in a["list"]}
+    for x in b["list"]:
+        if x["code"] in p8:
+            check(x["board"] >= p8[x["code"]],
+                  "%s 的连板只增不减（12-08 %d → 12-09 %d）"
+                  % (x["name"], p8[x["code"]], x["board"]))
+            break
+    ztboard.invalidate()
+
+
 def test_unknown_day():
     print("\n[非法日期不炸]")
     d = ztboard.snapshot("2019-01-01")   # 这天没有日线
@@ -313,6 +352,7 @@ if __name__ == "__main__":
     test_percentile()
     test_snapshot_shape()
     test_snapshot_history()
+    test_hist_no_lookahead()
     test_unknown_day()
     test_position()
     test_seal()

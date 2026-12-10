@@ -693,6 +693,34 @@
         <div id="gtChart" class="chart gt-chart"></div>
       </div>
 
+      <!-- 容量测算：绩效读数都有「在多大资金上成立」这个前提。
+           不写这一层，+0.7%/期 会被读成一个与资金无关的常数；
+           而冲击成本是随规模平方根上升的，超过某个规模就吃光超额。 -->
+      <div class="card">
+        <div class="scr-table-head">
+          <div><h3>容量测算<i class="q" tabindex="0" role="button"
+              data-tip-name="容量怎么算"
+              data-tip="按最近一次候选的近 20 日成交额估：单票用 25 分位成交额（约束来自最小的那几只），参与率 10% 是行业惯用的「不显著冲击」线；冲击用平方根模型 k=0.5、买卖双边计。两个口径都要看：参与率 10% 的规模往往比「冲击吃光盈亏平衡滑点」的规模大一个量级，后者才是真正上限。"
+              aria-label="说明">?</i></h3>
+            <p class="caption">这套策略能装多少钱 · 冲击成本用平方根模型估 · 不是实测</p></div>
+          <div class="btn-row" style="margin:0">
+            <select class="mini-sel" id="capTarget" aria-label="目标规模">
+              <option value="100000">目标 10 万</option>
+              <option value="200000" selected>目标 20 万</option>
+              <option value="500000">目标 50 万</option>
+              <option value="1000000">目标 100 万</option>
+              <option value="5000000">目标 500 万</option>
+              <option value="10000000">目标 1000 万</option>
+              <option value="50000000">目标 5000 万</option>
+            </select>
+            <button class="btn sec sm" id="btnCapRun">重算</button>
+          </div>
+        </div>
+        <div class="kpis" id="capKpis"></div>
+        <div id="capChart" class="chart cap-chart"></div>
+        <p class="note" id="capNote">—</p>
+      </div>
+
       <div class="card">
         <div class="scr-table-head">
           <div><h3>窗口明细</h3>
@@ -1002,9 +1030,13 @@
           </div>
         </div>
         <div class="fc-sum" id="fcSum">首次计算约 15~40 秒（300 只 × 120 期 × 24 因子），之后有缓存。</div>
+        <!-- 模型实际权重：这一块回答「24 个因子里模型真正在用哪几个」。
+             没有它，下面那张体检表很容易被读成「24 个信号权重差不多」，
+             而实测第一名独占 28.6%、前三名合计 44.8%。 -->
+        <div class="fc-mw" id="fcModelW"></div>
         <div class="scroll" style="max-height:460px;overflow-y:auto">
           <table class="pool-table fc-table">
-            <thead><tr><th>因子</th><th>组</th><th data-tip="RankIC 均值">IC</th><th data-tip="IC 均值 / 标准差">ICIR</th><th>t 值</th><th>正 IC 率</th><th data-tip="D10 − D1">多空</th><th data-tip="Top10% 相邻两期成分变动">换手</th><th data-tip="相邻两期因子秩相关">秩自相关</th><th>覆盖</th><th>十分位（低→高）</th></tr></thead>
+            <thead><tr><th>因子</th><th>组</th><th data-tip="RankIC 均值">IC</th><th data-tip="IC 均值 / 标准差">ICIR</th><th data-tip="两条 t 并列：上面是把每期当独立观测的朴素 t（标签重叠时虚高），下面是按重叠阶数做 Newey-West 调整后的 t。判断显著性看下面那条，|t_nw| > 2 才算。">t 值</th><th>正 IC 率</th><th data-tip="D10 − D1">多空</th><th data-tip="Top10% 相邻两期成分变动">换手</th><th data-tip="相邻两期因子秩相关">秩自相关</th><th>覆盖</th><th>十分位（低→高）</th></tr></thead>
             <tbody id="fcBody"></tbody>
           </table>
         </div>

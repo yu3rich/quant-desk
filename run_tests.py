@@ -3,7 +3,7 @@
 
 为什么需要它
 ------------
-27 个 `tests_*.py` 各自都有正确的退出码（`SystemExit` / `sys.exit(main())` /
+每个 `tests_*.py` 各自都有正确的退出码（`SystemExit` / `sys.exit(main())` /
 `unittest.main()` / 未捕获的 AssertionError），但**没有一条命令把它们串起来**。
 结果是「我跑了相关的那两个」变成常态，改了共享层（store / bench / listing）之后
 漏跑的那几个没人知道 —— 而它们恰恰是「看着正常但算错了」的那一类。
