@@ -446,6 +446,14 @@ def _go(cfg: dict, trigger: str):
                     minute.save_day()
                 except Exception:
                     pass
+                # 名称/ST 快照：行情源只给当前名称，没有历史。今天不存，
+                # 这一天就永远查不到「当时叫什么」，ST 层也永远只能靠今天
+                # 的名字回溯（那是前视）。所以和资讯、分时一样只攒不评。
+                try:
+                    import sthist
+                    sthist.archive()
+                except Exception:
+                    pass
 
             _th.Thread(target=_archive_after_pipeline, daemon=True,
                        name="post-archive").start()

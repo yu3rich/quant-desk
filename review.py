@@ -1548,6 +1548,69 @@ def _nw_t(x, lag: int | None = None):
     return stattest.nw_t(x, lag)
 
 
+def _mc_null(pool, picked, m: int = 400, rng=None) -> dict | None:
+    """随机选股零分布：打分与收益无关时，Top-N 就等于从同池随机抽 N 只。
+
+    为什么这就是对的零假设：净超额 = 组合收益 − 同池等权收益，而同池等权正是
+    「随机抽一只」的期望收益。所以「打分没用」精确对应「从池里均匀抽 topn 只」，
+    不需要重跑整套训练 —— 重跑 N 次 walk_forward 是几小时，这里是毫秒。
+
+    返回的是**未乘 100 的原始收益**，调用方按自己的 % 口径换算。
+    `draws` 每个元素是一次「随机组合的平均收益」，留到窗口之间去做合并。
+    """
+    a = np.asarray(list(pool or []), dtype=float)
+    b = np.asarray(list(picked or []), dtype=float)
+    if len(a) < 4 or len(b) < 1:
+        return None
+    n = int(min(len(b), max(1, len(a) // 2)))     # 抽样数不能超过池子的一半
+    if n >= len(a):
+        return None
+    rng = rng if rng is not None else np.random.default_rng(20261210)
+    m = max(50, int(m))
+    # argpartition 而不是 rng.choice(replace=False)：后者对 (m, n) 形状逐行置换，
+    # 60 期 × 400 次会明显拖慢本来就要跑 20 秒的验收。这里等价于每行独立抽 n 个不重复下标。
+    idx = np.argpartition(rng.random((m, len(a))), n, axis=1)[:, :n]
+    # 一律减去同池等权收益再返回。不减的话两边都是**原始收益**，含市场漂移，
+    # 读者会把「运气中位 +0.26%」当成超额 —— 实测就出现过 obs=0.427 对 q50=0.261，
+    # 看着像有 0.166% 的超额，实际那是两个原始收益相减留下的口径残差。
+    # 减完之后 obs 就是毛超额、零分布以 0 为中心，文案才配得上数字。
+    base = float(a.mean())
+    return {"obs": float(b.mean()) - base, "draws": a[idx].mean(axis=1) - base,
+            "n": n, "pool": int(len(a)), "M": m}
+
+
+def _mc_pooled(obs: list[float], draws: list, n: int | None = None) -> dict | None:
+    """把各期的零分布合并成一个总的 p 值。
+
+    不能把各期超额直接堆起来算 t：期与期之间共享同一段行情，相关性不为 0。
+    这里做的是**按模拟编号合并**（第 j 次模拟在每个期都抽一次），于是 T_j 是
+    「整套策略在纯运气下能拿到的平均超额」，观测值是真实策略的平均超额。
+    这样问的才是那个问题：「这套流程整体的超额，靠运气出现的概率有多大」。
+    """
+    if not obs or not draws:
+        return None
+    arr = [np.asarray(d, dtype=float) for d in draws if len(d)]
+    if not arr:
+        return None
+    mm = min(len(x) for x in arr)
+    if mm < 50:
+        return None
+    stack = np.vstack([x[:mm] for x in arr])      # (期数, 模拟数)
+    t_null = stack.mean(axis=0)
+    observed = float(np.mean(obs))
+    p = (1.0 + float((t_null >= observed).sum())) / (mm + 1.0)
+    return {"M": int(mm), "periods": int(len(arr)), "n": int(n) if n else None,
+            "obs": round(observed * 100.0, 3),
+            "p": round(p, 4),
+            "q05": round(float(np.percentile(t_null, 5)) * 100.0, 3),
+            "q50": round(float(np.percentile(t_null, 50)) * 100.0, 3),
+            "q95": round(float(np.percentile(t_null, 95)) * 100.0, 3),
+            "beat": round(float((t_null < observed).mean()) * 100.0, 1),
+            "note": ("同池随机抽 topn 只 × %d 次（相对同池等权的超额）。p 是「纯运气"
+                     "也能拿到这么高平均超额」的比例；q05~q95 是运气能给到的区间。"
+                     "这是**毛超额**，不含成本。" % mm)}
+
+
 def _wf_metrics(periods: list[dict], hold: int, n_trials: int = 1) -> dict:
     """非重叠持仓期的样本外指标（全部为 % 口径）。
 
@@ -1736,15 +1799,22 @@ def _gate_a(res: dict, slip_bp: float) -> dict:
                   if float(tbase) > 0 else -abs(float(ir)))
     dsr = (multi.get("dsr") or {})
     dsr_p = dsr.get("dsr")
+    # 蒙特卡洛是「过拟合四件套」的最后一件：随机从同池抽 topn 只 × M 次，
+    # 看纯运气能拿到多高的平均超额。DSR 校正的是「挑了 N 组参数」，随机选股
+    # 校正的是「这 N 只票本身」，两个不同的运气来源，都要过才算证据。
+    mc = m.get("mc") or {}
+    mc_p = mc.get("p")
     # 三态：通过 / 待验证。0.95 是 DSR 的常用门槛（「有 95% 把握夏普为正」）。
     caliber_ok = (dsr_p is not None and float(dsr_p) >= 0.95
-                  and (ir_adj is None or ir_adj >= 0.5))
+                  and (ir_adj is None or ir_adj >= 0.5)
+                  and (mc_p is None or float(mc_p) < 0.05))
     if multi:
         caliber = {
             "n_trials": n_tr, "t": multi.get("t"), "t_adj": t_adj,
             "t_need": t_need, "ir": ir, "ir_adj": (round(ir_adj, 2)
                                                    if ir_adj is not None else None),
             "dsr": dsr_p, "dsr_detail": dsr or None,
+            "mc": mc or None, "mc_p": mc_p,
             "n": multi.get("n"), "pass": bool(caliber_ok),
             "state": "通过" if caliber_ok else "待验证",
             "note": ("本次跑了 %d 组参数（%s）。从 %d 组里挑最好的那组报告，等于做了 %d 次"
@@ -1754,6 +1824,15 @@ def _gate_a(res: dict, slip_bp: float) -> dict:
                                  for x in (res.get("trial_log") or [])[:5]) or "—",
                         n_tr, n_tr, stattest.bonferroni_t(1), t_need or 0.0)),
         }
+        if mc_p is not None:
+            # 方向不能写反：beat 是「模拟比我们差」的比例（p = 1 − beat），
+            # 曾写成「纯运气能超过的比例是 66.5%」，与 p=0.337 自相矛盾。
+            caliber["note"] += (
+                " 蒙特卡洛：同池随机抽 %s 只 × %s 次，纯运气能超过本次平均超额的比例是 "
+                "%s%%（即 p=%s），反过来有 %s%% 的模拟比它差；纯运气给到的区间 "
+                "%s%% ~ %s%%/期（毛超额，不含成本）。"
+                % (mc.get("n"), mc.get("M"), round(100.0 * float(mc_p), 1), mc_p,
+                   mc.get("beat"), mc.get("q05"), mc.get("q95")))
     else:
         # 旧存档没有 multi：不能编一个「已校正」出来，如实说没做。
         caliber = {"n_trials": None, "t": m.get("t"), "t_adj": None, "t_need": None,
@@ -2062,6 +2141,12 @@ def walk_forward(train_days: int = 250, test_days: int = 60, step: int = 0,
             # 否则等于提前知道哪只票后来被 ST。PIT 名称没有公开数据源（P1-2）。
             "st": False}
     keys = [k for k in screener.FEATURE_KEYS]
+    # 蒙特卡洛只对**主口径**做。5 组参数 × 60 期 × 400 次抽样会把 20 秒的验收
+    # 拖成分钟级，而「随机选股能不能做到」这个问题对变体没有独立价值。
+    main_key = "%d_%d" % (topn, hold)
+    mc_rng = np.random.default_rng(20261210)
+    mc_obs: list[float] = []
+    mc_draws: list = []
     per_var: dict[str, dict] = {("%d_%d" % (v["topn"], v["hold"])):
                                 {"topn": v["topn"], "hold": v["hold"],
                                  "periods": [], "windows": []} for v in vlist}
@@ -2156,6 +2241,13 @@ def walk_forward(train_days: int = 250, test_days: int = 60, step: int = 0,
                     continue
                 top = float(np.mean(vals)) * 100.0
                 ew = float(np.mean(pool_vals)) * 100.0
+                if vk == main_key:
+                    # 零分布：同一期、同一个池子里随机抽 topn 只。用原始收益（未乘 100），
+                    # 合并时统一换算，避免两处口径各写一遍。
+                    _mc = _mc_null(pool_vals, vals, m=400, rng=mc_rng)
+                    if _mc:
+                        mc_obs.append(_mc["obs"])
+                        mc_draws.append(_mc["draws"])
                 b0, b1 = bpx.get(d0), bpx.get(d1)
                 bret = ((b1 / b0 - 1.0) * 100.0) if (b0 and b1) else None
                 t0, t1 = bpx_tr.get(d0), bpx_tr.get(d1)
@@ -2195,6 +2287,8 @@ def walk_forward(train_days: int = 250, test_days: int = 60, step: int = 0,
         if wrow["by_variant"]:
             win_out.append(wrow)
 
+    mc_summary = _mc_pooled(mc_obs, mc_draws, n=topn)
+
     if not win_out:
         return {"ok": False, "error": "没有可用的窗口（数据不足或标签未到期）",
                 "drop": drop, "layout": len(layout)}
@@ -2220,6 +2314,8 @@ def walk_forward(train_days: int = 250, test_days: int = 60, step: int = 0,
                     "error": "窗口都跑完了但没有任何可用持仓期（%s）" %
                              "、".join("%s=%d" % (k, v) for k, v in drop.items())}
         main_key = next(iter(variants_out))
+    if mc_summary:
+        variants_out[main_key]["metrics"]["mc"] = mc_summary
     oos_days = sum(lay["te_end"] - lay["te_start"] + 1 for lay in layout)
     main = variants_out[main_key]
     curve, nav, ew_nav, b_nav = [], 1.0, 1.0, 1.0
@@ -2251,6 +2347,7 @@ def walk_forward(train_days: int = 250, test_days: int = 60, step: int = 0,
                    "neutral": neutral_mode, "funnel": bool(funnel),
                    "variants": vlist},
         "pool": len(panel), "rows": int(len(df)),
+        "mc": mc_summary or {},
         "oos_days": int(oos_days),
         "embargo_days": embargo,
         "bench": {"code": bcode, "name": bname,

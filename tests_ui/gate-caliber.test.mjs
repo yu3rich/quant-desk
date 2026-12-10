@@ -260,3 +260,50 @@ test("样本外使用次数：没有计数数据时整条不出现，不写「0 
     close(ctx);
   }
 });
+
+/* ---------- 蒙特卡洛 ----------
+   多重检验校正问「这组参数是不是挑出来的」，蒙特卡洛问「这 N 只票本身
+   是不是抽对了」。两个运气来源，缺一不算证据。 */
+
+test("蒙特卡洛：露在证据行，写明抽几只、抽几次、p 值与运气区间", () => {
+  const ctx = makePage();
+  try {
+    const { doc, window } = ctx;
+    window.gtRender(_resCal({ net_excess: 0.707, ir: 0.98, breakeven_bp: 40.3, n: 60 },
+      { caliber: { state: "待验证", n_trials: 5, t_need: 2.58, t_adj: -0.09,
+                   dsr: 0.101, mc_p: 0.62,
+                   mc: { p: 0.62, M: 400, n: 20, q05: -0.48, q50: 0.01,
+                         q95: 0.52, beat: 38.0, periods: 60 } } }));
+    const ev = doc.getElementById("gtEvid").textContent;
+    assert.match(ev, /蒙特卡洛：未过/, "p 不小于 0.05 必须判未过");
+    assert.match(ev, /随机抽 20 只/, "要说清抽几只");
+    assert.match(ev, /× 400 次/, "要说清模拟次数");
+    assert.match(ev, /p=0\.62/, "p 值要露出来");
+    assert.match(ev, /0\.520%|0\.52/, "运气上界要给出来");
+    assert.ok(!/NaN|undefined/.test(ev), "不能渲染出 NaN/undefined");
+  } finally {
+    close(ctx);
+  }
+});
+
+test("蒙特卡洛：p < 0.05 判通过；旧存档没有 mc 时整条不出现", () => {
+  const ctx = makePage();
+  try {
+    const { doc, window } = ctx;
+    window.gtRender(_resCal({ net_excess: 0.9, ir: 2.4, breakeven_bp: 60, n: 60 },
+      { caliber: { state: "通过", n_trials: 5, t_need: 2.58, t_adj: 4.2, dsr: 0.99,
+                   mc_p: 0.01,
+                   mc: { p: 0.01, M: 400, n: 20, q05: -0.2, q50: 0.0, q95: 0.2,
+                         beat: 99.0, periods: 60 } } }));
+    assert.match(doc.getElementById("gtEvid").textContent, /蒙特卡洛：通过/);
+
+    // 旧存档：caliber 里没有 mc —— 不能拿别的数字顶替，也不能整块消失后
+    // 让人以为「蒙特卡洛做过了且没问题」。
+    window.gtRender(_resCal({ net_excess: 0.5, ir: 0.9, breakeven_bp: 30, n: 30 },
+      { caliber: { state: "未校正", pass: null } }));
+    assert.ok(!/蒙特卡洛/.test(doc.getElementById("gtEvid").textContent),
+      "没做过就不写，留空比编一个更好");
+  } finally {
+    close(ctx);
+  }
+});

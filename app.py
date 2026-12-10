@@ -2606,6 +2606,16 @@ def review_bench():
         return fail(e)
 
 
+@app.route("/api/st/coverage")
+def st_coverage():
+    """名称/ST 快照攒了多少天。ST 层要等这里够 250 天才敢当 PIT 名称用。"""
+    try:
+        import sthist
+        return jsonify(sthist.coverage())
+    except Exception as e:
+        return fail(e)
+
+
 @app.route("/api/review/walk-forward", methods=["GET", "POST"])
 def review_walk_forward():
     """样本外验收（Gate A）：后台滚动重训，GET 读进度与上一次结果。

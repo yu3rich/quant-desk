@@ -158,6 +158,48 @@ def test_windows_detail():
     check(all(x["from"] and x["to"] for x in d), "每窗带起止日期")
 
 
+def _with_cal(res, mc_p, dsr=0.99, t_adj=8.0, t_need=2.58, ir=1.2):
+    """给主口径塞进「多重检验校正 + 蒙特卡洛」两段证据。
+
+    取 t_adj=8 是为了让 ir_adj 明显大于 0.5（1.2×(8−2.58)/8 ≈ 0.81），
+    这样 DSR 与 IR 两条都过，唯一变量只剩蒙特卡洛的 p —— 否则测不出
+    「蒙特卡洛没过」是不是真能把状态从通过压成待验证。
+    """
+    m = res["main"]["metrics"]
+    m["ir"] = ir
+    m["multi"] = {"n_trials": 5, "t": 6.0, "t_adj": t_adj, "t_need": t_need,
+                  "n": 30, "dsr": {"dsr": dsr}}
+    if mc_p is not None:
+        m["mc"] = {"M": 400, "periods": 30, "obs": 0.12, "p": mc_p,
+                   "q05": -0.30, "q50": 0.01, "q95": 0.31, "beat": 55.0,
+                   "n": 20, "pool": 300}
+    return res
+
+
+def test_mc_blocks_caliber():
+    print("\n[蒙特卡洛：与多重检验是两个运气来源，任一不过就是待验证]")
+    ok = review._gate_a(_with_cal(_res(ne=0.6, ir=1.2, be=60.0), mc_p=0.01),
+                        slip_bp=5.0)["caliber"]
+    check(ok["pass"] is True and ok["state"] == "通过",
+          "DSR 与 IR 都过、蒙特卡洛 p=0.01 → 通过，实际 %s" % ok["state"])
+    check(ok.get("mc_p") == 0.01, "caliber 里带 p 值供界面引用")
+
+    bad = review._gate_a(_with_cal(_res(ne=0.6, ir=1.2, be=60.0), mc_p=0.42),
+                         slip_bp=5.0)["caliber"]
+    check(bad["pass"] is False and bad["state"] == "待验证",
+          "同一组数字、只有蒙特卡洛 p=0.42 → 待验证，实际 %s" % bad["state"])
+    check("蒙特卡洛" in (bad.get("note") or ""), "note 里写明蒙特卡洛读数，不能只在字段里")
+    # 方向不能写反：beat=55 是「模拟比我们差」的比例，p=0.42 才是「运气超过我们」。
+    # 曾把 beat 写成「纯运气能超过的比例」，与 p 自相矛盾，页面照样显示。
+    note = bad.get("note") or ""
+    check("42.0%" in note and "p=0.42" in note, "「运气超过我们」要给 p 那一侧，实际：%s" % note[-80:])
+    check("55.0% 的模拟比它差" in note, "beat 要按「比它差」表述，不能写成「超过」")
+
+    old = review._gate_a(_with_cal(_res(ne=0.6, ir=1.2, be=60.0), mc_p=None),
+                         slip_bp=5.0)["caliber"]
+    check(old["pass"] is True, "旧存档没有 mc 时不惩罚（不能因为缺字段就判不过）")
+
+
 if __name__ == "__main__":
     test_bootstrap()
     test_nw_t()
@@ -166,6 +208,7 @@ if __name__ == "__main__":
     test_fail_stays_fail()
     test_surface_missing()
     test_windows_detail()
+    test_mc_blocks_caliber()
     if FAILED:
         print("\n失败 %d 项：%s" % (len(FAILED), "；".join(FAILED)))
         raise SystemExit(1)

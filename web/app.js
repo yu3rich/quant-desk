@@ -8236,18 +8236,26 @@ function hubRender(d) {
 async function hubArcLoad() {
   const box = $("#hubArc"), note = $("#hubArcNote");
   if (!box) return;
-  const [n, m] = await Promise.all([api("/api/market/news/archive"),
-                                    api("/api/market/minute")]);
+  const [n, m, s] = await Promise.all([api("/api/market/news/archive"),
+                                        api("/api/market/minute"),
+                                        api("/api/st/coverage")]);
   const k = (a, b) => '<div class="k">' + a + '</div><div class="v">' + b + "</div>";
   const nk = n && n.ok ? (n.days || 0) : null;
   const mk = m && m.ok ? (m.days || 0) : null;
+  const sk = s && s.ok ? (s.days || 0) : null;
   box.innerHTML =
     k("资讯归档", nk == null
       ? '<span class="pipe-flag">读取失败</span>'
       : (nk ? (nk + " 天 · " + (n.rows || 0).toLocaleString("zh-CN") + " 条") : "还没有"))
     + k("分时归档", mk == null
       ? '<span class="pipe-flag">读取失败</span>'
-      : (mk ? (mk + " 天 · " + (m.points || 0).toLocaleString("zh-CN") + " 个分钟点") : "还没有"));
+      : (mk ? (mk + " 天 · " + (m.points || 0).toLocaleString("zh-CN") + " 个分钟点") : "还没有"))
+    // 名称/ST：这个数只说明「攒了几天」，不说明 ST 层能用 —— 够 250 天之前
+    // 它一直是关着的，所以值里把天数写清楚，不要给个看起来像「已启用」的绿字。
+    + k("名称归档", sk == null
+      ? '<span class="pipe-flag">读取失败</span>'
+      : (sk ? (sk + " 天 · 最新 ST " + Number(s.latest_st || 0).toLocaleString("zh-CN") + " 只")
+            : "还没有"));
   if (!note) return;
   if (m && m.running) {
     note.textContent = "正在落分时：已处理 " + (m.done || 0) + " / " + (m.total || 0) + " 只。";
@@ -8256,9 +8264,10 @@ async function hubArcLoad() {
   const bits = [];
   if (!nk) bits.push("资讯还没开始攒（定时任务跑完会顺手存一份）");
   if (!mk) bits.push("分时还没开始攒（同上）");
+  if (!sk) bits.push("名称还没开始攒（同上；ST 层要等它够 250 天才敢打开）");
   note.textContent = bits.length
-    ? bits.join("；") + "。这两项都没有历史源，今天不存就永远缺这一天，所以只攒不评。"
-    : "归档只攒不评：资讯不打情绪分、不进选股打分；分时只存涨停与准涨停，用来复盘炸板与封板过程。";
+    ? bits.join("；") + "。这几项都没有历史源，今天不存就永远缺这一天，所以只攒不评。"
+    : "归档只攒不评：资讯不打情绪分、不进选股打分；分时只存涨停与准涨停，用来复盘炸板与封板过程；名称只留档，ST 层够 250 天前保持关闭。";
 }
 
 async function hubAuxLoad() {
@@ -9598,6 +9607,14 @@ function gtEvid(res, g, m) {
     // 旧存档里没有 caliber 字段：如实说「没做」，不能让这一条整块消失 ——
     // 消失会被读成「已经校正过且没问题」。
     bits.push("多重检验校正：未做（旧存档，需重跑）");
+  }
+  // 蒙特卡洛与多重检验是两个运气来源：前者问「这 N 只票本身是不是抽对了」，
+  // 后者问「这组参数是不是挑出来的」。旧存档只有后者，前者不能拿别的数字顶替。
+  const mc = cal.mc || {};
+  if (mc.p != null) {
+    bits.push("蒙特卡洛：" + (mc.p < 0.05 ? "通过" : "未过") +
+      "（同池随机抽 " + gtN(mc.n, 0) + " 只 × " + gtN(mc.M, 0) + " 次，p=" + gtN(mc.p, 3) +
+      "，纯运气给到的区间 " + gtS(mc.q05, 3) + " ~ " + gtS(mc.q95, 3) + "%/期）");
   }
   if (m.ci_lo != null && m.ci_hi != null) {
     bits.push("95% bootstrap 区间 " + gtS(m.ci_lo, 3) + " ~ " + gtS(m.ci_hi, 3) + "%/期");
