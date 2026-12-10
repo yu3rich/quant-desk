@@ -401,6 +401,66 @@ test("为什么涨停：点行就地展开，三段式齐全，证据可核对",
   }
 });
 
+test("样式锁：两组容器等高，内容区封顶 400px", () => {
+  // 等高靠 stretch，不是 start —— start 会让两栏各自高度，底部出现台阶
+  // （实测过 .zt-three 是 216 / 462 / 330 三档阶梯）。
+  assert.match(css, /\.zt-top\{[^}]*align-items:stretch/, "情绪两栏等高");
+  assert.match(css, /\.zt-three\{[^}]*align-items:stretch/, "板块三栏等高");
+  assert.doesNotMatch(css, /\.zt-top\{[^}]*align-items:start/, "start 会让底部错位");
+  // 卡片必须纵向 flex，内容区才能吃满剩余高度
+  assert.match(css, /\.zt-top>\.card\{[^}]*flex-direction:column/);
+  assert.match(css, /\.zt-three>\.card\{[^}]*flex-direction:column/);
+  // min-height:0 是 flex 子项能收缩的前提，缺了表格会把卡片顶破
+  assert.match(css, /\.zt-three>\.card>\.zt-ladder\{[^}]*min-height:0/,
+    "内容区要能被压缩");
+  // 封顶 400px：不封顶时炸板 20 行（597px）会把三列一起顶到 687px，
+  // 比封顶后高 287px，而多出来的那截在另外两栏全是空白。
+  assert.match(css, /\.zt-three>\.card>\.zt-ladder\{[^}]*max-height:400px/, "内容区封顶");
+  // 单列断点里必须放开：手机上等高没有对象，封顶只剩「一屏套三段内部滚动」。
+  // 980 和 767 两个断点都收成单列，两处都要写 —— 只写一处的话另一个宽度下
+  // 仍然限高，而探针看不出来（限高不产生横溢，只是滚起来别扭）。
+  const noneRules = (css.match(/\.zt-three>\.card>\.zt-ladder\{max-height:none\}/g) || []).length;
+  assert.equal(noneRules, 2, "980 与 767 两个单列断点都要放开限高");
+});
+
+test("连板梯队：每档列出成员与晋级率，首板只列前 8 只", () => {
+  const ctx = makePage();
+  try {
+    paint(ctx);
+    const rows = [...ctx.doc.querySelectorAll("#ztLadder .zt-ld-row")];
+    assert.equal(rows.length, 4, "4 档各一行（原来只有 5 个光秃秃的数字）");
+
+    // 晋级率 = 这一档里有几只走到下一档。109 → 10 是 9.2%
+    const pg = rows.map((r) => r.querySelector(".zt-ld-pg").textContent);
+    assert.deepEqual(pg, ["晋级 9.2%", "晋级 30.0%", "晋级 33.3%", "最高板"],
+      "最高板没有下一档，写「最高板」而不是 100%（那只是样本只有 1 只）");
+
+    // 成员名来自 list，点得动（跳行情，与涨停池一致）
+    const mem = rows[3].querySelectorAll(".zt-ld-mem .codelink");
+    assert.equal(mem.length, 1, "4 板那档有 1 只");
+    assert.equal(mem[0].textContent, "电科网安");
+    assert.equal(mem[0].dataset.code, "002268");
+    assert.match(mem[0].dataset.tip, /002268/, "名字不带角标，代码进 data-tip");
+
+    // 首板 100+ 只不能全列：最多 8 只 + 「等 N 只」
+    const many = Array.from({ length: 30 }, (_, i) => ({
+      code: String(600000 + i), name: "票" + i, industry: "x", pct: 10,
+      board: 1, pos20: 50, amount: 1e8, turnover: 5, sector_zt: 3,
+      seal_amt: null, seal_ratio: null,
+    }));
+    ctx.window.eval("ZT.data.list = " + JSON.stringify(many) +
+      "; ZT.data.ladder = " + JSON.stringify([{ board: 1, n: 30 }]) + ";");
+    ctx.window.ztPaint();
+    const one = ctx.doc.querySelector("#ztLadder .zt-ld-row");
+    assert.equal(one.querySelectorAll(".zt-ld-mem .codelink").length, 8, "首板最多列 8 只");
+    assert.match(one.querySelector(".zt-ld-more").textContent, /等 30 只/,
+      "「等 N 只」是必要信息，不是占位字");
+  } finally {
+    close(ctx);
+  }
+});
+
+
 test("点代码去行情走势，不是去单股分析", async () => {
   const ctx = makePage({ api: EMPTY_API });
   try {

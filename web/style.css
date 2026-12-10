@@ -2255,6 +2255,9 @@ input[type=date]:focus::-webkit-calendar-picker-indicator{opacity:1}
      里 6 个情绪指标排 3×2，曲线按 viewBox 缩放），不收。 */
   .zt-three{grid-template-columns:minmax(0,1fr)}
   .zt-three>*{grid-column:auto}
+  /* 收成单列后等高没有对象，400px 封顶只剩副作用（三块各自内部滚动） */
+  .zt-three>.card>.scroll,
+  .zt-three>.card>.zt-ladder{max-height:none}
   .mkp-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
   .rt-kpis4{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
@@ -2812,9 +2815,14 @@ th.num,td.num,.num{text-align:right}
 .zt-sp i.u{background:var(--up)}
 .zt-sp i.d{background:var(--down)}
 
-/* 连板梯队：从首板到最高板，越高越红 —— 那是这轮情绪的身位。 */
-.zt-ladder{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;margin-top:12px}
-.zt-ld{display:flex;align-items:baseline;gap:4px;padding:4px 12px;border-radius:8px;
+/* 连板梯队：从首板到最高板，越高越红 —— 那是这轮情绪的身位。
+   每档一行：左边档位徽章，右边这一档的成员。原来只有 5 个徽章 + 一句说明，
+   三列等高后中间会空出两百多像素；补成员名单不是为了填满，是因为「2 板的是
+   哪 10 只」本来就是打板的人接着要问的第一个问题。 */
+.zt-ladder{display:flex;flex-direction:column;gap:8px;margin-top:12px;
+  justify-content:space-between}
+.zt-ld-row{display:flex;align-items:flex-start;gap:8px}
+.zt-ld{flex:0 0 auto;display:flex;align-items:baseline;gap:4px;padding:4px 12px;border-radius:8px;
   background:var(--inset)}
 .zt-ld b{font-size:var(--fs-4);font-weight:600;font-variant-numeric:tabular-nums}
 .zt-ld span{font-size:var(--fs-1);color:var(--ink3)}
@@ -2822,21 +2830,57 @@ th.num,td.num,.num{text-align:right}
 .zt-ld.l2 b{color:var(--amber)}
 .zt-ld.l4{background:var(--up-soft)}
 .zt-ld.l4 b{color:var(--up)}
-.zt-ld-tip{flex:1 1 100%;font-size:var(--fs-1);color:var(--ink3);margin-top:4px;line-height:1.5}
+/* 逐档晋级率：这一档里有几只走到了下一档。固定宽度，否则「晋级 9.2%」和
+   「最高板」字数不同，右边成员名单的起点会一档一档错开。 */
+.zt-ld-pg{flex:0 0 72px;font-size:var(--fs-1);color:var(--ink3);
+  font-style:normal;text-align:right;font-variant-numeric:tabular-nums;
+  line-height:1.9;white-space:nowrap}
+/* 成员名单：flex-wrap 而不是 nowrap —— 4 板那档只有 1 只，首板那档列 8 只，
+   同一套结构两种行数，靠换行吸收 */
+.zt-ld-mem{flex:1 1 auto;min-width:0;display:flex;flex-wrap:wrap;
+  align-items:baseline;gap:2px 8px;font-size:var(--fs-1);line-height:1.6}
+.zt-ld-mem .codelink{font-size:var(--fs-1)}
+/* 「等 N 只」不是占位字，是必要信息：首板 109 只全列出来会把这一页撑成两屏。
+   写成中性灰小字，读起来是「还有这么多」，不是「这里没数据」。 */
+.zt-ld-more{color:var(--ink3);white-space:nowrap}
+.zt-ld-tip{font-size:var(--fs-1);color:var(--ink3);margin-top:4px;line-height:1.5}
 
 /* 6 + 6：今日情绪（当日六个绝对值）与情绪周期（120 天的形状）并排。
    同一个问题的两层 —— 「今天什么温度」和「温度在周期哪一段」，上下叠着放时
-   看完下面已经忘了上面。 */
+   看完下面已经忘了上面。
+   等高（stretch）：两栏外框底部对齐，中间不出现 34px 的台阶。卡片改成
+   flex 纵向，让曲线区吃满剩余高度 —— 内容撑起来的空白比卡片之间的错位好看。 */
 .zt-top{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));
-  gap:var(--grid-g);margin-bottom:12px;align-items:start}
+  gap:var(--grid-g);margin-bottom:12px;align-items:stretch}
 .zt-top>*:first-child{grid-column:span 6;min-width:0}
 .zt-top>*:last-child{grid-column:span 6;min-width:0}
+.zt-top>.card{display:flex;flex-direction:column}
+/* 曲线区撑满：SVG 用 preserveAspectRatio="none"，高度变化只是纵向拉伸，
+   折线形状不变形（这张图本来就没有 y 轴刻度，读的是形状不是精确值）。 */
+.zt-top>.card>.zt-hist{flex:1 1 auto;min-height:96px;
+  display:flex;flex-direction:column}
+.zt-top>.card .zt-hist-svg{flex:1 1 96px;height:auto;min-height:96px}
+.zt-top>.card .zt-hist-ft{flex:0 0 auto}
 
 /* 4 + 4 + 4：连板梯队（身位高度）/ 板块效应（行业宽度）/ 炸板（分歧大小）
-   是同一件事的三个切面，横排才能一眼横向比较。 */
+   是同一件事的三个切面，横排才能一眼横向比较。
+   等高之后基准由最高的那栏决定，另外两栏的内容区 flex 撑满。
+   但内容区要**封顶**：炸板 20 行放开是 480px，会把三列一起顶到 687px，
+   比封顶后高出 287px，而多出来的那截在另外两栏全是空白。400px 的依据是
+   板块效应 12 行的自然高度 372 —— 让它几乎不用滚，炸板滚一小截（它本来
+   就是「最多 20 只」的截断列表），连板梯队加过成员名单后是 244。 */
 .zt-three{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));
-  gap:var(--grid-g);margin-bottom:12px;align-items:start}
+  gap:var(--grid-g);margin-bottom:12px;align-items:stretch}
 .zt-three>*{grid-column:span 4;min-width:0}
+.zt-three>.card{display:flex;flex-direction:column}
+/* 内容区吃满剩余高度；内容多才出滚动条（min-height:0 是必需的，否则 flex
+   子项不会收缩，表格会把卡片顶破） */
+.zt-three>.card>.scroll,
+.zt-three>.card>.zt-ladder{flex:1 1 auto;min-height:0;max-height:400px;overflow:auto}
+/* 三列里不再限高：高度交给「等高 + 400px 封顶」决定，再写死 240/520 就是
+   两套高度打架 */
+.zt-three .zt-scroll,
+.zt-three .zt-broken{max-height:none}
 
 /* 板块效应 / 炸板放三列里，各自限高滚动；涨停池已经分页，只用通用的 .scroll
    （横向），不套纵向滚动 —— 两层滚动条叠在一起，滚轮到底时用户以为到末页了。 */
@@ -3008,6 +3052,10 @@ th.num,td.num,.num{text-align:right}
   .jn-split>.jn-side,.jn-split>.jn-main,
   .stk-split>.stk-main,.stk-split>.stk-side,
   .ab-wrap>.ab-side,.ab-wrap>.ab-main{grid-column:auto}
+  /* 单列堆叠时「等高」没有对象，400px 封顶就只剩副作用：手机上一屏里套三段
+     内部滚动，滚轮要一层层穿透。这里放开，让内容自然展开。 */
+  .zt-three>.card>.scroll,
+  .zt-three>.card>.zt-ladder{max-height:none}
 }
 /* 更窄（< 560）再收一档：2 列也放不下时落单列。写在 767 之后才能盖住它。 */
 @media(max-width:559px){

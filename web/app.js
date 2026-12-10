@@ -1117,7 +1117,7 @@ function ztPaint() {
       : "";
   }
   const ld = $("#ztLadder");
-  if (ld) ld.innerHTML = ztLadderHtml(d.ladder || [], m);
+  if (ld) ld.innerHTML = ztLadderHtml(d.ladder || [], m, d.list || []);
   const bAll = $("#btnZtAll");
   if (bAll) bAll.hidden = !ZT.sec;
 
@@ -1298,18 +1298,62 @@ function ztSparkHtml(trend) {
   }).join("");
 }
 
-/** 连板梯队：从首板到最高板。越高的板越红 —— 那是这轮情绪的身位。 */
-function ztLadderHtml(ladder, m) {
+/** 连板梯队：从首板到最高板。越高的板越红 —— 那是这轮情绪的身位。
+ *
+ * 每档除了数量，还给「这一档里是哪几只」。原来只有 5 个数字，读完仍然不知道该
+ * 看谁；而「2 板的是哪 10 只」是看完高度之后的第一个问题。
+ * 首板只列前几只 + 「等 N 只」：109 只全列会把这一页撑成两屏，而首板本来就是
+ * 最不需要逐只点名的那一档（谁都能当首板，难的是连上）。
+ *
+ * 名单里的名字不带板块角标：三列里只剩 267px 宽，一个角标要多占 20px，
+ * 而这一档全是涨停股，沪/深/科/创的信息价值不如多看一个名字。代码进 data-tip。
+ */
+const ZT_LADDER_SHOW = 8;
+function ztLadderHtml(ladder, m, list) {
   if (!ladder.length) return '<span class="hint">今天没有连板</span>';
   const top = ladder[ladder.length - 1].board;
-  return ladder.map((x) => {
+  // 按档分组：list 里已经有 board，不必再让后端多传一份
+  const byBoard = {};
+  (list || []).forEach((x) => {
+    const b = Number(x.board) || 1;
+    if (!byBoard[b]) byBoard[b] = [];
+    byBoard[b].push(x);
+  });
+  const rows = ladder.map((x, i) => {
     const cls = x.board >= 4 ? "l4" : x.board >= 2 ? "l2" : "l1";
     const name = x.board === 1 ? "首板" : x.board + " 板";
-    return '<div class="zt-ld ' + cls + '" data-tip="' + esc(
-      x.board === 1 ? "昨天没涨停、今天第一次涨停，共 " + x.n + " 只"
-        : "连续 " + x.board + " 个交易日涨停，共 " + x.n + " 只") + '">' +
-      '<b>' + x.n + "</b><span>" + name + "</span></div>";
-  }).join("") +
+    const next = ladder[i + 1];
+    // 晋级率 = 这一档里有几只走到了下一档。最高板没有下一档，就不写数字 ——
+    // 写「100%」会让人以为晋级毫无难度，而那只是样本只有 1 只。
+    const tip = (x.board === 1
+      ? "昨天没涨停、今天第一次涨停，共 " + x.n + " 只"
+      : "连续 " + x.board + " 个交易日涨停，共 " + x.n + " 只") +
+      (next && x.n
+        ? "；其中 " + next.n + " 只走到 " + (next.board + " 板") +
+          "（" + numText((next.n / x.n) * 100, 1) + "%）"
+        : "；已是最高板，没有更高一档可晋级");
+    const mem = byBoard[x.board] || [];
+    const show = mem.slice(0, ZT_LADDER_SHOW);
+    const names = show.map((s) =>
+      '<button type="button" class="codelink zt-cl" data-code="' + esc(s.code) +
+      '" data-tip="' + esc((s.name || s.code) + " " + s.code +
+        (s.industry ? " · " + s.industry : "")) + '">' +
+      esc(s.name || s.code) + "</button>").join("") +
+      (mem.length > show.length
+        ? '<span class="zt-ld-more">等 ' + mem.length + " 只</span>" : "");
+    // 晋级率单独一列（不是塞在 tooltip 里）：它回答的是「往上走有多难」，
+    // 而这一栏讲的就是身位 —— 藏起来等于把这一页最该看的数字藏起来。
+    const pg = next && x.n
+      ? "晋级 " + numText((next.n / x.n) * 100, 1) + "%"
+      : "最高板";
+    return '<div class="zt-ld-row">' +
+      '<div class="zt-ld ' + cls + '" data-tip="' + esc(tip) + '">' +
+        "<b>" + x.n + "</b><span>" + name + "</span></div>" +
+      '<i class="zt-ld-pg">' + pg + "</i>" +
+      '<div class="zt-ld-mem">' + names + "</div>" +
+      "</div>";
+  }).join("");
+  return rows +
     (top >= 2 ? '<div class="zt-ld-tip">最高 ' + top + " 板 · 它代表这轮情绪的天花板；" +
       "天花板打不开，后面的票就没有空间</div>" : "");
 }
@@ -11020,6 +11064,13 @@ function bind() {
   }
   if ($("#ztBrokenBody")) {
     $("#ztBrokenBody").addEventListener("click", (e) => {
+      const el = e.target.closest(".zt-cl");
+      if (el) ztToStock(el.dataset.code);
+    });
+  }
+  // 连板梯队里的成员名也是代码，点法跟涨停池一致（去看 K 线）
+  if ($("#ztLadder")) {
+    $("#ztLadder").addEventListener("click", (e) => {
       const el = e.target.closest(".zt-cl");
       if (el) ztToStock(el.dataset.code);
     });
