@@ -18,6 +18,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import json
+import re
 import threading
 
 from paths import BASE
@@ -123,10 +124,28 @@ def _write_meta(m: dict) -> None:
     tmp.replace(META)
 
 
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _dash(s: str) -> str:
+    """20261209 → 2026-12-09。日历、快照、界面必须统一成一种写法。"""
+    t = str(s or "").strip().replace("-", "")
+    return "%s-%s-%s" % (t[:4], t[4:6], t[6:8]) if len(t) == 8 else str(s or "")
+
+
 def days(limit: int = 0) -> list[str]:
+    """快照日期（倒序），**只认严格 YYYY-MM-DD 的文件名**。
+
+    不能直接收 `*.csv`：实测在 data/st 里放一个备份 `_bak_20261210.csv`，
+    它就变成「最新快照日」（字典序最大），于是 `latest` 是个非日期字符串、
+    「落后数据日」的判据 `latest < expect` 恒为真以外的情形被绕过，
+    页面照常显示「已跟上」并把天数多算一天 —— 而它看起来完全正常。
+    同类的还有编辑器临时文件、写到一半的文件、手工导出的副本。
+    """
     if not ST_DIR.exists():
         return []
-    out = sorted((p.stem for p in ST_DIR.glob("*.csv")), reverse=True)
+    out = sorted((p.stem for p in ST_DIR.glob("*.csv") if _DATE_RE.match(p.stem)),
+                 reverse=True)
     return out[:max(1, int(limit))] if limit else out
 
 
@@ -171,12 +190,61 @@ def coverage() -> dict:
     """攒了多少天、覆盖到哪、最新一天的 ST 只数。界面用来说清「还不够用」。"""
     ds = days()
     if not ds:
-        return {"ok": False, "days": 0,
+        # 字段形状要与正常路径一致：前端只看 `days` 就够，但少一个 `stale`
+        # 就会让「有没有在跑」这件事在空状态下无法判断，而空状态恰恰最需要它。
+        return {"ok": False, "days": 0, "latest": "", "earliest": "",
+                "expect": "", "missing": [], "stale": False,
                 "note": "还没有任何名称快照。ST 层要等这里攒够样本才能打开 —— "
                         "每天收盘后自动落一份，之前的历史补不回来（行情源不给历史名称）。"}
     m = _meta()
-    return {"ok": True, "days": len(ds), "latest": ds[0], "earliest": ds[-1],
-            "latest_rows": int((m.get(ds[0]) or {}).get("rows") or 0),
-            "latest_st": int((m.get(ds[0]) or {}).get("st") or 0),
-            "note": ("已攒 %d 天（%s ~ %s）。样本够 250 天才能当 PIT 名称用；"
-                     "在此之前 ST 层只能继续关着。" % (len(ds), ds[-1], ds[0]))}
+    latest = ds[0]
+    # 「应有」的交易日从数据日倒推，不看文件数。理由：归档线程里是
+    # `except Exception: pass`，每天失败也无声无息 —— 卡片会一直显示
+    # 「已攒 1 天」，而这几天的名称已经永久丢失。
+    expect, missing = "", []
+    stale = False
+    try:
+        import store
+        expect = store.data_day()
+    except Exception:
+        expect = ""
+    if expect and latest < expect:
+        # 日历与快照用的是两种写法：`_market_days()` 给 '20261209'，快照文件名是
+        # '2026-12-09'。直接比字符串恒为假 —— 守卫看着写好了，实际一次都不触发。
+        lo, hi = latest.replace("-", ""), expect.replace("-", "")
+        try:
+            import pipeline
+            missing = [_dash(d) for d in pipeline._market_days(upto=expect)
+                       if lo < str(d).replace("-", "") <= hi]
+            stale = bool(missing)
+        except Exception:
+            # 算不出来 ≠ 没落后。宁可报「不确定」，也不能报「已跟上」。
+            stale = None
+    out = {"ok": True, "days": len(ds), "latest": latest, "earliest": ds[-1],
+           "latest_rows": int((m.get(latest) or {}).get("rows") or 0),
+           "latest_st": int((m.get(latest) or {}).get("st") or 0),
+           "expect": expect, "missing": missing, "stale": stale,
+           "gap_days": len(missing)}
+    if stale is None:
+        out["note"] = (
+            "已攒 %d 天（%s ~ %s），但落后数据日 %s 且**算不出缺了几天**"
+            "（交易日历不可用）。别把它当「已跟上」—— 归档线程每天都失败也不会报警，"
+            "去查调度日志。"
+            % (len(ds), ds[-1], latest, expect))
+    elif missing:
+        out["note"] = (
+            "已攒 %d 天（%s ~ %s），但落后数据日：%s 之后有 %d 个交易日没落快照"
+            "（%s）。这几天的名称补不回来 —— 归档线程每天都失败也不会报警，"
+            "看到这段就去查调度日志。"
+            % (len(ds), ds[-1], latest, latest, len(missing),
+               "、".join(missing[:6]) + ("…" if len(missing) > 6 else "")))
+    else:
+        # 名称是实时的、日线要等收盘入库，所以快照日期正常会比数据日**晚一天**。
+        # 写成「已跟上数据日」会让人以为差了一天没落，得把这个差说清楚。
+        same = (not expect) or latest >= expect
+        out["note"] = ("已攒 %d 天（%s ~ %s）。%s样本够 250 天才能当 PIT 名称用；"
+                       "在此之前 ST 层只能继续关着。"
+                       % (len(ds), ds[-1], latest,
+                          "已跟上（数据日 %s；名称是实时的，比日线早一天是正常的）。" % expect
+                          if same else ""))
+    return out

@@ -8254,11 +8254,24 @@ async function hubArcLoad() {
     // 它一直是关着的，所以值里把天数写清楚，不要给个看起来像「已启用」的绿字。
     + k("名称归档", sk == null
       ? '<span class="pipe-flag">读取失败</span>'
-      : (sk ? (sk + " 天 · 最新 ST " + Number(s.latest_st || 0).toLocaleString("zh-CN") + " 只")
+      : (sk ? (sk + " 天 · 最新 ST " + Number(s.latest_st || 0).toLocaleString("zh-CN") + " 只"
+               // 落后数据日必须显形：归档线程是静默失败（except: pass），
+               // 不看这个标记就只剩「已攒 N 天」这个一天天不动的数，
+               // 而丢掉的这几天名称永远补不回来。
+               // stale 是三态：true 落后 / false 跟上 / null 算不出（日历不可用）。
+               // 用 if (s.stale) 会把 null 当成「正常」吞掉 —— 那正是最该报的情形。
+               + (s.stale === true ? ' <span class="pipe-flag">落后 ' + (s.missing || []).length + " 个交易日</span>"
+                 : s.stale === null ? ' <span class="pipe-flag">落后（天数未知）</span>' : ""))
             : "还没有"));
   if (!note) return;
   if (m && m.running) {
     note.textContent = "正在落分时：已处理 " + (m.done || 0) + " / " + (m.total || 0) + " 只。";
+    return;
+  }
+  // 落后优先说：这一句是唯一能让「归档悄悄停了」显形的地方。
+  // 三态都要说：true / false / null。null 走 if(s.stale) 会被吞成正常。
+  if (s && (s.stale === true || s.stale === null)) {
+    note.textContent = s.note || "名称归档落后数据日，去查调度日志。";
     return;
   }
   const bits = [];

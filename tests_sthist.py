@@ -104,17 +104,107 @@ def test_coverage():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_stale_detection():
+    """归档线程里是 `except Exception: pass` —— 每天失败也无声无息。
+
+    没有这条自证，卡片会一直显示「已攒 N 天」，那个数一天天不动，而它看起来
+    完全正常；丢掉的这几天名称上游不给历史，永远补不回来。所以判据必须是
+    「快照日期 vs 应有交易日」，不是「文件数多了没有」。
+    """
+    import pipeline
+    import store
+    root = _use_tmp()           # 上一个用例把目录删掉了，这里重建一份
+    d0, m0 = store.data_day, pipeline._market_days
+    try:
+        _src(_pad([("000002", "*ST海控", True)]))
+        sthist.archive(day="2026-12-10", force=True)
+    except Exception as e:
+        shutil.rmtree(root, ignore_errors=True)
+        raise e
+    # 必须用**紧凑格式**：pipeline._market_days() 的真实返回是 '20261209' 这种，
+    # 第一版测试拿带横线的字符串去桩，于是测试全绿而生产恒不触发。
+    CAL = ["20261208", "20261209", "20261210",
+           "20261211", "20261212", "20261215"]
+    try:
+        pipeline._market_days = lambda upto=None: list(CAL)
+        # 快照停在 12-10，数据日已到 12-15
+        store.data_day = lambda: "2026-12-15"
+        c = sthist.coverage()
+        check(c["stale"] is True, "落后数据日时必须标 stale")
+        check(c["missing"] == ["2026-12-11", "2026-12-12", "2026-12-15"],
+              "缺哪几天要列出来，实际 %r" % (c["missing"],))
+        check("落后数据日" in c["note"] and "3 个交易日" in c["note"],
+              "说明里写清落后几天，实际：%s" % c["note"][:60])
+        check("补不回来" in c["note"], "还要说清这几天的名称补不回来")
+
+        # 快照正好跟上：不许报警
+        store.data_day = lambda: "2026-12-10"
+        c = sthist.coverage()
+        check(c["stale"] is False and c["missing"] == [], "跟上时不报警")
+        check("落后" not in c["note"], "跟上了就不能写「落后」吓人")
+
+        # 快照比数据日**新**是正常的：名称实时、日线要等收盘入库
+        store.data_day = lambda: "2026-12-09"
+        c = sthist.coverage()
+        check(c["stale"] is False, "名称比日线早一天不算落后")
+        check("早一天是正常的" in c["note"], "差一天的原因要说出来，否则像少落了一天")
+
+        # 日历取不到：落后是「不确定」，绝不能报成「已跟上」
+        # 先进到「确实落后」的状态，否则一进入函数就因 latest >= expect 短路，
+        # 日历压根不会被调用，这条断言测的就不是它想测的东西。
+        store.data_day = lambda: "2026-12-15"
+
+        def _boom(upto=None):
+            raise RuntimeError("交易日历不可用")
+        pipeline._market_days = _boom
+        c = sthist.coverage()
+        check(c["stale"] is None, "日历算不出来时 stale=None（不确定），实际 %r" % c["stale"])
+        check("算不出" in c["note"], "要明说算不出缺几天，实际：%s" % c["note"][:40])
+
+        # 取不到数据日：不能凭空判落后
+        pipeline._market_days = lambda upto=None: list(CAL)
+        store.data_day = lambda: ""
+        c = sthist.coverage()
+        check(c["stale"] is False, "拿不到数据日时不判落后（宁可不报，不可错报）")
+    finally:
+        store.data_day, pipeline._market_days = d0, m0
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_days_ignores_junk_files():
+    """实测踩过：把快照备份成 `_bak_20261210.csv` 放进 data/st，它字典序最大，
+    成了「最新快照日」—— latest 变成非日期字符串，「落后」判据被绕过，
+    卡片显示「已跟上」，天数还多算一天。编辑器临时文件、写到一半的文件同理。
+    """
+    root = _use_tmp()
+    try:
+        _src(_pad([("000002", "*ST海控", True)]))
+        sthist.archive(day="2026-12-10", force=True)
+        junk = sthist.ST_DIR / "_bak_20261210.csv"
+        junk.write_text("code,name,listed\n", encoding="utf-8")
+        (sthist.ST_DIR / "tmp_20261211.csv").write_text("x\n", encoding="utf-8")
+        check(sthist.days() == ["2026-12-10"],
+              "只认 YYYY-MM-DD 的文件名，实际 %r" % (sthist.days(),))
+        c = sthist.coverage()
+        check(c["latest"] == "2026-12-10", "最新日必须还是真日期，实际 %r" % c["latest"])
+        check(c["days"] == 1, "杂文件不许把天数灌水，实际 %d" % c["days"])
+        check(c["latest_st"] == 1, "ST 只数照常读得到")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def main():
     print("名称/ST 每日快照")
     root = _use_tmp()
     try:
         for t in (test_archive_and_meta, test_idempotent, test_no_lookahead,
-                  test_coverage):
+                  test_coverage, test_stale_detection,
+                  test_days_ignores_junk_files):
             print("\n[%s]" % t.__name__)
             t()
     finally:
         shutil.rmtree(root, ignore_errors=True)
-    print("\n全部通过 4/4")
+    print("\n全部通过 6/6")
     return 0
 
 
