@@ -484,6 +484,16 @@ def _go(cfg: dict, trigger: str):
         # 跑完立刻作废「落后几天」的缓存，下一次 tick 按新数据重新判断
         _LAG.update(at=0.0, lag=0)
 
+        # 收工后把 WAL 旧帧切掉：全市场增量会随机改写 idx_bars_dpt（按 pct/turnover
+        # 排序，插入位置分散），脏页多，WAL 帧数一下就上去。默认 autocheckpoint
+        # 只推进主库不缩文件，日积月累就撑成几十 GB。放独立线程，别拖慢 tick。
+        try:
+            import store as _st
+            import threading as _thw
+            _thw.Thread(target=_st.checkpoint, daemon=True, name="wal-shrink").start()
+        except Exception:
+            pass
+
 
 def _tick():
     """每 30 秒看一眼是否到点。轻量：只读一个小 json。"""

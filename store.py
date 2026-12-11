@@ -186,6 +186,48 @@ def conn() -> sqlite3.Connection:
     return c
 
 
+def checkpoint(mode: str = "TRUNCATE") -> dict:
+    """把 -wal 里已经落库的旧帧真正切掉，让文件回到真实大小。
+
+    为什么必须显式做：journal_mode=WAL 只保证「写不阻塞读」，默认的
+    wal_autocheckpoint(1000 页) 只在提交后把帧推进主库，从不缩小文件；而 Web
+    服务是常驻读，写指针没法回绕到 WAL 开头，文件就一路往前长。实测长到 32GB，
+    而里面有效帧只有 3.4MB（PASSIVE 报 870/870，全已落库）—— 整块是空壳，
+    切掉不丢数据。所以这里要 TRUNCATE，不是 PASSIVE。
+
+    用独立短连接：thread-local 那条自己就是读者，拿它做 TRUNCATE 会一直 busy。
+    busy 是正常情况（有别人在读），返回 ok=False 即可，不抛异常。
+    """
+    mode = str(mode).upper()
+    if mode not in ("PASSIVE", "FULL", "RESTART", "TRUNCATE"):
+        mode = "TRUNCATE"
+    wal = DB_PATH.with_name(DB_PATH.name + "-wal")
+    out = {"mode": mode, "before": 0, "after": 0, "ok": False}
+    try:
+        out["before"] = wal.stat().st_size
+    except OSError:
+        pass
+    if out["before"] <= 0:
+        out["ok"] = True
+        return out
+    try:
+        c = sqlite3.connect(str(DB_PATH), timeout=15)
+        try:
+            c.execute("PRAGMA busy_timeout=15000")
+            r = c.execute("PRAGMA wal_checkpoint(%s)" % mode).fetchone()
+        finally:
+            c.close()
+        out["busy"], out["log"], out["done"] = [int(v or 0) for v in (r or (1, 0, 0))]
+        out["ok"] = not out["busy"]
+    except (sqlite3.Error, OSError) as e:
+        out["err"] = str(e)
+    try:
+        out["after"] = wal.stat().st_size
+    except OSError:
+        pass
+    return out
+
+
 @contextlib.contextmanager
 def _migration_lock(timeout: float = 120.0):
     """跨进程互斥：首次启动时多个进程（主服务 / 行情子进程）可能同时迁移。

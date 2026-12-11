@@ -2753,6 +2753,18 @@ if __name__ == "__main__":
         print("  运行时 pip 安装：已禁用（确需在线装，启动加 --allow-install）")
     print("  Press Ctrl+C or close this window to stop.")
     print("=" * 56)
+
+    # 启动时先把 -wal 的旧帧切掉：这时读者最少，最容易拿到 TRUNCATE。
+    # 不切的话，常驻的 Web 读会让写指针无法回绕，WAL 只增不减（实测涨到 32GB，
+    # 其中有效帧只有 3.4MB）。只在回收量超过 64MB 时打印，正常启动不刷屏。
+    try:
+        import store as _store
+        _ck = _store.checkpoint()
+        if _ck.get("before", 0) > 64 * 2 ** 20:
+            print("  WAL 回收：%.2f GB → %.2f GB" % (_ck["before"] / 2 ** 30,
+                                                 _ck["after"] / 2 ** 30))
+    except Exception:
+        pass
     scheduler.start()          # 收盘后自动更新数据链（配置见「选股设置 → 数据准备」）
     emtlink.start_auto()       # 盘中低频刷新 + 收盘日结实盘账户（配置见「实盘复盘 → 账户设置」）
     app.run(host=host, port=port, debug=False, threaded=True)
